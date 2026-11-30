@@ -391,6 +391,40 @@ fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+/// The prover a solver-manifest key names, through the canonical
+/// `ProverKind` parser. `None` when the key names no prover.
+pub fn manifest_key_prover(key: &str) -> Option<crate::provers::ProverKind> {
+    key.parse().ok()
+}
+
+/// The dispatch pipeline's solver-integrity gate.
+///
+/// A report counts for `prover` when its manifest key parses to that
+/// `ProverKind` (so `lean4` counts for `Lean` and `hol_light` for
+/// `HOLLight`, and `mizar` does not count for `MizAR`). The gate fails when
+/// any counting report is not `Verified` or `Uninitialized`, whatever order
+/// the reports come in.
+///
+/// Unchanged from the code this replaces, pending owner decision D9: with
+/// no checker (`reports` is `None`) or no counting report the gate passes,
+/// and `Uninitialized` passes.
+pub fn integrity_gate(
+    reports: Option<&[SolverIntegrityReport]>,
+    prover: crate::provers::ProverKind,
+) -> bool {
+    let Some(reports) = reports else {
+        return true;
+    };
+    reports
+        .iter()
+        .filter(|r| manifest_key_prover(&r.name) == Some(prover))
+        .all(|r| {
+            matches!(
+                r.status,
+                IntegrityStatus::Verified | IntegrityStatus::Uninitialized
+            )
+        })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +524,97 @@ mod tests {
         let status = checker.get_status("nonexistent").await;
         assert_eq!(status, IntegrityStatus::Unchecked);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use crate::provers::ProverKind;
+
+    fn report(name: &str, status: IntegrityStatus) -> SolverIntegrityReport {
+        SolverIntegrityReport {
+            name: name.to_string(),
+            status,
+            actual_path: None,
+            computed_shake3_512: None,
+            computed_blake3: None,
+            expected_shake3_512: None,
+            last_checked: chrono::Utc::now(),
+        }
+    }
+
+    /// The shipped manifest names Lean 4 `lean4` and HOL Light `hol_light`.
+    /// A tampered binary under either key must fail the gate for its prover.
+    #[test]
+    fn tampered_lean4_entry_fails_lean() {
+        let reports = vec![report("lean4", IntegrityStatus::Tampered)];
+        assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
+    }
+
+    #[test]
+    fn tampered_hol_light_entry_fails_hol_light() {
+        let reports = vec![report("hol_light", IntegrityStatus::Tampered)];
+        assert!(!integrity_gate(Some(&reports), ProverKind::HOLLight));
+    }
+
+    #[test]
+    fn missing_lean4_entry_fails_lean() {
+        let reports = vec![report("lean4", IntegrityStatus::Missing)];
+        assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
+    }
+
+    /// MizAR lower-cases to `mizar`; it must not read the Mizar entry.
+    #[test]
+    fn mizar_entry_is_not_mizar_ar() {
+        let reports = vec![report("mizar", IntegrityStatus::Verified)];
+        assert!(integrity_gate(Some(&reports), ProverKind::Mizar));
+        let tampered = vec![report("mizar", IntegrityStatus::Tampered)];
+        assert!(!integrity_gate(Some(&tampered), ProverKind::Mizar));
+        // MizAR has no entry, so the Mizar report says nothing about it.
+        assert_eq!(
+            integrity_gate(Some(&tampered), ProverKind::MizAR),
+            integrity_gate(Some(&[]), ProverKind::MizAR)
+        );
+    }
+
+    /// Two keys that name the same prover: one bad report fails the gate,
+    /// whatever order the manifest map yields them in.
+    #[test]
+    fn any_bad_matching_report_fails() {
+        for reports in [
+            vec![
+                report("lean", IntegrityStatus::Verified),
+                report("lean4", IntegrityStatus::Tampered),
+            ],
+            vec![
+                report("lean4", IntegrityStatus::Tampered),
+                report("lean", IntegrityStatus::Verified),
+            ],
+        ] {
+            assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
+        }
+    }
+
+    #[test]
+    fn verified_entry_passes() {
+        let reports = vec![report("lean4", IntegrityStatus::Verified)];
+        assert!(integrity_gate(Some(&reports), ProverKind::Lean));
+    }
+
+    /// Every key in the shipped manifest names a prover, so no entry is
+    /// silently ignored by the gate.
+    #[test]
+    fn every_shipped_manifest_key_names_a_prover() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/solver-manifest.toml");
+        let text = std::fs::read_to_string(&path).expect("read shipped manifest");
+        let manifest: SolverManifest = toml::from_str(&text).expect("parse shipped manifest");
+        assert!(!manifest.solvers.is_empty());
+        for key in manifest.solvers.keys() {
+            assert!(
+                manifest_key_prover(key).is_some(),
+                "manifest key {key:?} names no ProverKind"
+            );
+        }
     }
 }
