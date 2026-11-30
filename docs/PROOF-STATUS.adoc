@@ -182,6 +182,19 @@ shipped code. *Verus:* not started; no Verus specification or proof exists.
 solver in four ways (an `+Uninitialized+` status, a prover missing from the
 manifest, no checker configured, and a `+verify_all()+` error read as an empty
 report), and runs the integrity step after proving, not first.
+*Name-matching hole, fixed 2026-11-30.* The gate matched manifest keys
+against `+ProverKind+` debug names. A `+Tampered+` or `+Missing+` report under
+the shipped keys `+lean4+` and `+hol_light+` therefore never reached Lean or
+HOL Light, and MizAR read the Mizar entry. The three gate copies in dispatch
+now call one `+integrity_gate+` (`+src/rust/integrity/solver_integrity.rs+`).
+It parses each key into a `+ProverKind+`, and it fails when any matching
+report is bad, whatever order the reports come in. Tests: `+gate_tests+` in
+that file. A test also checks that every key in the shipped manifest names a
+prover. Tested only, not proved. Three of the four paths above are unchanged
+until the owner decides which statuses the gate accepts (D9 in the placement
+ledger, `+docs/PROOF-PLACEMENT.adoc+`): `+Uninitialized+`, a prover missing
+from the manifest, and no checker. The fourth path is unreachable:
+`+verify_all()+` has no error path.
 Row stays `+open+` until a Creusot or Verus run on shipped code yields a receipt
 with a commit hash.
 

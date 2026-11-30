@@ -19,7 +19,7 @@ use tracing::{info, warn};
 use crate::diagnostics::{
     CircuitBreakerStateSnapshot, DegradationMode, HealthStatus, ProverHealth,
 };
-use crate::integrity::solver_integrity::{IntegrityChecker, IntegrityStatus};
+use crate::integrity::solver_integrity::{integrity_gate, IntegrityChecker};
 use crate::llm::LlmAdvisor;
 use crate::provers::outcome::{classify_anyhow_error, ProverOutcome};
 use crate::provers::{ProverConfig, ProverFactory, ProverKind};
@@ -645,19 +645,12 @@ impl ProverDispatcher {
             .and_then(|usages| usages.first().cloned());
 
         // Step 6: Check solver integrity (if checker configured)
-        let solver_integrity_ok = if let Some(ref checker) = self.integrity_checker {
-            let reports = checker.verify_all().await.unwrap_or_default();
-            let prover_name = format!("{:?}", prover_kind).to_lowercase();
-            reports
-                .iter()
-                .find(|r| r.name.to_lowercase() == prover_name)
-                .map(|r| {
-                    r.status == IntegrityStatus::Verified
-                        || r.status == IntegrityStatus::Uninitialized
-                })
-                .unwrap_or(true) // If prover not in manifest, assume ok
-        } else {
-            true // No checker configured, assume ok
+        let solver_integrity_ok = match self.integrity_checker {
+            Some(ref checker) => {
+                let reports = checker.verify_all().await.unwrap_or_default();
+                integrity_gate(Some(&reports), prover_kind)
+            },
+            None => integrity_gate(None, prover_kind),
         };
 
         // Step 7: Compute trust level
@@ -855,19 +848,12 @@ impl ProverDispatcher {
             .unwrap_or(DangerLevel::Safe);
 
         // Check solver integrity for cross-checked path
-        let solver_integrity_ok = if let Some(ref checker) = self.integrity_checker {
-            let reports = checker.verify_all().await.unwrap_or_default();
-            let prover_name = format!("{:?}", primary_prover).to_lowercase();
-            reports
-                .iter()
-                .find(|r| r.name.to_lowercase() == prover_name)
-                .map(|r| {
-                    r.status == IntegrityStatus::Verified
-                        || r.status == IntegrityStatus::Uninitialized
-                })
-                .unwrap_or(true)
-        } else {
-            true
+        let solver_integrity_ok = match self.integrity_checker {
+            Some(ref checker) => {
+                let reports = checker.verify_all().await.unwrap_or_default();
+                integrity_gate(Some(&reports), primary_prover)
+            },
+            None => integrity_gate(None, primary_prover),
         };
 
         let trust_factors = TrustFactors {
@@ -1006,19 +992,12 @@ impl ProverDispatcher {
 
             let axiom_report = axiom_usages.as_ref().and_then(|u| u.first().cloned());
 
-            let solver_integrity_ok = if let Some(ref checker) = self.integrity_checker {
-                let reports = checker.verify_all().await.unwrap_or_default();
-                let prover_name = format!("{:?}", winning_kind).to_lowercase();
-                reports
-                    .iter()
-                    .find(|r| r.name.to_lowercase() == prover_name)
-                    .map(|r| {
-                        r.status == IntegrityStatus::Verified
-                            || r.status == IntegrityStatus::Uninitialized
-                    })
-                    .unwrap_or(true)
-            } else {
-                true
+            let solver_integrity_ok = match self.integrity_checker {
+                Some(ref checker) => {
+                    let reports = checker.verify_all().await.unwrap_or_default();
+                    integrity_gate(Some(&reports), winning_kind)
+                },
+                None => integrity_gate(None, winning_kind),
             };
 
             let trust_factors = TrustFactors {
