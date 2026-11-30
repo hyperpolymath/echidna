@@ -406,8 +406,11 @@ pub fn manifest_key_prover(key: &str) -> Option<crate::provers::ProverKind> {
 /// in. `Uninitialized` (a placeholder manifest hash) fails: it pins nothing
 /// (owner decision D9, 2026-11-30).
 ///
-/// Still passing, each to be closed by its own change under D9: no checker
-/// (`reports` is `None`) and no counting report.
+/// With a checker attached, a prover with no counting report fails: no
+/// binary is pinned for it (D9).
+///
+/// Still passing, pending a further owner decision: no checker
+/// (`reports` is `None`).
 pub fn integrity_gate(
     reports: Option<&[SolverIntegrityReport]>,
     prover: crate::provers::ProverKind,
@@ -415,10 +418,11 @@ pub fn integrity_gate(
     let Some(reports) = reports else {
         return true;
     };
-    reports
+    let mut counting = reports
         .iter()
         .filter(|r| manifest_key_prover(&r.name) == Some(prover))
-        .all(|r| r.status == IntegrityStatus::Verified)
+        .peekable();
+    counting.peek().is_some() && counting.all(|r| r.status == IntegrityStatus::Verified)
 }
 #[cfg(test)]
 mod tests {
@@ -597,6 +601,15 @@ mod gate_tests {
     fn uninitialized_entry_fails() {
         let reports = vec![report("lean4", IntegrityStatus::Uninitialized)];
         assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
+    }
+
+    /// D9 (owner, 2026-11-30): with a checker attached, a prover that has no
+    /// manifest entry has no pinned binary, so it does not pass the gate.
+    #[test]
+    fn unlisted_prover_fails() {
+        let reports = vec![report("z3", IntegrityStatus::Verified)];
+        assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
+        assert!(!integrity_gate(Some(&[]), ProverKind::Lean));
     }
 
     #[test]
