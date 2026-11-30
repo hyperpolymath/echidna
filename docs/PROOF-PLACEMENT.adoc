@@ -122,7 +122,7 @@ integrity-before-sandbox, -verify, -certs, -axioms, -confidence, integrity-prece
 
 === Model gaps
 
-* Agda check maps an uninitialised manifest to Missing (meta-checker/src/Echidna/Integrity.agda:81). The Rust returns Uninitialized for a found binary with a placeholder hash (src/rust/integrity/solver_integrity.rs:240-263) and Missing only when no binary is found (:220-237).
+* Agda check maps an uninitialised manifest to Missing (meta-checker/src/Echidna/Integrity.agda:81). The Rust returns Uninitialized for a found binary with a placeholder hash (src/rust/integrity/solver_integrity.rs:240-263) and Missing in two cases: no binary is found (:220-237), or a found binary with a real manifest hash cannot be read (:298-309).
 * Agda takes the digest comparison as a parameter with an assumed soundness field (Integrity.agda:47-51). The Rust has one fixed comparison, String == (solver_integrity.rs:277). The Agda has no file, no hash function and a three-constructor result (Integrity.agda:64-67); the Rust enum has five variants.
 * Lean omits Unchecked (verification/proofs/lean4/IntegrityVerification.lean:128-132). The Rust get_status returns it (solver_integrity.rs:351) and is_solver_safe accepts it (:359). This is what makes verify_exhaustive (lean:229) vacuous.
 * Lean FileResult is found-with-bytes or notFound (IntegrityVerification.lean:136-138). The Rust has a third case, found but unreadable: with a placeholder hash it still returns Uninitialized with both hashes None (solver_integrity.rs:246-263); with a real hash it returns Missing (:298-309).
