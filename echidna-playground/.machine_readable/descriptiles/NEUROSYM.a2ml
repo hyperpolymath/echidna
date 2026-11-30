@@ -4,12 +4,11 @@
 # NEUROSYM.a2ml — Neurosymbolic integration metadata
 [metadata]
 version = "0.1.0"
-last-updated = "2026-11-16"
+last-updated = "2026-11-01"
 
 [hypatia-config]
 scan-enabled = true
 scan-depth = "standard"  # quick | standard | deep
-report-format = "json"  # json | text | github | sarif (json is Hypatia's canonical)
 
 [symbolic-rules]
 # Custom symbolic rules for this project

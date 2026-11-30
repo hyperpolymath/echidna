@@ -495,8 +495,9 @@ refinement or the learning loop.
 * `+echidna-playground/.machine_readable/descriptiles/NEUROSYM.a2ml+` —
   `+report-format+` named the retired rule format and was retired to a
   comment, because it told a scanner consumer to expect a format nothing
-  produces. *Follow-up (2026-11-16):* it now declares `+"json"+`, Hypatia's
-  canonical report format.
+  produces. *Follow-up (2026-11-30):* the commented-out key has been
+  deleted. No report format is declared: A2ML is retired, so no new fact is
+  added to an `+.a2ml+` file.
 
 == 5. Path classification
 
