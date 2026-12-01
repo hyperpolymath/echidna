@@ -647,7 +647,7 @@ impl ProverDispatcher {
         // Step 6: Check solver integrity (if checker configured)
         let solver_integrity_ok = match self.integrity_checker {
             Some(ref checker) => {
-                let reports = checker.verify_all().await.unwrap_or_default();
+                let reports = checker.verify_for(prover_kind).await;
                 integrity_gate(Some(&reports), prover_kind)
             },
             None => integrity_gate(None, prover_kind),
@@ -850,7 +850,7 @@ impl ProverDispatcher {
         // Check solver integrity for cross-checked path
         let solver_integrity_ok = match self.integrity_checker {
             Some(ref checker) => {
-                let reports = checker.verify_all().await.unwrap_or_default();
+                let reports = checker.verify_for(primary_prover).await;
                 integrity_gate(Some(&reports), primary_prover)
             },
             None => integrity_gate(None, primary_prover),
@@ -994,7 +994,7 @@ impl ProverDispatcher {
 
             let solver_integrity_ok = match self.integrity_checker {
                 Some(ref checker) => {
-                    let reports = checker.verify_all().await.unwrap_or_default();
+                    let reports = checker.verify_for(winning_kind).await;
                     integrity_gate(Some(&reports), winning_kind)
                 },
                 None => integrity_gate(None, winning_kind),

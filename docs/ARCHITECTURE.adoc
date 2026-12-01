@@ -112,12 +112,16 @@ link:handover/TODO.adoc[`+handover/TODO.adoc+`] for current state):
 
 [arabic]
 . *Integrity* (`+integrity/+`) — solver binary SHAKE3-512 + BLAKE3
-against `+config/solver-manifest.toml+`. *Caveat, 2026-11-01*: this step
-runs only when a checker is attached, and nothing in the tree calls
-`+with_integrity_checker+`; unconfigured, the pipeline treats integrity as
-passing (`+dispatch.rs:632+`). The manifest also still holds
-`+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+` for every solver. Treat this step as
-*not executed* until it is wired; see
+against `+config/solver-manifest.toml+`. *Status, 2026-12-01*: `+echidna server+` loads the manifest at start-up
+(`+$ECHIDNA_SOLVER_MANIFEST+`, else `+config/solver-manifest.toml+`) and refuses
+to start without it. It attaches the checker to the shared dispatcher used by
+`+/api/verify_parallel+` and, under `+verisim+`, `+/api/prove+`. Each dispatch
+hashes only the dispatching prover's binaries (`+IntegrityChecker::verify_for+`).
+The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9).
+`+/api/verify+`, the REPL and the CLI do not go through the dispatcher, so
+no integrity step runs for them. The shipped manifest still holds
+`+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+` for every solver until an operator runs
+`+echidna integrity pin+`. Background:
 link:reports/2026-11-01-routing-and-rule-engine-recon.adoc[`+docs/reports/2026-11-01-routing-and-rule-engine-recon.adoc+`]
 §6 RD5.
 . *Dispatch* (`+dispatch.rs+`) — `+ProverDispatcher::select_prover+`
