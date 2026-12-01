@@ -4,7 +4,7 @@
 //! `echidna integrity`: pin solver binary hashes into the manifest, and
 //! check the installed binaries against it.
 
-use super::*;
+use super::IntegrityOp;
 use anyhow::{Context, Result};
 use echidna::integrity::solver_integrity::{
     apply_pins, default_manifest_path, IntegrityChecker, IntegrityStatus, PinOutcome,
