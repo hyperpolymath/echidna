@@ -1039,6 +1039,7 @@ dependencies = [
  "tokio",
  "tokio-test",
  "toml",
+ "toml_edit",
  "tower",
  "tower-http 0.7.0",
  "tracing",
@@ -3533,6 +3534,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
