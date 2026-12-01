@@ -193,8 +193,9 @@ that file. A test also checks that every key in the shipped manifest names a
 prover. Tested only, not proved. The owner ruled on 2026-11-30 (D9 in the
 placement ledger, `+docs/PROOF-PLACEMENT.adoc+`) that the gate accepts
 `+Verified+` only. `+Uninitialized+` now fails the gate (test
-`+uninitialized_entry_fails+`). A prover missing from the manifest, and no
-checker, still pass; each is closed by its own change. The fourth path is
+`+uninitialized_entry_fails+`). With a checker attached, a prover missing from
+the manifest now fails too (test `+unlisted_prover_fails+`). No checker still
+passes, pending a further owner decision. The fourth path is
 unreachable: `+verify_all()+` has no error path. All 17 entries in the
 shipped manifest are placeholders, and no code in `+src/+` attaches a checker,
 so no production path reaches the gate with reports today.

@@ -237,7 +237,7 @@ impl IntegrityChecker {
         };
 
         // Check if manifest hash is a placeholder
-        if entry.shake3_512.starts_with("PLACEHOLDER") {
+        if entry.shake3_512.starts_with(PLACEHOLDER_PREFIX) {
             info!(
                 "Solver {} has placeholder hash, computing initial hash",
                 name
@@ -406,8 +406,11 @@ pub fn manifest_key_prover(key: &str) -> Option<crate::provers::ProverKind> {
 /// in. `Uninitialized` (a placeholder manifest hash) fails: it pins nothing
 /// (owner decision D9, 2026-11-30).
 ///
-/// Still passing, each to be closed by its own change under D9: no checker
-/// (`reports` is `None`) and no counting report.
+/// With a checker attached, a prover with no counting report fails: no
+/// binary is pinned for it (D9).
+///
+/// Still passing, pending a further owner decision: no checker
+/// (`reports` is `None`).
 pub fn integrity_gate(
     reports: Option<&[SolverIntegrityReport]>,
     prover: crate::provers::ProverKind,
@@ -415,10 +418,139 @@ pub fn integrity_gate(
     let Some(reports) = reports else {
         return true;
     };
-    reports
+    let mut counting = reports
         .iter()
         .filter(|r| manifest_key_prover(&r.name) == Some(prover))
-        .all(|r| r.status == IntegrityStatus::Verified)
+        .peekable();
+    counting.peek().is_some() && counting.all(|r| r.status == IntegrityStatus::Verified)
+}
+
+/// A manifest hash that starts with this is a placeholder: it pins nothing.
+pub const PLACEHOLDER_PREFIX: &str = "PLACEHOLDER";
+
+/// The environment variable that names the solver manifest.
+pub const SOLVER_MANIFEST_ENV: &str = "ECHIDNA_SOLVER_MANIFEST";
+
+/// The solver manifest path: `$ECHIDNA_SOLVER_MANIFEST` when set and not
+/// empty, otherwise `config/solver-manifest.toml` relative to the working
+/// directory.
+pub fn default_manifest_path() -> PathBuf {
+    match std::env::var_os(SOLVER_MANIFEST_ENV) {
+        Some(p) if !p.is_empty() => PathBuf::from(p),
+        _ => PathBuf::from("config/solver-manifest.toml"),
+    }
+}
+
+/// What `IntegrityChecker::pin_entries` found for one manifest entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinOutcome {
+    /// The placeholder is to be replaced by the computed hash.
+    Pinned { hash: String, path: PathBuf },
+    /// The manifest already holds the computed hash.
+    Unchanged { path: PathBuf },
+    /// A real manifest hash differs from the binary and `force` was given:
+    /// the computed hash replaces it.
+    Repinned {
+        old: String,
+        hash: String,
+        path: PathBuf,
+    },
+    /// A real manifest hash differs from the binary and `force` was not
+    /// given: the manifest is left as it is. This can mean tampering.
+    Refused {
+        old: String,
+        computed: String,
+        path: PathBuf,
+    },
+    /// No binary was found; the manifest entry is left as it is.
+    NotFound,
+    /// A binary was found but could not be read.
+    Unreadable { path: PathBuf, error: String },
+}
+
+impl PinOutcome {
+    /// The hash to write into the manifest, if any.
+    pub fn new_hash(&self) -> Option<&str> {
+        match self {
+            PinOutcome::Pinned { hash, .. } | PinOutcome::Repinned { hash, .. } => Some(hash),
+            _ => None,
+        }
+    }
+}
+
+impl IntegrityChecker {
+    /// Compute what pinning would do for each manifest entry, or for the
+    /// entries named in `only` when it is not empty. Writes nothing.
+    ///
+    /// A placeholder is pinned to the SHAKE3-512 of the binary found now.
+    /// A real hash that differs is replaced only with `force`. This is an
+    /// explicit operator step; dispatch never pins.
+    pub fn pin_entries(
+        &self,
+        only: &[String],
+        force: bool,
+    ) -> Result<std::collections::BTreeMap<String, PinOutcome>> {
+        for name in only {
+            if !self.manifest.solvers.contains_key(name) {
+                anyhow::bail!("solver {name:?} is not in the manifest");
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        for (name, entry) in &self.manifest.solvers {
+            if !only.is_empty() && !only.contains(name) {
+                continue;
+            }
+            let outcome = match Self::find_solver_binary(entry) {
+                None => PinOutcome::NotFound,
+                Some(path) => match Self::compute_shake3_512(&path) {
+                    Err(e) => PinOutcome::Unreadable {
+                        path,
+                        error: format!("{e:#}"),
+                    },
+                    Ok(hash) if entry.shake3_512.starts_with(PLACEHOLDER_PREFIX) => {
+                        PinOutcome::Pinned { hash, path }
+                    },
+                    Ok(hash) if hash == entry.shake3_512 => PinOutcome::Unchanged { path },
+                    Ok(hash) if force => PinOutcome::Repinned {
+                        old: entry.shake3_512.clone(),
+                        hash,
+                        path,
+                    },
+                    Ok(computed) => PinOutcome::Refused {
+                        old: entry.shake3_512.clone(),
+                        computed,
+                        path,
+                    },
+                },
+            };
+            out.insert(name.clone(), outcome);
+        }
+        Ok(out)
+    }
+}
+
+/// Rewrite the `shake3_512` value of each solver named in `pins`, keeping
+/// every comment, every other field and the order of the file. Fails when a
+/// named solver has no `[solvers.<name>]` table in `text`.
+pub fn apply_pins(text: &str, pins: &std::collections::BTreeMap<String, String>) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .context("Failed to parse solver manifest TOML")?;
+    for (name, hash) in pins {
+        let item = doc
+            .get_mut("solvers")
+            .and_then(|s| s.as_table_like_mut())
+            .and_then(|s| s.get_mut(name))
+            .and_then(|e| e.as_table_like_mut())
+            .and_then(|e| e.get_mut("shake3_512"))
+            .with_context(|| format!("solver {name:?} has no shake3_512 in the manifest"))?;
+        let decor = item.as_value().map(|v| v.decor().clone());
+        *item = toml_edit::value(hash.as_str());
+        if let (Some(decor), Some(v)) = (decor, item.as_value_mut()) {
+            *v.decor_mut() = decor;
+        }
+    }
+    Ok(doc.to_string())
 }
 #[cfg(test)]
 mod tests {
@@ -599,6 +731,15 @@ mod gate_tests {
         assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
     }
 
+    /// D9 (owner, 2026-11-30): with a checker attached, a prover that has no
+    /// manifest entry has no pinned binary, so it does not pass the gate.
+    #[test]
+    fn unlisted_prover_fails() {
+        let reports = vec![report("z3", IntegrityStatus::Verified)];
+        assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
+        assert!(!integrity_gate(Some(&[]), ProverKind::Lean));
+    }
+
     #[test]
     fn verified_entry_passes() {
         let reports = vec![report("lean4", IntegrityStatus::Verified)];
@@ -619,5 +760,151 @@ mod gate_tests {
                 "manifest key {key:?} names no ProverKind"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod pin_tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    fn entry(path: &Path, hash: &str) -> SolverManifestEntry {
+        SolverManifestEntry {
+            version: "1".to_string(),
+            shake3_512: hash.to_string(),
+            path: path.display().to_string(),
+            fallback_paths: vec![],
+        }
+    }
+
+    fn binary(bytes: &[u8]) -> NamedTempFile {
+        let mut f = NamedTempFile::new().expect("temp file");
+        f.write_all(bytes).expect("write");
+        f
+    }
+
+    fn checker(entries: Vec<(&str, SolverManifestEntry)>) -> IntegrityChecker {
+        IntegrityChecker::new(SolverManifest {
+            solvers: entries
+                .into_iter()
+                .map(|(k, e)| (k.to_string(), e))
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn placeholder_is_pinned_to_the_computed_hash() {
+        let bin = binary(b"solver one");
+        let want = IntegrityChecker::compute_shake3_512(bin.path()).unwrap();
+        let c = checker(vec![("z3", entry(bin.path(), PLACEHOLDER_PREFIX))]);
+        let out = c.pin_entries(&[], false).unwrap();
+        assert_eq!(
+            out["z3"],
+            PinOutcome::Pinned {
+                hash: want,
+                path: bin.path().to_path_buf()
+            }
+        );
+    }
+
+    #[test]
+    fn matching_real_hash_is_unchanged() {
+        let bin = binary(b"solver two");
+        let h = IntegrityChecker::compute_shake3_512(bin.path()).unwrap();
+        let c = checker(vec![("z3", entry(bin.path(), &h))]);
+        let out = c.pin_entries(&[], false).unwrap();
+        assert_eq!(
+            out["z3"],
+            PinOutcome::Unchanged {
+                path: bin.path().to_path_buf()
+            }
+        );
+    }
+
+    /// A real hash that no longer matches is a possible tamper: never
+    /// overwritten silently.
+    #[test]
+    fn differing_real_hash_is_refused_without_force() {
+        let bin = binary(b"solver three");
+        let h = IntegrityChecker::compute_shake3_512(bin.path()).unwrap();
+        let c = checker(vec![("z3", entry(bin.path(), "00"))]);
+        let out = c.pin_entries(&[], false).unwrap();
+        assert_eq!(
+            out["z3"],
+            PinOutcome::Refused {
+                old: "00".to_string(),
+                computed: h.clone(),
+                path: bin.path().to_path_buf()
+            }
+        );
+        let forced = c.pin_entries(&[], true).unwrap();
+        assert_eq!(
+            forced["z3"],
+            PinOutcome::Repinned {
+                old: "00".to_string(),
+                hash: h,
+                path: bin.path().to_path_buf()
+            }
+        );
+    }
+
+    #[test]
+    fn absent_binary_is_not_found() {
+        let c = checker(vec![(
+            "z3",
+            entry(
+                Path::new("/nonexistent/echidna-pin-test-z3"),
+                PLACEHOLDER_PREFIX,
+            ),
+        )]);
+        let out = c.pin_entries(&[], false).unwrap();
+        assert_eq!(out["z3"], PinOutcome::NotFound);
+    }
+
+    #[test]
+    fn unknown_solver_name_is_an_error() {
+        let c = checker(vec![]);
+        assert!(c.pin_entries(&["nosuch".to_string()], false).is_err());
+    }
+
+    #[test]
+    fn only_named_solvers_are_pinned() {
+        let a = binary(b"a");
+        let b = binary(b"b");
+        let c = checker(vec![
+            ("z3", entry(a.path(), PLACEHOLDER_PREFIX)),
+            ("cvc5", entry(b.path(), PLACEHOLDER_PREFIX)),
+        ]);
+        let out = c.pin_entries(&["cvc5".to_string()], false).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out.contains_key("cvc5"));
+    }
+
+    /// apply_pins rewrites only the hashes it is given, and keeps comments,
+    /// order and every other field.
+    #[test]
+    fn apply_pins_keeps_the_rest_of_the_file() {
+        let text = "# header comment\n\n[solvers.z3]\nversion = \"4\"\nshake3_512 = \"PLACEHOLDER_COMPUTE_ON_FIRST_RUN\"\npath = \"/usr/bin/z3\"\n\n# cvc5 note\n[solvers.cvc5]\nversion = \"1\"\nshake3_512 = \"PLACEHOLDER_COMPUTE_ON_FIRST_RUN\"\npath = \"/usr/bin/cvc5\"\n";
+        let mut pins = std::collections::BTreeMap::new();
+        pins.insert("z3".to_string(), "abcd".to_string());
+        let out = apply_pins(text, &pins).unwrap();
+        assert_eq!(
+            out,
+            text.replacen("PLACEHOLDER_COMPUTE_ON_FIRST_RUN", "abcd", 1)
+        );
+        let parsed: SolverManifest = toml::from_str(&out).unwrap();
+        assert_eq!(parsed.solvers["z3"].shake3_512, "abcd");
+        assert!(parsed.solvers["cvc5"]
+            .shake3_512
+            .starts_with(PLACEHOLDER_PREFIX));
+    }
+
+    #[test]
+    fn apply_pins_rejects_an_unknown_solver() {
+        let text = "[solvers.z3]\nversion = \"4\"\nshake3_512 = \"x\"\npath = \"/usr/bin/z3\"\n";
+        let mut pins = std::collections::BTreeMap::new();
+        pins.insert("cvc5".to_string(), "abcd".to_string());
+        assert!(apply_pins(text, &pins).is_err());
     }
 }
