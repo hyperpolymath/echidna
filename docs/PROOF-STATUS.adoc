@@ -190,11 +190,14 @@ now call one `+integrity_gate+` (`+src/rust/integrity/solver_integrity.rs+`).
 It parses each key into a `+ProverKind+`, and it fails when any matching
 report is bad, whatever order the reports come in. Tests: `+gate_tests+` in
 that file. A test also checks that every key in the shipped manifest names a
-prover. Tested only, not proved. Three of the four paths above are unchanged
-until the owner decides which statuses the gate accepts (D9 in the placement
-ledger, `+docs/PROOF-PLACEMENT.adoc+`): `+Uninitialized+`, a prover missing
-from the manifest, and no checker. The fourth path is unreachable:
-`+verify_all()+` has no error path.
+prover. Tested only, not proved. The owner ruled on 2026-11-30 (D9 in the
+placement ledger, `+docs/PROOF-PLACEMENT.adoc+`) that the gate accepts
+`+Verified+` only. `+Uninitialized+` now fails the gate (test
+`+uninitialized_entry_fails+`). A prover missing from the manifest, and no
+checker, still pass; each is closed by its own change. The fourth path is
+unreachable: `+verify_all()+` has no error path. All 17 entries in the
+shipped manifest are placeholders, and no code in `+src/+` attaches a checker,
+so no production path reaches the gate with reports today.
 Row stays `+open+` until a Creusot or Verus run on shipped code yields a receipt
 with a commit hash.
 

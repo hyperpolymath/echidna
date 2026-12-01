@@ -402,12 +402,12 @@ pub fn manifest_key_prover(key: &str) -> Option<crate::provers::ProverKind> {
 /// A report counts for `prover` when its manifest key parses to that
 /// `ProverKind` (so `lean4` counts for `Lean` and `hol_light` for
 /// `HOLLight`, and `mizar` does not count for `MizAR`). The gate fails when
-/// any counting report is not `Verified` or `Uninitialized`, whatever order
-/// the reports come in.
+/// any counting report is not `Verified`, whatever order the reports come
+/// in. `Uninitialized` (a placeholder manifest hash) fails: it pins nothing
+/// (owner decision D9, 2026-11-30).
 ///
-/// Unchanged from the code this replaces, pending owner decision D9: with
-/// no checker (`reports` is `None`) or no counting report the gate passes,
-/// and `Uninitialized` passes.
+/// Still passing, each to be closed by its own change under D9: no checker
+/// (`reports` is `None`) and no counting report.
 pub fn integrity_gate(
     reports: Option<&[SolverIntegrityReport]>,
     prover: crate::provers::ProverKind,
@@ -418,12 +418,7 @@ pub fn integrity_gate(
     reports
         .iter()
         .filter(|r| manifest_key_prover(&r.name) == Some(prover))
-        .all(|r| {
-            matches!(
-                r.status,
-                IntegrityStatus::Verified | IntegrityStatus::Uninitialized
-            )
-        })
+        .all(|r| r.status == IntegrityStatus::Verified)
 }
 #[cfg(test)]
 mod tests {
@@ -594,6 +589,14 @@ mod gate_tests {
         ] {
             assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
         }
+    }
+
+    /// D9 (owner, 2026-11-30): a placeholder manifest hash pins nothing, so an
+    /// Uninitialized report does not pass the gate.
+    #[test]
+    fn uninitialized_entry_fails() {
+        let reports = vec![report("lean4", IntegrityStatus::Uninitialized)];
+        assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
     }
 
     #[test]
