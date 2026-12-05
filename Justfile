@@ -865,6 +865,9 @@ doctor:
     check "Rust/cargo" "cargo"
     check "just" "just"
     check "pkg-config" "pkg-config"
+    # Schema compilers: echidna-wire (capnp) and echidna-grpc (protoc) build scripts need them
+    check "capnp (echidna-wire build)" "capnp"
+    check "protoc (echidna-grpc build)" "protoc"
     # Check openssl headers
     if pkg-config --exists openssl 2>/dev/null; then
         echo "  [OK] openssl-devel: $(pkg-config --modversion openssl)"
