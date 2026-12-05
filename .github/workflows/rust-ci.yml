@@ -298,7 +298,7 @@ jobs:
         # Policy lives in deny.toml (added in #525).
         # Advisories are covered by the `Cargo audit (security)` job; three open
         # findings (chrono, curve25519-dalek, url) are tracked separately.
-        run: cargo deny --all-features --locked check bans sources licenses
+        run: cargo deny --workspace --all-features --locked check bans sources licenses
 
   audit:
     timeout-minutes: 20
