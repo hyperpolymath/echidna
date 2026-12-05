@@ -868,7 +868,7 @@ doctor:
     # Schema compilers: echidna-wire (capnp) and echidna-grpc (protoc) build scripts need them
     check "capnp (echidna-wire build)" "capnp"
     # prost-build honours a PROTOC override, so check the compiler it will actually use
-    check "protoc (echidna-grpc build)" "${PROTOC:-protoc}"
+    check "protoc (echidna-grpc build)" "${PROTOC-protoc}"
     # Check openssl headers
     if pkg-config --exists openssl 2>/dev/null; then
         echo "  [OK] openssl-devel: $(pkg-config --modversion openssl)"
@@ -931,7 +931,7 @@ heal:
         echo "    Or: https://capnproto.org/install.html"
         echo ""
     fi
-    if ! command -v "${PROTOC:-protoc}" >/dev/null 2>&1; then
+    if ! command -v "${PROTOC-protoc}" >/dev/null 2>&1; then
         echo "  Protocol Buffers compiler (REQUIRED, echidna-grpc build; or set PROTOC):"
         echo "    Fedora: sudo dnf install protobuf-compiler"
         echo "    Ubuntu: sudo apt install protobuf-compiler"
