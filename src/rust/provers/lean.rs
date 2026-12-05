@@ -183,9 +183,9 @@ impl LeanBackend {
             if let Some(existing) = std::env::var_os("LEAN_PATH") {
                 paths.extend(std::env::split_paths(&existing));
             }
-            if let Ok(joined) = std::env::join_paths(paths) {
-                cmd.env("LEAN_PATH", joined);
-            }
+            let joined = std::env::join_paths(paths)
+                .context("A Lean library path cannot be joined into LEAN_PATH")?;
+            cmd.env("LEAN_PATH", joined);
         }
 
         let output = tokio::time::timeout(
@@ -1362,27 +1362,11 @@ impl ProverBackend for LeanBackend {
             return Ok(true);
         }
 
-        // Generate Lean code from the proof state
-        let lean_code = self.export(state).await?;
-
-        // Write to temp file and check with Lean
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join(format!("echidna_verify_{}.lean", crate::ids::temp_token()));
-
-        tokio::fs::write(&temp_file, &lean_code)
-            .await
-            .context("Failed to write temporary file")?;
-
-        let result = self.run_lean(&[&temp_file.to_string_lossy()]).await;
-
-        // Clean up
-        let _ = tokio::fs::remove_file(&temp_file).await;
-
-        // Check if verification succeeded
-        match result {
-            Ok(_) => Ok(true),
-            Err(_) => Ok(false),
-        }
+        // Without Lean source, the remaining goals can only be exported as
+        // comments next to sorry-stubbed theorems. Lean would accept that
+        // file without checking any goal, so it is not evidence: report
+        // the state as unverified.
+        Ok(false)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
