@@ -17,13 +17,15 @@ pub(crate) async fn verify_command(
     timeout: u64,
     executable: Option<PathBuf>,
     library: Vec<PathBuf>,
+    prover_args: Vec<String>,
     diagnose: bool,
     formatter: &OutputFormatter,
 ) -> Result<()> {
     info!("Verifying proof: {}", file.display());
 
     let kind = detect_prover(prover_kind, &file)?;
-    let config = create_config(kind, timeout, true, executable, library, None, "none")?;
+    let mut config = create_config(kind, timeout, true, executable, library, None, "none")?;
+    config.args = prover_args;
     let prover = echidna::provers::ProverFactory::create(kind, config)
         .context("Failed to create prover backend")?;
 

@@ -104,10 +104,18 @@ async fn main() -> Result<()> {
             timeout,
             executable,
             library,
+            prover_args,
             diagnose,
         } => {
             verify_command(
-                file, prover, timeout, executable, library, diagnose, &formatter,
+                file,
+                prover,
+                timeout,
+                executable,
+                library,
+                prover_args,
+                diagnose,
+                &formatter,
             )
             .await?;
         },
