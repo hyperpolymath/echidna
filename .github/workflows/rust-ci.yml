@@ -41,12 +41,11 @@ permissions:
 
 jobs:
   rust-ci:
-    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/rust-ci.yml@e41c39fb1c9a514f07e8f5097d7b95724133b61a # cicd-suite main (#160)
+    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/rust-ci.yml@1fd5e6371a50f0fc3687206a5adca0cdf7b39aa6 # DIAGNOSTIC: ijson-jcs pin, no apt_packages
     with:
       # echidna-wire and echidna-grpc need the Cap'n Proto and protobuf
       # compilers; pkg-config and libssl-dev are what the former inline jobs
       # installed alongside them.
-      apt_packages: "capnproto protobuf-compiler pkg-config libssl-dev"
       # The reusable defaults to the root package only. `--locked` surfaces
       # dependency drift on the first push it happens (standards#295).
       check_args: "--locked --workspace --all-targets"
