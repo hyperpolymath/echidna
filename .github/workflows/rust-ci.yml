@@ -95,11 +95,6 @@ jobs:
           sudo apt-get install -y capnproto protobuf-compiler pkg-config libssl-dev
 
 
-      - name: Cache cargo registry and build
-        uses: swatinem/rust-cache@v2.9.3
-        with:
-          workspaces: .
-
       - name: Cargo check
         # `--locked` so CI honours `Cargo.lock` and surfaces dep drift the
         # first push it happens, instead of silently re-resolving (which
@@ -171,11 +166,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y capnproto protobuf-compiler pkg-config libssl-dev
 
-
-      - name: Cache cargo registry and build
-        uses: swatinem/rust-cache@v2.9.3
-        with:
-          workspaces: .
 
       - name: Run tests
         # `--locked` — see Cargo check above.
