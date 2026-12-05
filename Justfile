@@ -867,7 +867,8 @@ doctor:
     check "pkg-config" "pkg-config"
     # Schema compilers: echidna-wire (capnp) and echidna-grpc (protoc) build scripts need them
     check "capnp (echidna-wire build)" "capnp"
-    check "protoc (echidna-grpc build)" "protoc"
+    # prost-build honours a PROTOC override, so check the compiler it will actually use
+    check "protoc (echidna-grpc build)" "${PROTOC:-protoc}"
     # Check openssl headers
     if pkg-config --exists openssl 2>/dev/null; then
         echo "  [OK] openssl-devel: $(pkg-config --modversion openssl)"
@@ -921,6 +922,19 @@ heal:
         echo "  OpenSSL development headers (REQUIRED):"
         echo "    Fedora: sudo dnf install openssl-devel pkg-config"
         echo "    Ubuntu: sudo apt install libssl-dev pkg-config"
+        echo ""
+    fi
+    if ! command -v capnp >/dev/null 2>&1; then
+        echo "  Cap'n Proto compiler (REQUIRED, echidna-wire build):"
+        echo "    Fedora: sudo dnf install capnproto"
+        echo "    Ubuntu: sudo apt install capnproto"
+        echo "    Or: https://capnproto.org/install.html"
+        echo ""
+    fi
+    if ! command -v "${PROTOC:-protoc}" >/dev/null 2>&1; then
+        echo "  Protocol Buffers compiler (REQUIRED, echidna-grpc build; or set PROTOC):"
+        echo "    Fedora: sudo dnf install protobuf-compiler"
+        echo "    Ubuntu: sudo apt install protobuf-compiler"
         echo ""
     fi
     if ! command -v podman >/dev/null 2>&1; then
