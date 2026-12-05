@@ -867,8 +867,14 @@ doctor:
     check "pkg-config" "pkg-config"
     # Schema compilers: echidna-wire (capnp) and echidna-grpc (protoc) build scripts need them
     check "capnp (echidna-wire build)" "capnp"
-    # prost-build honours a PROTOC override, so check the compiler it will actually use
-    check "protoc (echidna-grpc build)" "${PROTOC-protoc}"
+    # prost-build honours a PROTOC override; cargo runs the build script from
+    # src/interfaces/grpc, so a relative path override resolves from there
+    protoc_cmd="${PROTOC-protoc}"
+    case "$protoc_cmd" in
+        /*|"") ;;
+        */*) protoc_cmd="src/interfaces/grpc/$protoc_cmd" ;;
+    esac
+    check "protoc (echidna-grpc build)" "$protoc_cmd"
     # Check openssl headers
     if pkg-config --exists openssl 2>/dev/null; then
         echo "  [OK] openssl-devel: $(pkg-config --modversion openssl)"
@@ -931,7 +937,16 @@ heal:
         echo "    Or: https://capnproto.org/install.html"
         echo ""
     fi
-    if ! command -v "${PROTOC-protoc}" >/dev/null 2>&1; then
+    protoc_cmd="${PROTOC-protoc}"
+    case "$protoc_cmd" in
+        /*|"") ;;
+        */*) protoc_cmd="src/interfaces/grpc/$protoc_cmd" ;;
+    esac
+    if ! command -v "$protoc_cmd" >/dev/null 2>&1; then
+        if [ -n "${PROTOC+x}" ]; then
+            echo "  PROTOC is set to '$PROTOC' but no executable was found there (relative paths resolve from src/interfaces/grpc):"
+            echo "    unset PROTOC, or point it at a valid protoc binary"
+        fi
         echo "  Protocol Buffers compiler (REQUIRED, echidna-grpc build; or set PROTOC):"
         echo "    Fedora: sudo dnf install protobuf-compiler"
         echo "    Ubuntu: sudo apt install protobuf-compiler"
