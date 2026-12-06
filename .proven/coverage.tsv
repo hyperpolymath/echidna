@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# Coverage manifest for the proven umbrella (kit/check-coverage.sh). Sweep 1 only: ids not listed are not yet swept.
+# Checked by scripts/ci/check-proven-coverage.sh. Every listed ID must be covered.
 # id	status	language	ref
 UT	covered	rust	src/rust/dispatch.rs
 UT	covered	rust	tests/sanity_suite.rs

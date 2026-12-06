@@ -13,6 +13,23 @@ schema = "proven/manifest/v1"
 [categories.unit.rust]
 command = "cargo test --locked --lib"
 
+# Keep the coverage ID check in the umbrella's required category matrix.
+# Declare shell so the job is planned even if its checker is missing.
+[languages]
+declare = ["shell"]
+
+[categories.unit.shell]
+command = "bash scripts/ci/check-proven-coverage.sh"
+
+[categories.smoke.shell]
+na = "shell CI scripts are exercised by rust-ci and static-analysis-gate"
+
+[categories.build.shell]
+na = "shell CI scripts have no build step"
+
+[categories.p2p.shell]
+na = "shell CI scripts have no peer-to-peer behavior"
+
 [categories.smoke.rust]
 command = "cargo test --test proven_smoke"
 
@@ -49,7 +66,5 @@ reason = "build tooling only (CLAUDE.md language policy): Tailwind config and th
 reason = "C-ABI bridge; built and tested by zig-ffi-ci.yml until the umbrella's zig runner covers the FFI layout"
 [languages.ignore.ada]
 reason = "SPARK proof fixtures; checked by spark-theatre-gate.yml"
-[languages.ignore.shell]
-reason = "build and CI glue; shellcheck and the scripts' own tests run in rust-ci and static-analysis-gate"
 [languages.ignore.elixir]
 reason = "docs-site is a documentation generator with no test suite yet; its tests are a sweep 2 item in .proven/coverage.tsv"
