@@ -173,6 +173,10 @@ jobs:
         # echidna-core (prove-result contract) and trust-kernel tests never ran.
         run: cargo test --locked --workspace --all-targets
 
+      - name: Run doctests
+        # `--all-targets` skips doctests, so `///` examples never ran.
+        run: cargo test --locked --workspace --doc
+
       - name: Write summary
         if: always()
         run: |
@@ -182,6 +186,109 @@ jobs:
             echo "- **cargo check**: ${{ needs.check.result }}"
             echo "- **cargo test**: completed"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  doc:
+    timeout-minutes: 20
+    name: rust-ci / Cargo doc (warnings denied)
+    runs-on: ubuntu-latest
+    needs: detect
+    if: ${{ needs.detect.outputs.has_cargo == 'true' }}
+    permissions:
+      contents: read
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Install native schema compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y capnproto protobuf-compiler pkg-config libssl-dev
+
+      - name: Cache cargo registry and build
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: .
+
+      - name: Cargo doc
+        # A broken intra-doc link is a defect (fixed in #523).
+        run: cargo doc --locked --workspace --no-deps --document-private-items
+
+  msrv:
+    timeout-minutes: 30
+    name: rust-ci / MSRV check (rust-version 1.89)
+    runs-on: ubuntu-latest
+    needs: detect
+    if: ${{ needs.detect.outputs.has_cargo == 'true' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+
+      - name: Install Rust 1.89.0
+        # Must equal `rust-version` in Cargo.toml (declared in #528). The repo's
+        # rust-toolchain.toml pins a newer compiler, so the build below selects
+        # this one explicitly with `+1.89.0`.
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.89.0
+
+      - name: Install native schema compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y capnproto protobuf-compiler pkg-config libssl-dev
+
+      - name: Cache cargo registry and build
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: .
+
+      - name: Cargo check on the declared MSRV
+        run: cargo +1.89.0 check --locked --workspace --all-targets
+
+  deny:
+    timeout-minutes: 15
+    name: rust-ci / cargo-deny (bans, sources, licences)
+    runs-on: ubuntu-latest
+    needs: detect
+    if: ${{ needs.detect.outputs.has_cargo == 'true' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2.90.3
+        with:
+          tool: cargo-deny@0.20.2
+
+      - name: cargo-deny
+        # Policy lives in deny.toml (added in #525).
+        # Advisories are covered by the `Cargo audit (security)` job; three open
+        # findings (chrono, curve25519-dalek, url) are tracked separately.
+        run: cargo deny --workspace --all-features --locked check bans sources licenses
 
   audit:
     timeout-minutes: 20
@@ -283,7 +390,7 @@ jobs:
     timeout-minutes: 5
     name: CI/gate
     runs-on: ubuntu-latest
-    needs: [detect, check, test, audit, coverage, lexicon]
+    needs: [detect, check, test, doc, msrv, deny, audit, coverage, lexicon]
     if: always()
     permissions: {}
     steps:
@@ -298,7 +405,7 @@ jobs:
             exit 1
           fi
           failed=0
-          for job in detect check test audit coverage lexicon; do
+          for job in detect check test doc msrv deny audit coverage lexicon; do
             result=$(jq -r --arg job "$job" '.[$job].result // "missing"' <<< "$NEEDS_JSON")
             if [ "$result" != success ]; then
               echo "::error::$job did not succeed (result: $result)"
@@ -306,4 +413,4 @@ jobs:
             fi
           done
           [ "$failed" = 0 ] || exit 1
-          echo "CI/gate passed: detect, check, test, audit, coverage and lexicon all succeeded."
+          echo "CI/gate passed: detect, check, test, doc, msrv, deny, audit, coverage and lexicon all succeeded."
