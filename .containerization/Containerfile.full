@@ -208,6 +208,10 @@ WORKDIR /app
 
 # Copy echidna binary
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 
 # Copy Idris2 runtime (optional — may be empty if pack install failed)
 COPY --from=idris2-builder /opt/idris2 /opt/idris2/

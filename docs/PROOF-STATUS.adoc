@@ -194,11 +194,16 @@ prover. Tested only, not proved. The owner ruled on 2026-11-30 (D9 in the
 placement ledger, `+docs/PROOF-PLACEMENT.adoc+`) that the gate accepts
 `+Verified+` only. `+Uninitialized+` now fails the gate (test
 `+uninitialized_entry_fails+`). With a checker attached, a prover missing from
-the manifest now fails too (test `+unlisted_prover_fails+`). No checker still
-passes, pending a further owner decision. The fourth path is
-unreachable: `+verify_all()+` has no error path. All 17 entries in the
-shipped manifest are placeholders, and no code in `+src/+` attaches a checker,
-so no production path reaches the gate with reports today.
+the manifest now fails too (test `+unlisted_prover_fails+`). The fourth path is unreachable: `+verify_all()+` has no error path.
+Since 2026-12-01 `+echidna server+` attaches a checker from the manifest at
+start-up and refuses to start without one (owner ruling 2026-11-30: wire a
+checker in before closing the no-checker path). Each dispatch hashes only
+the dispatching prover's binaries (`+verify_for+`). A dispatcher built with
+no checker still passes the gate, and closing that is the next step. All 17
+shipped manifest entries remain placeholders until `+echidna integrity pin+`
+is run, so under D9 a server dispatch fails the gate for every prover until
+its binary is pinned. `+/api/verify+` does not go through the dispatcher and
+runs no integrity step.
 Row stays `+open+` until a Creusot or Verus run on shipped code yields a receipt
 with a commit hash.
 

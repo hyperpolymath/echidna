@@ -100,6 +100,10 @@ RUN apk add --no-cache \
 WORKDIR /app
 
 COPY --from=rust-builder /out/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 COPY --from=prover-installer /opt/z3/bin/z3 /app/bin/z3
 COPY --from=prover-installer /opt/elan /opt/elan
 
