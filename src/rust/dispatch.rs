@@ -1261,9 +1261,15 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let marker = dir.path().join("ran");
         let z3 = dir.path().join("z3");
+        // The fake reads its input first, as Z3 does: a script that exits
+        // before the backend writes to its stdin fails the run with a
+        // broken pipe, depending on timing.
         std::fs::write(
             &z3,
-            format!("#!/bin/sh\necho ran > '{}'\necho unsat\n", marker.display()),
+            format!(
+                "#!/bin/sh\ncat > /dev/null\necho ran > '{}'\necho unsat\n",
+                marker.display()
+            ),
         )?;
         std::fs::set_permissions(&z3, std::fs::Permissions::from_mode(0o755))?;
 
