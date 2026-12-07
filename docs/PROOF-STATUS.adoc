@@ -700,10 +700,10 @@ dispatching prover's binary against the manifest its image pinned at build time,
 on `+/api/verify_parallel+` (and `+/api/prove+` under `+verisim+`). Elsewhere
 (`+/api/verify+`, the REPL, the CLI, a dispatcher built without a checker)
 *which* binary ran is assumed, not checked. The check covers the file the
-manifest entry names, which need not be the binary that runs the proof: the
-Coq entry names `+coqtop+`, while the Coq backend runs `+coqc+`, and the ACL2
-entry names a launcher script. A pinned hash shows the file is the one the
-image was built with, not that it is correct.
+manifest entry names. That is the binary the backend runs, but an entry for a
+launcher pins only the launcher: the ACL2 entry names a script that runs
+`+saved_acl2+`. A pinned hash shows the file is the one the image was built
+with, not that it is correct.
 
 |VeriSimDB persists what it is sent, when it is sent
 |`+argued+`
