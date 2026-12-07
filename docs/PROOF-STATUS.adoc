@@ -175,6 +175,30 @@ touches these sources. Any change to a cone file invalidates the grade until
 a fresh receipt is recorded. The ceiling is `+PWG-3+` while R5's Rocq and
 Lean legs are `+open+`.
 
+==== The §8.5.1 receipt (replacing the JSON cone receipt)
+
+link:../verification/receipts/agda_praxis.deed[`+verification/receipts/agda_praxis.deed+`]
+is the `+PROOF-POLICY+` §8.5.1 receipt for all twenty-four claims above. Nothing
+in it is typed: `+scripts/grade-receipt.sh+` generates it with the shared
+standards generator (`+scripts/proof-receipt.sh+`, pinned by commit and
+digest) from the run ledger
+link:../verification/receipts/agda_runs.ledger[`+agda_runs.ledger+`], and the
+pinned standards reader derives each grade from the legs. The Agda leg's
+roots are `+Receipt.agda+`, `+Composition.agda+` and `+ParallelSoundness.agda+`;
+its inputs are their home cone and the library descriptor, and its import is
+the `+agda-stdlib+` cone at the commit in `+meta-checker/agda-stdlib.pin+`,
+which CI checks against the pinned archive's sources.
+
+* Every `+agda-meta-checker+` run checks the receipt against the ledger
+  (`+--check+`). A run on `+main+` also prints its ledger row to the job
+  summary; CI never writes to the repository. The row is added by
+  `+bash scripts/grade-receipt.sh --record ROWS+` in a pull request.
+* The ledger has no row yet, so the receipt derives every claim as
+  ungraded. Until the first row is recorded, the `+PWG-3+` of RCP-1 to RCP-10
+  rests on the JSON cone receipt above. The pull request that records the
+  first row also moves CMP-1 to CMP-5 and PAR-1 to PAR-9 to `+proven+` and
+  `+PWG-3+` here, if the receipt derives that, and retires the JSON receipt.
+
 == Obligations
 
 Grouped by the `+PROOF-POLICY+` §1 mapping, because that is what decides which
