@@ -426,6 +426,29 @@ pub fn integrity_gate(
     counting.peek().is_some() && counting.all(|r| r.status == IntegrityStatus::Verified)
 }
 
+/// The binary dispatch may run for `prover`: the path of a `Verified`
+/// report whose file name is the prover's `default_executable()`, provided
+/// the gate passes. `None` when the gate fails or no verified report names
+/// that binary; dispatch then treats the prover as unverified.
+///
+/// Running exactly this path makes the hashed binary the one that runs
+/// (owner ruling 2026-12-07: check first, then run the verified path).
+pub fn verified_executable(
+    reports: Option<&[SolverIntegrityReport]>,
+    prover: crate::provers::ProverKind,
+) -> Option<PathBuf> {
+    if !integrity_gate(reports, prover) {
+        return None;
+    }
+    let wanted = prover.default_executable();
+    reports?
+        .iter()
+        .filter(|r| manifest_key_prover(&r.name) == Some(prover))
+        .filter_map(|r| r.actual_path.as_ref())
+        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(wanted))
+        .cloned()
+}
+
 /// A manifest hash that starts with this is a placeholder: it pins nothing.
 pub const PLACEHOLDER_PREFIX: &str = "PLACEHOLDER";
 
@@ -694,6 +717,40 @@ mod gate_tests {
             expected_shake3_512: None,
             last_checked: chrono::Utc::now(),
         }
+    }
+
+    fn report_at(name: &str, status: IntegrityStatus, path: &str) -> SolverIntegrityReport {
+        SolverIntegrityReport {
+            actual_path: Some(PathBuf::from(path)),
+            ..report(name, status)
+        }
+    }
+
+    /// A verified report gives the exact path that was hashed.
+    #[test]
+    fn verified_executable_is_the_hashed_path() {
+        let reports = vec![report_at("z3", IntegrityStatus::Verified, "/opt/z3/bin/z3")];
+        assert_eq!(
+            verified_executable(Some(&reports), ProverKind::Z3),
+            Some(PathBuf::from("/opt/z3/bin/z3"))
+        );
+    }
+
+    /// No path when the gate fails, when there is no checker, or when the
+    /// verified binary is not the one the backend runs.
+    #[test]
+    fn verified_executable_needs_the_gate_and_the_run_binary() {
+        let tampered = vec![report_at("z3", IntegrityStatus::Tampered, "/usr/bin/z3")];
+        assert_eq!(verified_executable(Some(&tampered), ProverKind::Z3), None);
+        assert_eq!(verified_executable(None, ProverKind::Z3), None);
+        let other = vec![report_at(
+            "coq",
+            IntegrityStatus::Verified,
+            "/usr/bin/coqtop",
+        )];
+        assert_eq!(verified_executable(Some(&other), ProverKind::Coq), None);
+        let no_path = vec![report("z3", IntegrityStatus::Verified)];
+        assert_eq!(verified_executable(Some(&no_path), ProverKind::Z3), None);
     }
 
     /// The shipped manifest names Lean 4 `lean4` and HOL Light `hol_light`.

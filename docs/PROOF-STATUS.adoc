@@ -215,6 +215,14 @@ Before, Coq pinned `+coqtop+` but ran `+coqc+`, HOL Light pinned a
 `+hol_light+` binary but ran `+ocaml+`, and Mizar pinned `+verifier+` but
 ran `+mizf+` first. Still unhashed: the HOL Light sources `+ocaml+` loads,
 and Mizar's `+verifier+`, run from beside `+mizf+`.
+Since 2026-12-07 dispatch checks integrity before any backend starts and
+runs the exact binary it hashed: `+verified_executable+` returns that path,
+and the backend gets it as `+ProverConfig.executable+` (owner ruling
+2026-12-07; tests `+dispatch_runs_the_pinned_binary+`,
+`+verified_executable_is_the_hashed_path+`). The cross-check path reuses
+the primary prover's pre-run check. Still checked only after the run: the
+Chapel parallel path (`+--features chapel+`), because Chapel starts the
+provers itself from PATH.
 Row stays `+open+` until a Creusot or Verus run on shipped code yields a receipt
 with a commit hash.
 

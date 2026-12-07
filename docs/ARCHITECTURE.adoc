@@ -120,7 +120,10 @@ to start without it. It attaches the checker to the shared dispatcher used by
 `+/api/verify_parallel+` and, under `+verisim+`, `+/api/prove+`. Each dispatch
 hashes only the dispatching prover's binaries (`+IntegrityChecker::verify_for+`).
 The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9);
-a dispatcher with no checker fails it for every prover.
+a dispatcher with no checker fails it for every prover. The check runs
+before the backend starts, and the backend runs the exact binary that was
+hashed (`+verified_executable+`); the Chapel parallel path still checks after
+the run.
 `+/api/verify+`, the REPL and the CLI do not go through the dispatcher, so
 no integrity step runs for them. The shipped manifest holds
 `+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`; each image runs `+echidna integrity pin+`
