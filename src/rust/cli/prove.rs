@@ -6,9 +6,7 @@
 use super::*;
 use crate::output::OutputFormatter;
 use anyhow::{Context, Result};
-use echidna::{
-    diagnostics::proof_failure::diagnose_from_outcome, dispatch::ProofSource, ProverKind,
-};
+use echidna::{diagnostics::proof_failure::diagnose_from_outcome, ProverKind};
 use std::path::PathBuf;
 use tracing::info;
 
@@ -29,40 +27,21 @@ pub(crate) async fn prove_command(
     info!("Starting proof for: {}", file.display());
 
     let kind = detect_prover(prover_kind, &file)?;
-    // An empty executable lets the dispatcher run the pinned binary; a named
-    // one runs, and counts as verified only when it matches the pin.
-    let mut config = create_config(
+    let config = dispatch_config(
         kind,
         timeout,
         neural,
-        executable.clone(),
+        executable,
         library,
         project_root,
         &sandbox,
     )?;
-    config.executable = executable.unwrap_or_default();
-
-    let pb = create_progress_bar("Proving...");
-    let result = cli_dispatcher(timeout)
-        .verify_with_config(kind, ProofSource::File(&file), config)
-        .await
-        .context("Failed to verify proof")?;
-    pb.finish_and_clear();
-
-    let verified = report_dispatch(
-        &result,
-        &format!("Proof verified for {}", file.display()),
-        &format!("Proof not verified for {}", file.display()),
-        formatter,
-    )?;
-    if !verified {
-        if diagnose {
-            emit_outcome_diagnostic(kind, &result.outcome, formatter);
-        }
-        std::process::exit(1);
-    }
-
-    Ok(())
+    let labels = RunLabels {
+        progress: "Proving...",
+        ok: &format!("Proof verified for {}", file.display()),
+        failed: &format!("Proof not verified for {}", file.display()),
+    };
+    dispatch_and_report(kind, &file, timeout, config, labels, diagnose, formatter).await
 }
 
 /// `echidna prove --output json`: print one `echidna.prove.result/1` object.
