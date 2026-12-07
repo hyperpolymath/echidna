@@ -256,9 +256,16 @@ runs the exact binary it hashed: `+verified_executable+` returns that path,
 and the backend gets it as `+ProverConfig.executable+` (owner ruling
 2026-12-07; tests `+dispatch_runs_the_pinned_binary+`,
 `+verified_executable_is_the_hashed_path+`). The cross-check path reuses
-the primary prover's pre-run check. Still checked only after the run: the
-Chapel parallel path (`+--features chapel+`), because Chapel starts the
-provers itself from PATH.
+the primary prover's pre-run check. The Chapel parallel path
+(`+--features chapel+`) does the same since 2026-12-07 (owner ruling, pass
+pinned paths in): the dispatcher gates every Chapel prover first and hands
+Chapel only the verified binaries' paths, which Chapel runs as given and
+never looks up on PATH; a prover that fails the gate is left out, a winner
+the search did not pin is never attributed, and the winner's binary is hashed
+again at the path Chapel ran (tests
+`+chapel_dispatch_runs_only_pinned_binaries+`,
+`+real_search_runs_the_pinned_path_not_a_path_lookup+`, run against the real
+Chapel library).
 Since 2026-12-07 a result reports its most dangerous axiom usage, not its
 first (`+reported_axiom_usage+`, test
 `+the_reported_axiom_usage_is_the_worst+`). The cross-checked path caps

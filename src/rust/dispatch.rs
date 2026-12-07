@@ -19,8 +19,6 @@ use tracing::{info, warn};
 use crate::diagnostics::{
     CircuitBreakerStateSnapshot, DegradationMode, HealthStatus, ProverHealth,
 };
-#[cfg(feature = "chapel")]
-use crate::integrity::solver_integrity::integrity_gate;
 use crate::integrity::solver_integrity::{
     self_integrity_gate, verified_executable, IntegrityChecker, IntegrityStatus,
     SolverIntegrityReport,
@@ -35,7 +33,7 @@ use crate::verification::result_arbiter::{
 };
 
 #[cfg(feature = "chapel")]
-use crate::proof_search::{ChapelParallelSearch, ProofSearchStrategy};
+use crate::proof_search::{ChapelParallelSearch, ProofSearchStrategy, CHAPEL_PROVERS};
 
 /// The solver-integrity result for one prover, computed before any backend
 /// starts.
@@ -1137,15 +1135,23 @@ impl ProverDispatcher {
     /// Dispatch a proof through Chapel's parallel prover search (L2 Wave 1).
     ///
     /// With `--features chapel` **and** the Chapel runtime available, fans out
-    /// to up to 30 prover backends in parallel via the Zig FFI bridge and
-    /// returns the first successful result through the standard trust pipeline
-    /// (axiom tracking, integrity check, trust-level scoring).
+    /// in parallel via the Zig FFI bridge to the Chapel provers whose binary
+    /// passes the integrity gate, and returns the first successful result
+    /// through the standard trust pipeline (axiom tracking, integrity check,
+    /// trust-level scoring).
+    ///
+    /// The gate runs before the search (owner ruling 2026-12-07, pass pinned
+    /// paths in): Chapel gets each verified binary's path and runs exactly
+    /// that path, never one it finds on PATH, and a prover that fails the gate
+    /// is left out. After the run the winner's binary is hashed again at the
+    /// path Chapel ran; a mismatch caps the result as unverified.
     ///
     /// Falls back to sequential `verify_proof` (with `select_prover` heuristic)
     /// when:
     /// - the `chapel` Cargo feature is not compiled in, or
     /// - `ChapelParallelSearch::new()` reports the runtime unavailable, or
-    /// - the parallel search returns a non-verified result (so the caller
+    /// - no Chapel prover passes the integrity gate, or
+    /// - the parallel search returns no winner it pinned (so the caller
     ///   still gets a real pipeline answer rather than a bare failure).
     ///
     /// The trust level for a Chapel-parallel win is computed as a single
@@ -1174,6 +1180,21 @@ impl ProverDispatcher {
                 return self.verify_proof(fallback_kind, content).await;
             }
 
+            // Gate first: only a prover whose binary matches its pin runs,
+            // and Chapel runs it at the verified path.
+            let mut pinned = Vec::new();
+            for kind in CHAPEL_PROVERS {
+                if let IntegrityCheck::Binary(path) = self.check_integrity(kind).await {
+                    pinned.push((kind, path));
+                }
+            }
+            if pinned.is_empty() {
+                info!("No Chapel prover passed the integrity gate; sequential fallback");
+                let fallback_kind = Self::select_prover(content, None);
+                return self.verify_proof(fallback_kind, content).await;
+            }
+            let chapel = chapel.with_pinned(pinned.clone());
+
             let start = Instant::now();
             let timeout = std::time::Duration::from_secs(self.config.timeout);
 
@@ -1195,11 +1216,19 @@ impl ProverDispatcher {
                 return self.verify_proof(fallback_kind, content).await;
             }
 
-            let winning_kind: ProverKind = parallel
-                .prover_name
-                .as_deref()
-                .and_then(|n| n.parse().ok())
-                .unwrap_or_else(|| Self::select_prover(content, None));
+            // The winner must be a prover this search pinned. A winner the
+            // bridge cannot name as one is never attributed to a guess.
+            let Some((winning_kind, winning_path)) = parallel
+                .prover_kind
+                .and_then(|kind| pinned.iter().find(|(k, _)| *k == kind).cloned())
+            else {
+                warn!(
+                    "Chapel reported a winner it did not pin ({:?}); sequential fallback",
+                    parallel.prover_name
+                );
+                let fallback_kind = Self::select_prover(content, None);
+                return self.verify_proof(fallback_kind, content).await;
+            };
 
             let axiom_usages = if self.config.track_axioms {
                 Some(AxiomTracker::new().scan(winning_kind, content))
@@ -1219,16 +1248,11 @@ impl ProverDispatcher {
 
             let axiom_report = axiom_usages.as_deref().and_then(reported_axiom_usage);
 
-            // Chapel ran the provers itself, by name from PATH, so this check
-            // comes after the run and cannot hand Chapel the verified path.
-            // Open gap: see PROOF-STATUS R1.
-            let solver_integrity_ok = match self.integrity_checker {
-                Some(ref checker) => {
-                    let reports = checker.verify_for(winning_kind).await;
-                    integrity_gate(Some(&reports), winning_kind)
-                },
-                None => integrity_gate(None, winning_kind),
-            };
+            // Hash the winner again at the path Chapel ran: a binary swapped
+            // after the gate and before or during the run fails here.
+            let solver_integrity_ok = self
+                .check_named_executable(winning_kind, &winning_path)
+                .passed();
 
             let trust_factors = TrustFactors {
                 prover: winning_kind,
@@ -2010,5 +2034,119 @@ mod tests {
             result.is_ok(),
             "dispatch must complete even with unreachable VeriSim writer"
         );
+    }
+
+    /// Owner ruling 2026-12-07 (pass pinned paths in): the Chapel route runs
+    /// only binaries that passed the integrity gate, at the verified path,
+    /// never a `z3` it finds on PATH; a tampered binary is left out and the
+    /// result does not count. Runs in a child process, which gets a PATH
+    /// holding only a decoy `z3` before the Chapel runtime starts.
+    #[cfg(all(feature = "chapel", echidna_chapel_real, target_os = "linux"))]
+    #[tokio::test]
+    async fn chapel_dispatch_runs_only_pinned_binaries() -> Result<()> {
+        use crate::integrity::solver_integrity::{SolverManifest, SolverManifestEntry};
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD: &str = "ECHIDNA_CHAPEL_DISPATCH_CHILD";
+        const DIR: &str = "ECHIDNA_CHAPEL_DISPATCH_DIR";
+        let content = "(declare-const x Int)\n(assert (> x x))\n(check-sat)\n";
+        // A fake z3 that records it ran in `<dir>/<mark>`. It drains its
+        // stdin first, as Z3 does (the sequential backend writes to it).
+        let fake = |dir: &std::path::Path, mark: &str| -> Result<PathBuf> {
+            std::fs::create_dir_all(dir)?;
+            let z3 = dir.join("z3");
+            std::fs::write(
+                &z3,
+                format!(
+                    "#!/bin/sh\n/bin/cat > /dev/null\necho ran > '{}'\necho unsat\n",
+                    dir.join(mark).display()
+                ),
+            )?;
+            std::fs::set_permissions(&z3, std::fs::Permissions::from_mode(0o755))?;
+            Ok(z3)
+        };
+
+        if let Some(root) = std::env::var_os(CHILD).and(std::env::var_os(DIR)) {
+            let root = PathBuf::from(root);
+            let pinned = fake(&root.join("pinned"), "ran")?;
+            let decoy_mark = root.join("on-path").join("ran");
+            let manifest = |hash: String| SolverManifest {
+                solvers: std::collections::HashMap::from([(
+                    "z3".to_string(),
+                    SolverManifestEntry {
+                        version: "test".to_string(),
+                        shake3_512: hash,
+                        path: pinned.display().to_string(),
+                        fallback_paths: vec![],
+                        components: vec![],
+                    },
+                )]),
+            };
+
+            // Pinned: Chapel runs the verified path, and the result counts.
+            let hash = IntegrityChecker::compute_shake3_512(&pinned)?;
+            let dispatcher = ProverDispatcher::new()
+                .with_integrity_checker(IntegrityChecker::new(manifest(hash.clone())));
+            let result = dispatcher.verify_proof_parallel(content).await?;
+            assert!(
+                pinned.with_file_name("ran").exists(),
+                "the pinned z3 did not run: {result:?}"
+            );
+            assert!(
+                !decoy_mark.exists(),
+                "Chapel ran the z3 on PATH: {result:?}"
+            );
+            assert!(
+                result
+                    .message
+                    .starts_with("Chapel parallel proof verified by Z3"),
+                "the Chapel route did not decide: {result:?}"
+            );
+            assert_eq!(result.provers_used, vec!["Z3".to_string()], "{result:?}");
+            assert!(
+                result.verified && result.trust_level > TrustLevel::Level1,
+                "{result:?}"
+            );
+            std::fs::remove_file(pinned.with_file_name("ran"))?;
+
+            // Tampered after pinning: Chapel leaves it out, and the
+            // sequential fallback does not count either.
+            let tampered = fake(&root.join("pinned"), "tampered")?;
+            assert_ne!(IntegrityChecker::compute_shake3_512(&tampered)?, hash);
+            let result = dispatcher.verify_proof_parallel(content).await?;
+            assert!(
+                !tampered.with_file_name("tampered").exists(),
+                "the tampered z3 ran: {result:?}"
+            );
+            assert!(!result.verified, "{result:?}");
+            assert_eq!(result.trust_level, TrustLevel::Level1, "{result:?}");
+            println!("ECHIDNA_CHAPEL_DISPATCH_PROBE_COMPLETED");
+            return Ok(());
+        }
+
+        let root = tempfile::tempdir()?;
+        let decoy = fake(&root.path().join("on-path"), "ran")?;
+        // A working `which` beside the decoy, so a PATH lookup would find
+        // the decoy (the pre-2026-12-07 Chapel route did exactly that).
+        std::os::unix::fs::symlink(which::which("which")?, decoy.with_file_name("which"))?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "dispatch::tests::chapel_dispatch_runs_only_pinned_binaries",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(DIR, root.path())
+            .env("PATH", decoy.parent().unwrap())
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("ECHIDNA_CHAPEL_DISPATCH_PROBE_COMPLETED"),
+            "child failed ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
     }
 }

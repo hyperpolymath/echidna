@@ -123,8 +123,9 @@ hashes only the dispatching prover's binaries (`+IntegrityChecker::verify_for+`)
 The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9);
 a dispatcher with no checker fails it for every prover. The check runs
 before the backend starts, and the backend runs the exact binary that was
-hashed (`+verified_executable+`); the Chapel parallel path still checks after
-the run.
+hashed (`+verified_executable+`). The Chapel parallel path gets the same
+verified paths: Chapel runs only provers that passed the gate, at the path
+that was hashed, and the winner is hashed again after the run.
 `+/api/verify+` goes through the dispatcher and `+/api/verify_raw+` runs only
 the verified binary, and `+/api/prove+` goes through the dispatcher in every
 build. `+echidna prove+` and `+echidna verify+` go through the dispatcher
