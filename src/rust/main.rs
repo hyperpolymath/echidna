@@ -163,6 +163,10 @@ async fn main() -> Result<()> {
             design_command(op, &formatter).await?;
         },
 
+        Commands::Integrity { op } => {
+            integrity_command(op).await?;
+        },
+
         Commands::Suggest {
             target,
             prover,
