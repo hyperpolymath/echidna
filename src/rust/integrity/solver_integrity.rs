@@ -445,7 +445,7 @@ pub fn verified_executable(
         .iter()
         .filter(|r| manifest_key_prover(&r.name) == Some(prover))
         .filter_map(|r| r.actual_path.as_ref())
-        .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(wanted))
+        .find(|p| p.file_name().and_then(std::ffi::OsStr::to_str) == Some(wanted))
         .cloned()
 }
 
