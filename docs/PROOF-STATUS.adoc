@@ -236,7 +236,11 @@ configuration (test `+cli_prove_and_verify_need_the_pinned_binary+`); a
 binary named with `+--executable+` counts as verified only when it matches
 the pin (test `+a_callers_executable_counts_only_when_it_matches_the_pin+`).
 Without a readable manifest every CLI result is Level 1, and the output says
-so. Still unchecked: the REPL and `+echidna prove --output json+`.
+so. `+echidna prove --output json+` goes through the dispatcher too: a proof
+below the minimum trust level is `+unknown+`, and `+trust.level+` carries
+the level (tests `+golden_output_for_dispatcher_runs+`,
+`+unpinned_proof_prints_one_canonical_unknown_object+`). Still unchecked:
+the REPL.
 Since 2026-12-07 every shipped manifest entry pins the binary its backend
 runs (test `+every_shipped_manifest_entry_pins_the_executed_binary+`).
 Before, Coq pinned `+coqtop+` but ran `+coqc+`, HOL Light pinned a
@@ -734,8 +738,8 @@ naming the dependency.
 dispatching prover's binary against the manifest its image pinned at build time,
 on `+/api/verify+`, `+/api/verify_raw+`, `+/api/verify_parallel+` and
 `+/api/prove+`, and the CLI checks it on `+echidna prove+` and
-`+echidna verify+`. Elsewhere (the REPL, `+echidna prove --output json+`)
-*which* binary ran is assumed, not checked. The check covers the file the
+`+echidna verify+`, including `+echidna prove --output json+`. Elsewhere
+(the REPL) *which* binary ran is assumed, not checked. The check covers the file the
 manifest entry names, which is the binary the backend runs, and the
 `+components+` the entry lists (for ACL2 the `+saved_acl2+` image and SBCL
 behind its launcher). Files those load in turn are not covered. A pinned hash

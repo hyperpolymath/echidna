@@ -67,9 +67,12 @@ pub(crate) async fn prove_command(
 
 /// `echidna prove --output json`: print one `echidna.prove.result/1` object.
 ///
-/// Every failure, including a missing backend or unreadable file, becomes an
-/// `error` result rather than a non-JSON message. Exits 0 when the status is
-/// `verified` and 1 otherwise. With `--diagnose`, the diagnostic report for a
+/// The check runs through the dispatcher, as `prove` does, so the solver
+/// integrity gate and the trust level apply: a goal the prover proved that
+/// falls below the minimum trust level is `unknown`, and `trust.level`
+/// carries the level. Every failure, including a missing backend or
+/// unreadable file, becomes an `error` result rather than a non-JSON
+/// message. Exits 0 when the status is `verified` and 1 otherwise. With `--diagnose`, the diagnostic report for a
 /// non-verified run goes to stderr.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prove_json_command(
@@ -97,27 +100,29 @@ pub(crate) async fn prove_json_command(
             emit_prove_result(&r);
         },
     };
-    let backend = match create_config(
+    let config = match create_config(
         kind,
         timeout,
         neural,
-        executable,
+        executable.clone(),
         library,
         project_root,
         &sandbox,
-    )
-    .and_then(|config| {
-        echidna::provers::ProverFactory::create(kind, config)
-            .context("Failed to create prover backend")
-    }) {
-        Ok(b) => b,
+    ) {
+        Ok(mut config) => {
+            // As for `prove`: empty runs the pinned binary; a named one runs
+            // and counts only when it matches the pin.
+            config.executable = executable.unwrap_or_default();
+            config
+        },
         Err(e) => {
             let r = prove_contract::result_from_error(Some(kind), &goal, &e, since(start));
             emit_prove_result(&r);
         },
     };
 
-    let (result, outcome) = prove_contract::run_detailed(kind, &*backend, &file).await;
+    let (result, outcome) =
+        prove_contract::run_dispatched(&cli_dispatcher(timeout), kind, &file, config).await;
     if let (true, Some(outcome)) = (diagnose && result.status != ProveStatus::Verified, outcome) {
         eprintln!("--- Proof Failure Diagnostic ---");
         eprintln!("{}", diagnose_from_outcome(kind, &outcome).display());

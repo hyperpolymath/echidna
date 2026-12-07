@@ -3,11 +3,15 @@
 //! End-to-end tests of `echidna prove --output json` (the
 //! `echidna.prove.result/1` contract) against the real binary.
 //!
-//! The TypedWasm backend is pure Rust, so `verified` and `failed` runs need
-//! no external prover. `error` is produced by a missing file and by a file
-//! with no detectable backend. `timeout` and `unknown` need a backend that
-//! times out or reports inconsistent premises; they are covered by the
-//! golden tests in `src/rust/prove_contract.rs` and `echidna-core`.
+//! The TypedWasm backend is pure Rust, so these runs need no external
+//! prover. They run with no solver manifest, so nothing is pinned: a proof
+//! the checker accepts is `unknown` at trust level 1, and a rejected one is
+//! `failed`. The pinned `verified` run is in
+//! `tests/cli_prove_dispatch_test.rs`. `error` is produced by a missing file
+//! and by a file with no detectable backend. `timeout` and the
+//! inconsistent-premises `unknown` need a backend that times out or reports
+//! them; the golden tests in `src/rust/prove_contract.rs` and `echidna-core`
+//! cover them.
 
 use echidna_core::prove_result::{ProveResult, ProveStatus, SCHEMA};
 use std::path::Path;
@@ -21,10 +25,11 @@ linear.release Particles\n";
 
 const BAD_TWASM: &str = "region Foo { bar: i32 } [10]\nregion.get Foo[0] .nonexistent\n";
 
-/// Run the echidna binary with `args` in `dir`.
+/// Run the echidna binary with `args` in `dir`, with no solver manifest.
 fn echidna(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_echidna"))
         .current_dir(dir)
+        .env_remove("ECHIDNA_SOLVER_MANIFEST")
         .args(args)
         .output()
         .expect("run echidna")
@@ -49,9 +54,10 @@ fn contract_result(out: &Output) -> ProveResult {
     r
 }
 
-/// A proof the TypedWasm checker accepts is `verified` and exits 0.
+/// A proof the TypedWasm checker accepts, with nothing pinned, is
+/// `unknown` at trust level 1, says why, and exits 1.
 #[test]
-fn verified_run_prints_one_canonical_object() {
+fn unpinned_proof_prints_one_canonical_unknown_object() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("ok.twasm"), OK_TWASM).unwrap();
     let out = echidna(
@@ -66,11 +72,13 @@ fn verified_run_prints_one_canonical_object() {
         ],
     );
     let r = contract_result(&out);
-    assert_eq!(r.status, ProveStatus::Verified);
+    assert_eq!(r.status, ProveStatus::Unknown);
     assert_eq!(r.prover, "TypedWasm");
     assert_eq!(r.goal, "ok.twasm");
     assert_eq!(r.trust.confidence, None);
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(r.trust.level, Some(1));
+    assert!(r.message.contains("no solver manifest"), "{}", r.message);
+    assert_eq!(out.status.code(), Some(1));
 }
 
 /// A proof the checker rejects is `failed` and exits 1.
@@ -89,7 +97,9 @@ fn failed_run_is_reported_as_failed() {
             "json",
         ],
     );
-    assert_eq!(contract_result(&out).status, ProveStatus::Failed);
+    let r = contract_result(&out);
+    assert_eq!(r.status, ProveStatus::Failed);
+    assert_eq!(r.trust.level, Some(1));
     assert_eq!(out.status.code(), Some(1));
 }
 
@@ -110,6 +120,7 @@ fn missing_file_is_an_error_object() {
     );
     let r = contract_result(&out);
     assert_eq!(r.status, ProveStatus::Error);
+    assert_eq!(r.trust.level, None);
     assert!(!r.message.is_empty());
     assert_eq!(out.status.code(), Some(1));
 }
@@ -122,6 +133,7 @@ fn undetectable_backend_is_an_error_object() {
     let out = echidna(dir.path(), &["prove", "x.unknownext", "--output", "json"]);
     let r = contract_result(&out);
     assert_eq!(r.status, ProveStatus::Error);
+    assert_eq!(r.trust.level, None);
     assert_eq!(r.prover, "");
     assert_eq!(out.status.code(), Some(1));
 }

@@ -10,7 +10,7 @@
 //! {"duration_ms":12,"echidna_version":"2.3.0","goal":"probe.thy",
 //!  "message":"PROVED in 12ms","prover":"Isabelle",
 //!  "schema":"echidna.prove.result/1","status":"verified",
-//!  "trust":{"axioms":[],"confidence":null}}
+//!  "trust":{"axioms":[],"confidence":null,"level":2}}
 //! ```
 //!
 //! This module holds the type both sides use: ECHIDNA serialises it with
@@ -26,6 +26,12 @@
 //! of `hyperpolymath/epistemic-types` (`FactiveModality`): a receipt is
 //! transported proof, a warrant is only evidence. This crate copies that
 //! distinction as a pattern; it does not depend on the Agda library.
+//!
+//! `trust.level` is ECHIDNA's trust level for the run, an integer from 1
+//! (weakest) to 5, or `null` when the run stopped before the dispatcher
+//! judged it. A run that the prover proved but that falls below the
+//! dispatcher's minimum level reports status `unknown`, not `verified`.
+//! The level counts upwards and is not a Proof Witness Grade.
 //!
 //! ## Versioning
 //!
@@ -90,6 +96,12 @@ pub struct ProveTrust {
     /// Axioms and escape hatches (`sorry`, `Admitted`, ...) found in the
     /// input, sorted and de-duplicated.
     pub axioms: Vec<String>,
+    /// ECHIDNA's trust level for the run, in `1..=5` (higher is stronger),
+    /// or `None` (`null`) when the run stopped before the dispatcher judged
+    /// it. Absent in payloads from producers that predate the field, which
+    /// parse as `None`.
+    #[serde(default)]
+    pub level: Option<u8>,
 }
 
 /// One `echidna.prove.result/1` object.
@@ -121,6 +133,8 @@ pub enum ProveResultError {
     UnsafeInteger(u64),
     /// `trust.confidence` is NaN, infinite, or outside `[0, 1]`.
     BadConfidence,
+    /// `trust.level` is outside `1..=5`.
+    BadLevel(u8),
     /// The payload is empty.
     Empty,
     /// The payload holds more than one line.
@@ -147,6 +161,9 @@ impl fmt::Display for ProveResultError {
                     f,
                     "trust.confidence must be a finite number in [0, 1] or null"
                 )
+            },
+            ProveResultError::BadLevel(n) => {
+                write!(f, "trust.level {n} is not in 1..=5 or null")
             },
             ProveResultError::Empty => write!(f, "empty payload"),
             ProveResultError::ExtraOutput => write!(f, "more than one line"),
@@ -192,7 +209,8 @@ impl ProveResult {
     /// Serialise to the one-line JCS-canonical I-JSON form (no newline).
     ///
     /// Fails rather than emit a value outside I-JSON: an integer beyond
-    /// 2^53 − 1, or a non-finite or out-of-range confidence.
+    /// 2^53 − 1, a non-finite or out-of-range confidence, or a trust level
+    /// outside `1..=5`.
     pub fn to_jcs(&self) -> Result<String, ProveResultError> {
         if self.duration_ms > MAX_SAFE_INTEGER {
             return Err(ProveResultError::UnsafeInteger(self.duration_ms));
@@ -200,6 +218,11 @@ impl ProveResult {
         if let Some(c) = self.trust.confidence {
             if !c.is_finite() || !(0.0..=1.0).contains(&c) {
                 return Err(ProveResultError::BadConfidence);
+            }
+        }
+        if let Some(n) = self.trust.level {
+            if !(1..=5).contains(&n) {
+                return Err(ProveResultError::BadLevel(n));
             }
         }
         // JCS output has no raw newlines (control characters in strings
@@ -213,8 +236,9 @@ impl ProveResult {
     /// One trailing newline is allowed. The line must be JSON, must equal
     /// its own RFC 8785 canonical form byte for byte (which rules out
     /// duplicate keys and unsafe integers), must name [`SCHEMA`], and must
-    /// carry every field with the right type. Unknown extra fields are
-    /// tolerated.
+    /// carry every field with the right type, with `trust.level` in `1..=5`
+    /// or `null`. Unknown extra fields are tolerated, and a missing
+    /// `trust.level` (an older producer) parses as `None`.
     pub fn parse(payload: &str) -> Result<Self, ProveResultError> {
         let line = payload.strip_suffix('\n').unwrap_or(payload);
         if line.is_empty() {
@@ -239,7 +263,12 @@ impl ProveResult {
                 ))
             },
         }
-        serde_json::from_value(value).map_err(|e| ProveResultError::Shape(e.to_string()))
+        let result: ProveResult =
+            serde_json::from_value(value).map_err(|e| ProveResultError::Shape(e.to_string()))?;
+        match result.trust.level {
+            Some(n) if !(1..=5).contains(&n) => Err(ProveResultError::BadLevel(n)),
+            _ => Ok(result),
+        }
     }
 }
 
@@ -258,6 +287,7 @@ mod tests {
             ProveTrust {
                 confidence: None,
                 axioms: vec!["sorry".into()],
+                level: Some(2),
             },
             "2.3.0",
         )
@@ -268,7 +298,7 @@ mod tests {
     fn golden_jcs_bytes_for_every_status() {
         for status in ProveStatus::ALL {
             let expected = format!(
-                r#"{{"duration_ms":12,"echidna_version":"2.3.0","goal":"probe.thy","message":"","prover":"Isabelle","schema":"echidna.prove.result/1","status":"{}","trust":{{"axioms":["sorry"],"confidence":null}}}}"#,
+                r#"{{"duration_ms":12,"echidna_version":"2.3.0","goal":"probe.thy","message":"","prover":"Isabelle","schema":"echidna.prove.result/1","status":"{}","trust":{{"axioms":["sorry"],"confidence":null,"level":2}}}}"#,
                 status.as_str()
             );
             let got = sample(status).to_jcs().unwrap();
@@ -343,6 +373,33 @@ mod tests {
         assert_eq!(r.to_jcs(), Err(ProveResultError::BadConfidence));
         r.trust.confidence = Some(1.5);
         assert_eq!(r.to_jcs(), Err(ProveResultError::BadConfidence));
+        for bad in [0, 6] {
+            let mut r = sample(ProveStatus::Verified);
+            r.trust.level = Some(bad);
+            assert_eq!(r.to_jcs(), Err(ProveResultError::BadLevel(bad)));
+            let planted = sample(ProveStatus::Verified)
+                .to_jcs()
+                .unwrap()
+                .replace(r#""level":2"#, &format!(r#""level":{bad}"#));
+            assert_eq!(
+                ProveResult::parse(&planted),
+                Err(ProveResultError::BadLevel(bad))
+            );
+        }
+    }
+
+    /// `trust.level` is an added field: a payload from a producer that
+    /// predates it parses, with no level; `null` parses the same way.
+    #[test]
+    fn a_payload_without_a_trust_level_still_parses() {
+        let current = sample(ProveStatus::Failed).to_jcs().unwrap();
+        let older = current.replace(r#","level":2"#, "");
+        assert_ne!(older, current);
+        let parsed = ProveResult::parse(&older).unwrap();
+        assert_eq!(parsed.trust.level, None);
+        let null = current.replace(r#""level":2"#, r#""level":null"#);
+        assert_eq!(ProveResult::parse(&null).unwrap(), parsed);
+        assert_eq!(parsed.to_jcs().unwrap(), null);
     }
 
     /// `new` saturates the duration and sorts and de-duplicates axioms.
@@ -357,6 +414,7 @@ mod tests {
             ProveTrust {
                 confidence: None,
                 axioms: vec!["sorry".into(), "Classical.choice".into(), "sorry".into()],
+                level: None,
             },
             "x",
         );

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! `echidna prove` and `echidna verify` (human output) go through the
-//! dispatcher and its solver-integrity gate (owner ruling 2026-12-07, route
-//! the CLI through the dispatcher). The TypedWasm backend runs in echidna's
+//! `echidna prove`, `echidna prove --output json` and `echidna verify` go
+//! through the dispatcher and its solver-integrity gate (owner rulings
+//! 2026-12-07: route the CLI through the dispatcher; a proof below the
+//! minimum trust level is `unknown` in the JSON contract, with
+//! `trust.level`). The TypedWasm backend runs in echidna's
 //! own process, so it is gated on the manifest's `echidna` entry and the
 //! test needs no external prover.
 
+use echidna_core::prove_result::{ProveResult, ProveStatus};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -26,6 +29,16 @@ fn echidna(manifest: &Path, args: &[&str]) -> Output {
 
 fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Run `prove --output json` and parse the one contract object.
+fn prove_json(manifest: &Path, proof: &str) -> (ProveResult, Option<i32>) {
+    let out = echidna(
+        manifest,
+        &["prove", proof, "--prover", "typed-wasm", "--output", "json"],
+    );
+    let r = ProveResult::parse(&stdout(&out)).unwrap_or_else(|e| panic!("{e}: {}", stdout(&out)));
+    (r, out.status.code())
 }
 
 #[test]
@@ -54,6 +67,11 @@ fn cli_prove_and_verify_need_the_pinned_binary() {
             stdout(&out)
         );
     }
+    let (r, code) = prove_json(&manifest, proof);
+    assert_eq!(r.status, ProveStatus::Unknown, "{r:?}");
+    assert_eq!(r.trust.level, Some(1), "{r:?}");
+    assert!(r.message.contains("solver integrity not verified"), "{r:?}");
+    assert_eq!(code, Some(1));
 
     // Pinned: verified above Level 1.
     let pin = Command::new(env!("CARGO_BIN_EXE_echidna"))
@@ -68,4 +86,8 @@ fn cli_prove_and_verify_need_the_pinned_binary() {
         assert_eq!(out.status.code(), Some(0), "{cmd}: {}", stdout(&out));
         assert!(stdout(&out).contains("Level 2"), "{cmd}: {}", stdout(&out));
     }
+    let (r, code) = prove_json(&manifest, proof);
+    assert_eq!(r.status, ProveStatus::Verified, "{r:?}");
+    assert_eq!(r.trust.level, Some(2), "{r:?}");
+    assert_eq!(code, Some(0));
 }
