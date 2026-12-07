@@ -73,6 +73,67 @@ pub(crate) fn report_dispatch(
     Ok(result.verified)
 }
 
+/// The prover configuration for a dispatched CLI run, as [`create_config`]
+/// builds it, except the executable: empty unless the caller named one.
+/// Empty lets the dispatcher run the pinned binary; a named one runs, and
+/// counts as verified only when it matches the pin.
+pub(crate) fn dispatch_config(
+    kind: ProverKind,
+    timeout: u64,
+    neural: bool,
+    executable: Option<PathBuf>,
+    library: Vec<PathBuf>,
+    project_root: Option<PathBuf>,
+    sandbox: &str,
+) -> Result<ProverConfig> {
+    let mut config = create_config(
+        kind,
+        timeout,
+        neural,
+        executable.clone(),
+        library,
+        project_root,
+        sandbox,
+    )?;
+    config.executable = executable.unwrap_or_default();
+    Ok(config)
+}
+
+/// What a dispatched CLI run prints: the progress text, and the verdict
+/// lines for a verified and an unverified proof.
+pub(crate) struct RunLabels<'a> {
+    pub(crate) progress: &'a str,
+    pub(crate) ok: &'a str,
+    pub(crate) failed: &'a str,
+}
+
+/// Dispatch `file`, print the result in human form, and exit 1 when the
+/// proof is not verified (after the diagnostic, with `diagnose`).
+pub(crate) async fn dispatch_and_report(
+    kind: ProverKind,
+    file: &std::path::Path,
+    timeout: u64,
+    config: ProverConfig,
+    labels: RunLabels<'_>,
+    diagnose: bool,
+    formatter: &crate::output::OutputFormatter,
+) -> Result<()> {
+    use anyhow::Context;
+    let pb = create_progress_bar(labels.progress);
+    let result = cli_dispatcher(timeout)
+        .verify_with_config(kind, echidna::dispatch::ProofSource::File(file), config)
+        .await
+        .context("Failed to verify proof")?;
+    pb.finish_and_clear();
+    if !report_dispatch(&result, labels.ok, labels.failed, formatter)? {
+        if diagnose {
+            super::emit_outcome_diagnostic(kind, &result.outcome, formatter);
+        }
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 /// Detect prover from file extension or use specified prover
 pub(crate) fn detect_prover(
     prover_kind: Option<ProverKind>,
