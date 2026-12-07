@@ -23,7 +23,7 @@ standards_commit=$(sed -n 's/^STANDARDS_COMMIT=\([0-9a-f]\{40\}\)$/\1/p' "$repo_
 [[ -n "$standards_commit" ]]
 while IFS='|' read -r path digest; do
   mkdir -p "$dir/standards/$(dirname "$path")"
-  curl --fail --silent --show-error --location --retry 3 --output "$dir/standards/$path" \
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 --output "$dir/standards/$path" \
     "https://raw.githubusercontent.com/metadatastician/standards/$standards_commit/$path"
   printf '%s  %s\n' "$digest" "$dir/standards/$path" | sha256sum --check --quiet
 done < <(sed -n "s/^  '\([^|']*\)|\([0-9a-f]\{64\}\)'$/\1|\2/p" "$repo_root/scripts/grade-receipt.sh")
@@ -31,7 +31,7 @@ done < <(sed -n "s/^  '\([^|']*\)|\([0-9a-f]\{64\}\)'$/\1|\2/p" "$repo_root/scri
 # bun 1.3.14, linux-x64, as mise.lock pins it.
 bun_url=https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip
 bun_sha=951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f
-curl --fail --silent --show-error --location --retry 3 --output "$dir/bun.zip" "$bun_url"
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 --output "$dir/bun.zip" "$bun_url"
 printf '%s  %s\n' "$bun_sha" "$dir/bun.zip" | sha256sum --check --quiet
 unzip -q -o "$dir/bun.zip" -d "$dir"
 "$dir/bun-linux-x64/bun" --version
