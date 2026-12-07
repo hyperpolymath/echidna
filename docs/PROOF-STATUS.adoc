@@ -201,13 +201,20 @@ checker in before closing the no-checker path). Each dispatch hashes only
 the dispatching prover's binaries (`+verify_for+`). Since 2026-12-07 a
 dispatcher built with no checker fails the gate for every prover (test
 `+no_checker_fails+`), so all three reachable fail-open paths are closed. The
-shipped manifest holds placeholders; each image runs `+echidna integrity pin+`
-at build time, after installing its provers, so the binaries it ships are
-pinned. Outside the images, under D9 a server dispatch fails the gate for every
+shipped manifest holds placeholders; most images run `+echidna integrity pin+`
+at build time, after installing their provers. The Wave3 or-tools and Imandra
+stages pin nothing, and four Wave3 stages (tamarin, proverif, scip, metamath)
+leave a stub unpinned, so those provers fail the gate. A pin hashes the one
+file its manifest entry names: for ACL2 that is the launcher script, not the
+`+saved_acl2+` image it runs, so a changed image still passes. For Lean the
+images link the toolchain's `+lean+` into `+/app/bin+`, so the pin hashes Lean
+itself, not elan's proxy; `+lake+` is not hashed.
+Outside the images, under D9 a server dispatch fails the gate for every
 prover until its binary is pinned. The checker keeps the manifest it loaded at
 start-up: pin before starting the server, or restart it after pinning. A prover
-with no manifest entry can never pass, so every prover an image installs has an
-entry. Since 2026-12-07 `+/api/verify+` goes through the dispatcher, and
+with no manifest entry can never pass. Not every installed prover has an
+entry: the MCP image can install F*, which has none, so F* dispatches there
+always fail the gate. Since 2026-12-07 `+/api/verify+` goes through the dispatcher, and
 `+/api/verify_raw+` (the raw route, and the SMT query mode of `+/api/verify+`)
 runs only the binary `+check_integrity+` verified, refusing otherwise. The
 dispatcher also refuses a parse that produced nothing as invalid input
@@ -712,8 +719,11 @@ naming the dependency.
 dispatching prover's binary against the manifest its image pinned at build time,
 on `+/api/verify+`, `+/api/verify_raw+`, `+/api/verify_parallel+` and
 `+/api/prove+`. Elsewhere (the REPL, the CLI)
-*which* binary ran is assumed, not checked. A pinned hash shows the binary is
-the one the image was built with, not that that binary is correct.
+*which* binary ran is assumed, not checked. The check covers the file the
+manifest entry names. That is the binary the backend runs, but an entry for a
+launcher pins only the launcher: the ACL2 entry names a script that runs
+`+saved_acl2+`. A pinned hash shows the file is the one the image was built
+with, not that it is correct.
 
 |VeriSimDB persists what it is sent, when it is sent
 |`+argued+`

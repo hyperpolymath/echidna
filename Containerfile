@@ -115,6 +115,17 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 
 EXPOSE 8081
 
+# elan's /opt/elan/bin/lean is a proxy that runs the selected toolchain, so
+# hashing it would not pin Lean. Link the toolchain's own lean and lake into
+# /app/bin, first on PATH: the pin then hashes the Lean binary, and the
+# backend runs that same binary (and the lake beside it). Lean locates its
+# library from the resolved path of its executable, so the link runs as the
+# toolchain does.
+RUN lean_bin="$(elan which lean)" \
+    && ln -s "$lean_bin" /app/bin/lean \
+    && ln -s "$(dirname "$lean_bin")/lake" /app/bin/lake \
+    && /app/bin/lean --version
+
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.

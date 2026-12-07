@@ -127,9 +127,18 @@ the run.
 `+/api/verify+` goes through the dispatcher and `+/api/verify_raw+` runs only
 the verified binary, and `+/api/prove+` goes through the dispatcher in every
 build. The REPL and the CLI
-do not go through the dispatcher, so no integrity step runs for them. The shipped manifest holds
-`+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`; each image runs `+echidna integrity pin+`
-at build time after installing its provers. The checker keeps the manifest it
+do not go through the dispatcher, so no integrity step runs for them.
+The shipped manifest holds
+`+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`. Most images run `+echidna integrity pin+`
+at build time after installing their provers, with these exceptions: the
+Wave3 or-tools and Imandra stages pin nothing, and the tamarin, proverif, scip
+and metamath stages do not pin a stub that their installer left in place of a
+failed install. An unpinned binary, a stub included, fails the gate. A pin
+hashes one file per manifest entry, so a launcher pins only the launcher: in
+the Wave3 ACL2 stage that is the `+/usr/local/bin/acl2+` script, not the
+`+saved_acl2+` image it runs. The images link the Lean toolchain's own
+`+lean+` into `+/app/bin+`, so the pin hashes Lean and not elan's proxy;
+`+lake+` is not hashed. The checker keeps the manifest it
 loaded at start-up, so pin before starting the server, or restart it after
 pinning. Background:
 link:reports/2026-11-01-routing-and-rule-engine-recon.adoc[`+docs/reports/2026-11-01-routing-and-rule-engine-recon.adoc+`]
