@@ -113,7 +113,7 @@ eventually in default builds; see
 link:handover/TODO.adoc[`+handover/TODO.adoc+`] for current state):
 
 [arabic]
-. *Integrity* (`+integrity/+`) — solver binary SHAKE3-512 + BLAKE3
+. *Integrity* (`+integrity/+`) — solver binary SHAKE3-512 (a BLAKE3 hash is recorded in the report)
 against `+config/solver-manifest.toml+`. *Status, 2026-12-01*: `+echidna server+` loads the manifest at start-up
 (`+$ECHIDNA_SOLVER_MANIFEST+`, else `+config/solver-manifest.toml+`) and refuses
 to start without it. It attaches the checker to the shared dispatcher used by

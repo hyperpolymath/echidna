@@ -2,9 +2,9 @@
 
 //! Solver binary integrity verification using SHAKE3-512 and BLAKE3
 //!
-//! Verifies solver binaries at startup and periodically during runtime
-//! to detect tampering. Uses SHAKE3-512 (FIPS 202) for provenance hashing
-//! and BLAKE3 for fast runtime re-verification.
+//! Verifies a solver binary against its SHAKE3-512 (FIPS 202) manifest hash
+//! before dispatch runs it. A BLAKE3 hash is recorded in the report alongside;
+//! nothing gates on it.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -62,7 +62,7 @@ pub struct SolverIntegrityReport {
     pub actual_path: Option<PathBuf>,
     /// Computed SHAKE3-512 hash (if binary was found)
     pub computed_shake3_512: Option<String>,
-    /// Computed BLAKE3 hash (for fast re-verification)
+    /// Computed BLAKE3 hash, recorded for audit. The gate uses SHAKE3-512 only.
     pub computed_blake3: Option<String>,
     /// Expected hash from manifest
     pub expected_shake3_512: Option<String>,
@@ -76,8 +76,6 @@ pub struct IntegrityChecker {
     manifest: SolverManifest,
     /// Cached integrity reports (protected by RwLock for periodic re-checks)
     reports: Arc<RwLock<HashMap<String, SolverIntegrityReport>>>,
-    /// BLAKE3 hashes for fast runtime re-verification
-    blake3_cache: Arc<RwLock<HashMap<String, String>>>,
 }
 
 impl IntegrityChecker {
@@ -91,7 +89,6 @@ impl IntegrityChecker {
         Ok(Self {
             manifest,
             reports: Arc::new(RwLock::new(HashMap::new())),
-            blake3_cache: Arc::new(RwLock::new(HashMap::new())),
         })
     }
 
@@ -100,7 +97,6 @@ impl IntegrityChecker {
         Self {
             manifest,
             reports: Arc::new(RwLock::new(HashMap::new())),
-            blake3_cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -246,12 +242,6 @@ impl IntegrityChecker {
             let shake3 = Self::compute_shake3_512(&actual_path).ok();
             let blake3 = Self::compute_blake3(&actual_path).ok();
 
-            // Cache BLAKE3 for fast re-verification
-            if let Some(ref b3) = blake3 {
-                let mut cache = self.blake3_cache.write().await;
-                cache.insert(name.to_string(), b3.clone());
-            }
-
             return SolverIntegrityReport {
                 name: name.to_string(),
                 status: IntegrityStatus::Uninitialized,
@@ -267,12 +257,6 @@ impl IntegrityChecker {
         match Self::compute_shake3_512(&actual_path) {
             Ok(computed) => {
                 let blake3_hash = Self::compute_blake3(&actual_path).ok();
-
-                // Cache BLAKE3 for fast re-verification
-                if let Some(ref b3) = blake3_hash {
-                    let mut cache = self.blake3_cache.write().await;
-                    cache.insert(name.to_string(), b3.clone());
-                }
 
                 let status = if computed == entry.shake3_512 {
                     info!("Solver {} integrity verified", name);
@@ -310,38 +294,6 @@ impl IntegrityChecker {
         }
     }
 
-    /// Fast runtime re-verification using BLAKE3
-    /// Returns true if the binary has not changed since last full verification
-    pub async fn quick_reverify(&self, solver_name: &str) -> Result<bool> {
-        let cache = self.blake3_cache.read().await;
-        let cached_hash = cache
-            .get(solver_name)
-            .ok_or_else(|| anyhow::anyhow!("No cached BLAKE3 hash for solver: {}", solver_name))?
-            .clone();
-        drop(cache);
-
-        let entry = self
-            .manifest
-            .solvers
-            .get(solver_name)
-            .ok_or_else(|| anyhow::anyhow!("Unknown solver: {}", solver_name))?;
-
-        let actual_path = Self::find_solver_binary(entry)
-            .ok_or_else(|| anyhow::anyhow!("Solver binary not found: {}", solver_name))?;
-
-        let current_hash = Self::compute_blake3(&actual_path)?;
-
-        if current_hash != cached_hash {
-            error!(
-                "ALERT: Solver {} binary changed during runtime!",
-                solver_name
-            );
-            Ok(false)
-        } else {
-            Ok(true)
-        }
-    }
-
     /// Get the current integrity status of a solver
     pub async fn get_status(&self, solver_name: &str) -> IntegrityStatus {
         let reports = self.reports.read().await;
@@ -349,15 +301,6 @@ impl IntegrityChecker {
             .get(solver_name)
             .map(|r| r.status.clone())
             .unwrap_or(IntegrityStatus::Unchecked)
-    }
-
-    /// Check if a solver is safe to use (verified or uninitialized)
-    pub async fn is_solver_safe(&self, solver_name: &str) -> bool {
-        let status = self.get_status(solver_name).await;
-        matches!(
-            status,
-            IntegrityStatus::Verified | IntegrityStatus::Uninitialized | IntegrityStatus::Unchecked
-        )
     }
 
     /// Get all integrity reports

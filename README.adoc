@@ -106,9 +106,10 @@ suggestion, theorem search). File-extension detection covers 30+ formats
 The verification pipeline applies the following checks to every proof:
 
 * *Solver Binary Integrity* (`+integrity/+`): SHAKE3-512 provenance
-hashing and BLAKE3 fast runtime re-verification. Solver binaries are
-checked against a TOML manifest at startup; tampered binaries are
-rejected.
+hashing against a TOML manifest, checked before each dispatch; the
+prover then runs the exact binary that was hashed. A binary that is
+missing, unpinned or altered fails the gate, and the result is not
+verified. A BLAKE3 hash is recorded in the report alongside.
 
 * *SMT Portfolio Solving* (`+verification/portfolio.rs+`): Cross-checks
 proofs across multiple solvers (e.g. Z3 + CVC5 + Alt-Ergo). Flags
