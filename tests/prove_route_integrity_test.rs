@@ -18,7 +18,7 @@ fn write_fake_z3(path: &std::path::Path, marker: &std::path::Path, variant: &str
     std::fs::write(
         path,
         format!(
-            "#!/bin/sh\n# {variant}\necho ran > '{}'\necho unsat\n",
+            "#!/bin/sh\ncat > /dev/null\n# {variant}\necho ran > '{}'\necho unsat\n",
             marker.display()
         ),
     )
