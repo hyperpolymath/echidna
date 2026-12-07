@@ -140,6 +140,10 @@ COPY --from=rust-builder  /build/target/release/echidna     /app/bin/echidna
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
 ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
+# Pin echidna itself: a backend that runs in its own process (TypedWasm and
+# the type checkers routed to it) passes the integrity gate only when the
+# running echidna binary matches this pin.
+RUN /app/bin/echidna integrity pin --solver echidna
 COPY --from=rust-builder  /build/target/release/echidna-mcp /app/bin/echidna-mcp
 COPY --from=lean-installer /root/.elan                      /opt/elan
 COPY --from=isabelle-installer /opt/Isabelle2025-2          /opt/Isabelle2025-2

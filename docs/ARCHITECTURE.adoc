@@ -131,9 +131,12 @@ do not go through the dispatcher, so no integrity step runs for them.
 The shipped manifest holds
 `+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`. Most images run `+echidna integrity pin+`
 at build time after installing their provers, with these exceptions: the
-Wave3 or-tools and Imandra stages pin nothing, and the tamarin, proverif, scip
+Wave3 or-tools and Imandra stages pin no solver, and the tamarin, proverif, scip
 and metamath stages do not pin a stub that their installer left in place of a
-failed install. An unpinned binary, a stub included, fails the gate. A pin
+failed install. An unpinned binary, a stub included, fails the gate. Every
+image also pins echidna itself (manifest key `+echidna+`): a backend that runs
+no external binary (TypedWasm and the type checkers routed to it) passes the
+gate only when the running echidna binary matches that pin. A pin
 hashes the file its manifest entry names together with the `+components+` the
 entry lists, and a change to any of them fails the gate: ACL2's launcher with
 `+saved_acl2+`, its core image and SBCL; Lean with the `+lake+` beside it;

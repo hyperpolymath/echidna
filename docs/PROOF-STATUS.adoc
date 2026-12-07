@@ -203,8 +203,13 @@ dispatcher built with no checker fails the gate for every prover (test
 `+no_checker_fails+`), so all three reachable fail-open paths are closed. The
 shipped manifest holds placeholders; most images run `+echidna integrity pin+`
 at build time, after installing their provers. The Wave3 or-tools and Imandra
-stages pin nothing, and four Wave3 stages (tamarin, proverif, scip, metamath)
-leave a stub unpinned, so those provers fail the gate. Since 2026-12-07 a pin
+stages pin no solver, and four Wave3 stages (tamarin, proverif, scip, metamath)
+leave a stub unpinned, so those provers fail the gate. Since 2026-12-07 every
+image also pins echidna itself, and a backend that runs no external binary
+(TypedWasm and the type checkers routed to it) is gated on that pin, checked
+against the running echidna binary once per server (test
+`+in_process_backends_gate_on_echidna_itself+`); before, such a backend had
+no entry and always failed the gate. Since 2026-12-07 a pin
 hashes the file its manifest entry names together with the entry's
 `+components+` (tests in `+component_tests+`): ACL2's launcher with
 `+saved_acl2+`, its core image and SBCL, so a changed image fails the gate;

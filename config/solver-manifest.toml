@@ -173,3 +173,12 @@ version = "9.15"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
 path = "/usr/local/bin/ortools_solve"
 fallback_paths = ["~/.local/bin/ortools_solve"]
+
+[solvers.echidna]
+version = "build"
+shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
+# ECHIDNA itself. TypedWasm and the type checkers routed to it check proofs
+# in echidna's own process and run no solver binary, so dispatch gates them
+# on this entry. It is always checked against the running echidna binary;
+# `path` only says where the images install it.
+path = "/app/bin/echidna"

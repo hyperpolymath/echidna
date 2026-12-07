@@ -86,6 +86,13 @@ pub struct IntegrityChecker {
     manifest: SolverManifest,
     /// Cached integrity reports (protected by RwLock for periodic re-checks)
     reports: Arc<RwLock<HashMap<String, SolverIntegrityReport>>>,
+    /// The echidna binary the `SELF_MANIFEST_KEY` entry is checked against:
+    /// the running executable unless a test sets another.
+    self_exe: Option<PathBuf>,
+    /// The check of the running binary, made once: the code that runs was
+    /// loaded at start, so hashing its file again on each dispatch would
+    /// not check anything more.
+    self_reports: tokio::sync::OnceCell<Vec<SolverIntegrityReport>>,
 }
 
 impl IntegrityChecker {
@@ -96,10 +103,7 @@ impl IntegrityChecker {
         let manifest: SolverManifest =
             toml::from_str(&content).with_context(|| "Failed to parse solver manifest TOML")?;
 
-        Ok(Self {
-            manifest,
-            reports: Arc::new(RwLock::new(HashMap::new())),
-        })
+        Ok(Self::new(manifest))
     }
 
     /// Create a new integrity checker from a manifest struct
@@ -107,7 +111,29 @@ impl IntegrityChecker {
         Self {
             manifest,
             reports: Arc::new(RwLock::new(HashMap::new())),
+            self_exe: None,
+            self_reports: tokio::sync::OnceCell::new(),
         }
+    }
+
+    /// Check the `SELF_MANIFEST_KEY` entry against `exe` instead of the
+    /// running executable (for tests).
+    pub fn with_self_exe(mut self, exe: PathBuf) -> Self {
+        self.self_exe = Some(exe);
+        self
+    }
+
+    /// The file a manifest entry is checked against. For
+    /// `SELF_MANIFEST_KEY` that is the running echidna binary, whatever the
+    /// entry's paths say; for a solver, the first of its paths that exists.
+    fn locate(&self, name: &str, entry: &SolverManifestEntry) -> Option<PathBuf> {
+        if name == SELF_MANIFEST_KEY {
+            return self
+                .self_exe
+                .clone()
+                .or_else(|| std::env::current_exe().ok());
+        }
+        Self::find_solver_binary(entry)
     }
 
     /// Compute SHAKE3-512 hash of a file (64-byte output, hex-encoded)
@@ -261,7 +287,7 @@ impl IntegrityChecker {
         let now = chrono::Utc::now();
 
         // Find the binary
-        let actual_path = match Self::find_solver_binary(entry) {
+        let actual_path = match self.locate(name, entry) {
             Some(path) => path,
             None => {
                 warn!(
@@ -480,6 +506,27 @@ pub fn verified_executable(
 /// (`IntegrityChecker::compute_pin_hash`).
 pub const PIN_TAG_V2: &[u8] = b"echidna-solver-pin/v2";
 
+/// The manifest key of echidna itself. Its entry is checked against the
+/// running echidna binary. Dispatch gates a backend that runs no external
+/// binary on it (`self_integrity_gate`). The key names no prover, so it
+/// never counts for an external prover's gate.
+pub const SELF_MANIFEST_KEY: &str = "echidna";
+
+/// The gate for a backend that runs in echidna's own process: it passes
+/// when the reports hold the `SELF_MANIFEST_KEY` entry and every such
+/// report is `Verified`. No checker, no entry, a placeholder or a
+/// mismatch fails it (owner ruling 2026-12-07; D9).
+pub fn self_integrity_gate(reports: Option<&[SolverIntegrityReport]>) -> bool {
+    let Some(reports) = reports else {
+        return false;
+    };
+    let mut own = reports
+        .iter()
+        .filter(|r| r.name == SELF_MANIFEST_KEY)
+        .peekable();
+    own.peek().is_some() && own.all(|r| r.status == IntegrityStatus::Verified)
+}
+
 /// A manifest hash that starts with this is a placeholder: it pins nothing.
 pub const PLACEHOLDER_PREFIX: &str = "PLACEHOLDER";
 
@@ -558,7 +605,7 @@ impl IntegrityChecker {
             if !only.is_empty() && !only.contains(name) {
                 continue;
             }
-            let outcome = match Self::find_solver_binary(entry) {
+            let outcome = match self.locate(name, entry) {
                 None => PinOutcome::NotFound,
                 Some(path) => match Self::resolve_components(&path, entry)
                     .map(|c| Self::compute_pin_hash(&path, &c))
@@ -635,6 +682,21 @@ impl IntegrityChecker {
             reports.insert(report.name.clone(), report.clone());
         }
         results
+    }
+
+    /// Verify the `SELF_MANIFEST_KEY` entry against the running echidna
+    /// binary, once per checker. Empty when the manifest has no such entry,
+    /// which `self_integrity_gate` treats as a failure.
+    pub async fn verify_self(&self) -> Vec<SolverIntegrityReport> {
+        self.self_reports
+            .get_or_init(|| async {
+                match self.manifest.solvers.get(SELF_MANIFEST_KEY) {
+                    Some(entry) => vec![self.verify_solver(SELF_MANIFEST_KEY, entry).await],
+                    None => Vec::new(),
+                }
+            })
+            .await
+            .clone()
     }
 }
 #[cfg(test)]
@@ -877,14 +939,16 @@ mod gate_tests {
     }
 
     /// Every key in the shipped manifest names a prover, so no entry is
-    /// silently ignored by the gate.
+    /// silently ignored by the gate. The one exception is
+    /// `SELF_MANIFEST_KEY`, which the in-process gate reads.
     #[test]
     fn every_shipped_manifest_key_names_a_prover() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/solver-manifest.toml");
         let text = std::fs::read_to_string(&path).expect("read shipped manifest");
         let manifest: SolverManifest = toml::from_str(&text).expect("parse shipped manifest");
         assert!(!manifest.solvers.is_empty());
-        for key in manifest.solvers.keys() {
+        assert!(manifest.solvers.contains_key(SELF_MANIFEST_KEY));
+        for key in manifest.solvers.keys().filter(|k| *k != SELF_MANIFEST_KEY) {
             assert!(
                 manifest_key_prover(key).is_some(),
                 "manifest key {key:?} names no ProverKind"
@@ -1250,5 +1314,99 @@ mod component_tests {
             IntegrityChecker::compute_pin_hash(&exe, &[a.clone(), b.clone()]).unwrap(),
             IntegrityChecker::compute_pin_hash(&exe, &[b, a]).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod self_tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    fn exe(bytes: &[u8]) -> NamedTempFile {
+        let mut f = NamedTempFile::new().unwrap();
+        f.write_all(bytes).unwrap();
+        f
+    }
+
+    fn checker_with(hash: &str, running: &Path) -> IntegrityChecker {
+        IntegrityChecker::new(SolverManifest {
+            solvers: [(
+                SELF_MANIFEST_KEY.to_string(),
+                SolverManifestEntry {
+                    version: "test".to_string(),
+                    shake3_512: hash.to_string(),
+                    // The running binary is checked, wherever the entry
+                    // points.
+                    path: "/nonexistent/echidna".to_string(),
+                    fallback_paths: vec![],
+                    components: vec![],
+                },
+            )]
+            .into_iter()
+            .collect(),
+        })
+        .with_self_exe(running.to_path_buf())
+    }
+
+    #[tokio::test]
+    async fn the_running_binary_is_checked_against_its_pin() {
+        let bin = exe(b"echidna build");
+        let pin = IntegrityChecker::compute_shake3_512(bin.path()).unwrap();
+        let c = checker_with(&pin, bin.path());
+        let r = c.verify_self().await;
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].status, IntegrityStatus::Verified);
+        assert_eq!(r[0].actual_path.as_deref(), Some(bin.path()));
+        assert!(self_integrity_gate(Some(&r)));
+    }
+
+    #[tokio::test]
+    async fn a_different_running_binary_fails() {
+        let bin = exe(b"echidna build");
+        let c = checker_with("00", bin.path());
+        let r = c.verify_self().await;
+        assert_eq!(r[0].status, IntegrityStatus::Tampered);
+        assert!(!self_integrity_gate(Some(&r)));
+    }
+
+    #[tokio::test]
+    async fn a_placeholder_or_absent_entry_fails() {
+        let bin = exe(b"echidna build");
+        let c = checker_with(PLACEHOLDER_PREFIX, bin.path());
+        assert!(!self_integrity_gate(Some(&c.verify_self().await)));
+
+        let none = IntegrityChecker::new(SolverManifest {
+            solvers: HashMap::new(),
+        })
+        .with_self_exe(bin.path().to_path_buf());
+        assert!(none.verify_self().await.is_empty());
+        assert!(!self_integrity_gate(Some(&none.verify_self().await)));
+        assert!(!self_integrity_gate(None));
+    }
+
+    /// `integrity pin --solver echidna` pins the running binary.
+    #[test]
+    fn pinning_echidna_hashes_the_running_binary() {
+        let bin = exe(b"echidna build");
+        let want = IntegrityChecker::compute_shake3_512(bin.path()).unwrap();
+        let c = checker_with(PLACEHOLDER_PREFIX, bin.path());
+        let out = c
+            .pin_entries(&[SELF_MANIFEST_KEY.to_string()], false)
+            .unwrap();
+        assert_eq!(
+            out[SELF_MANIFEST_KEY],
+            PinOutcome::Pinned {
+                hash: want,
+                path: bin.path().to_path_buf()
+            }
+        );
+    }
+
+    /// The self entry names no prover, so it never counts for an external
+    /// prover's gate.
+    #[test]
+    fn the_self_entry_is_no_prover() {
+        assert_eq!(manifest_key_prover(SELF_MANIFEST_KEY), None);
     }
 }
