@@ -181,13 +181,18 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
-# Pin the solver binaries installed above. The image is built from pinned
-# sources, so build time is the trusted point to record their hashes;
-# `echidna server` fails the integrity gate for any unpinned binary.
-# A named solver that is not found fails the build; the second run pins
-# any other manifest binary that happens to be present.
-RUN /app/bin/echidna integrity pin --solver tamarin \
-    && /app/bin/echidna integrity pin
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A missing binary
+# fails the build. The build-time stub (a short script that prints "not
+# available") is never pinned: it stays a placeholder, so the server refuses
+# tamarin, and the stub-sentinel step in container-ci.yml reports it.
+RUN set -eu; bin="$(command -v tamarin-prover)"; \
+    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
+        echo "tamarin-prover is the build-time stub: left unpinned"; \
+    else \
+        /app/bin/echidna integrity pin --solver tamarin; \
+    fi
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -296,13 +301,18 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
-# Pin the solver binaries installed above. The image is built from pinned
-# sources, so build time is the trusted point to record their hashes;
-# `echidna server` fails the integrity gate for any unpinned binary.
-# A named solver that is not found fails the build; the second run pins
-# any other manifest binary that happens to be present.
-RUN /app/bin/echidna integrity pin --solver proverif \
-    && /app/bin/echidna integrity pin
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A missing binary
+# fails the build. The build-time stub (a short script that prints "not
+# available") is never pinned: it stays a placeholder, so the server refuses
+# proverif, and the stub-sentinel step in container-ci.yml reports it.
+RUN set -eu; bin="$(command -v proverif)"; \
+    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
+        echo "proverif is the build-time stub: left unpinned"; \
+    else \
+        /app/bin/echidna integrity pin --solver proverif; \
+    fi
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -403,13 +413,18 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
-# Pin the solver binaries installed above. The image is built from pinned
-# sources, so build time is the trusted point to record their hashes;
-# `echidna server` fails the integrity gate for any unpinned binary.
-# A named solver that is not found fails the build; the second run pins
-# any other manifest binary that happens to be present.
-RUN /app/bin/echidna integrity pin --solver scip \
-    && /app/bin/echidna integrity pin
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A missing binary
+# fails the build. The build-time stub (a short script that prints "not
+# available") is never pinned: it stays a placeholder, so the server refuses
+# scip, and the stub-sentinel step in container-ci.yml reports it.
+RUN set -eu; bin="$(command -v scip)"; \
+    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
+        echo "scip is the build-time stub: left unpinned"; \
+    else \
+        /app/bin/echidna integrity pin --solver scip; \
+    fi
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -512,11 +527,9 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
-# Pin the solver binaries installed above. The image is built from pinned
-# sources, so build time is the trusted point to record their hashes;
-# `echidna server` fails the integrity gate for any unpinned binary.
-# No solver is named here: this image ships no verifiable binary for it.
-RUN /app/bin/echidna integrity pin
+# No integrity pin: this image ships the OR-Tools libraries but no
+# `ortools_solve` binary, so nothing is pinned and the server refuses
+# this prover.
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -642,13 +655,11 @@ EXPOSE 8081
 EXPOSE 50051
 
 # HOL4 cold-start is slow (loads heap image); give generous start-period.
-# Pin the solver binaries installed above. The image is built from pinned
-# sources, so build time is the trusted point to record their hashes;
-# `echidna server` fails the integrity gate for any unpinned binary.
-# A named solver that is not found fails the build; the second run pins
-# any other manifest binary that happens to be present.
-RUN /app/bin/echidna integrity pin --solver hol4 \
-    && /app/bin/echidna integrity pin
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver hol4
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=120s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -741,13 +752,11 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
-# Pin the solver binaries installed above. The image is built from pinned
-# sources, so build time is the trusted point to record their hashes;
-# `echidna server` fails the integrity gate for any unpinned binary.
-# A named solver that is not found fails the build; the second run pins
-# any other manifest binary that happens to be present.
-RUN /app/bin/echidna integrity pin --solver acl2 \
-    && /app/bin/echidna integrity pin
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver acl2
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -841,13 +850,11 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
-# Pin the solver binaries installed above. The image is built from pinned
-# sources, so build time is the trusted point to record their hashes;
-# `echidna server` fails the integrity gate for any unpinned binary.
-# A named solver that is not found fails the build; the second run pins
-# any other manifest binary that happens to be present.
-RUN /app/bin/echidna integrity pin --solver twelf \
-    && /app/bin/echidna integrity pin
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver twelf
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -981,13 +988,18 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
-# Pin the solver binaries installed above. The image is built from pinned
-# sources, so build time is the trusted point to record their hashes;
-# `echidna server` fails the integrity gate for any unpinned binary.
-# A named solver that is not found fails the build; the second run pins
-# any other manifest binary that happens to be present.
-RUN /app/bin/echidna integrity pin --solver metamath \
-    && /app/bin/echidna integrity pin
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A missing binary
+# fails the build. The build-time stub (a short script that prints "not
+# available") is never pinned: it stays a placeholder, so the server refuses
+# metamath, and the stub-sentinel step in container-ci.yml reports it.
+RUN set -eu; bin="$(command -v metamath)"; \
+    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
+        echo "metamath is the build-time stub: left unpinned"; \
+    else \
+        /app/bin/echidna integrity pin --solver metamath; \
+    fi
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -1069,11 +1081,8 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
-# Pin the solver binaries installed above. The image is built from pinned
-# sources, so build time is the trusted point to record their hashes;
-# `echidna server` fails the integrity gate for any unpinned binary.
-# No solver is named here: this image ships no verifiable binary for it.
-RUN /app/bin/echidna integrity pin
+# No integrity pin: this image ships only the Imandra licence stub, so
+# nothing is pinned and the server refuses this prover.
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
