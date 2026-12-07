@@ -119,7 +119,8 @@ against `+config/solver-manifest.toml+`. *Status, 2026-12-01*: `+echidna server+
 to start without it. It attaches the checker to the shared dispatcher used by
 `+/api/verify_parallel+` and, under `+verisim+`, `+/api/prove+`. Each dispatch
 hashes only the dispatching prover's binaries (`+IntegrityChecker::verify_for+`).
-The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9).
+The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9);
+a dispatcher with no checker fails it for every prover.
 `+/api/verify+`, the REPL and the CLI do not go through the dispatcher, so
 no integrity step runs for them. The shipped manifest holds
 `+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`; each image runs `+echidna integrity pin+`
