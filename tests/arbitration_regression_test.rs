@@ -16,6 +16,13 @@
 //! the ECH-05 additions, and every replayed verdict must sit at level
 //! `belief` — the attempts carry no fidelity evidence.
 //!
+//! One delta from the fixture is sanctioned. Since the disagreement veto
+//! (owner ruling 2026-12-07), a contested verdict (`disagreeing` non-empty)
+//! has `verified: null` under every policy, as the portfolio policy already
+//! gave. Bayesian and Dempster-Shafer fusion used to report the fused
+//! verdict there. The fixture keeps the 29b18ea values; the replay expects
+//! `null` for those cases and every other field unchanged.
+//!
 //! The fixture is JCS (RFC 8785) I-JSON, the estate format standard;
 //! `fixture_is_jcs_canonical` keeps it that way. It was re-serialised to
 //! JCS after generation without changing any value.
@@ -269,7 +276,14 @@ fn numeric_fusion_unchanged_and_level_is_belief() {
         assert_eq!(e["scenario"], a["scenario"]);
         assert_eq!(e["policy"], a["policy"]);
         let label = format!("{} / {}", e["scenario"], e["policy"]);
-        if let Err(diff) = close(&e["verdict"], &a["verdict"], "verdict") {
+        let mut expected = e["verdict"].clone();
+        let contested = a["verdict"]["disagreeing"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty());
+        if contested {
+            expected["verified"] = Value::Null;
+        }
+        if let Err(diff) = close(&expected, &a["verdict"], "verdict") {
             panic!("{label}: numeric fusion changed at {diff}");
         }
 
