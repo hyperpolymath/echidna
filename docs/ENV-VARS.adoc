@@ -64,6 +64,14 @@ environment override for this one.
 |`+APP_PORT+` / `+APP_HOST+` |host:port |`+[::]` / `+8081+`
 |`+container/entrypoint.sh+` |Read by the container entrypoint and passed to
 `+echidna server+` as flags. The binary itself does not read them.
+
+|`+ECHIDNA_SOLVER_MANIFEST+` |path |`+config/solver-manifest.toml+`
+(relative to the working directory) |`+src/rust/integrity/solver_integrity.rs+`
+(`+default_manifest_path+`), `+echidna integrity pin+` and
+`+echidna integrity check+` |The solver binary manifest. An empty value
+means the default. `+echidna integrity pin+` replaces placeholder hashes
+with the SHAKE3-512 of the binaries found now; it refuses to change a real
+hash that differs unless given `+--force+`.
 |===
 
 === Training & evaluation (Julia)
