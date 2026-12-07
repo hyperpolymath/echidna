@@ -120,7 +120,8 @@ COPY --from=idris2-builder /opt/idris2 /opt/idris2/
 COPY --from=prover-installer /root/.elan /opt/elan
 
 # Set up paths
-ENV PATH="/app/bin:/opt/idris2/bin:/opt/elan/toolchains/stable/bin:${PATH}"
+ENV ELAN_HOME="/opt/elan"
+ENV PATH="/app/bin:/opt/idris2/bin:/opt/elan/toolchains/stable/bin:/opt/elan/bin:${PATH}"
 ENV IDRIS2_PREFIX="/opt/idris2"
 ENV ECHIDNA_PROVER_PATH="/opt"
 
@@ -136,7 +137,7 @@ EXPOSE 8081
 # `echidna server` fails the integrity gate for any unpinned binary.
 # A named solver that is not found fails the build; the second run pins
 # any other manifest binary that happens to be present.
-RUN /app/bin/echidna integrity pin --solver z3 \
+RUN /app/bin/echidna integrity pin --solver z3 --solver lean4 \
     && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
