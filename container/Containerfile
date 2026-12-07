@@ -82,7 +82,10 @@ VOLUME ["/data"]
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
-RUN /app/bin/echidna integrity pin
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver z3 \
+    && /app/bin/echidna integrity pin
 
 USER appuser
 

@@ -184,7 +184,10 @@ EXPOSE 50051
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
-RUN /app/bin/echidna integrity pin
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver tamarin \
+    && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -296,7 +299,10 @@ EXPOSE 50051
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
-RUN /app/bin/echidna integrity pin
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver proverif \
+    && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -400,7 +406,10 @@ EXPOSE 50051
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
-RUN /app/bin/echidna integrity pin
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver scip \
+    && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -506,6 +515,7 @@ EXPOSE 50051
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
+# No solver is named here: this image ships no verifiable binary for it.
 RUN /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
@@ -635,7 +645,10 @@ EXPOSE 50051
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
-RUN /app/bin/echidna integrity pin
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver hol4 \
+    && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=120s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -731,7 +744,10 @@ EXPOSE 50051
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
-RUN /app/bin/echidna integrity pin
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver acl2 \
+    && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -828,7 +844,10 @@ EXPOSE 50051
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
-RUN /app/bin/echidna integrity pin
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver twelf \
+    && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -965,7 +984,10 @@ EXPOSE 50051
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
-RUN /app/bin/echidna integrity pin
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver metamath \
+    && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -1050,6 +1072,7 @@ EXPOSE 50051
 # Pin the solver binaries installed above. The image is built from pinned
 # sources, so build time is the trusted point to record their hashes;
 # `echidna server` fails the integrity gate for any unpinned binary.
+# No solver is named here: this image ships no verifiable binary for it.
 RUN /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
