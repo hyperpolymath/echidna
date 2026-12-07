@@ -1519,7 +1519,10 @@ mod tests {
         let z3 = sub.join("z3");
         std::fs::write(
             &z3,
-            format!("#!/bin/sh\necho ran > '{}'\necho unsat\n", marker.display()),
+            format!(
+                "#!/bin/sh\ncat > /dev/null\necho ran > '{}'\necho unsat\n",
+                marker.display()
+            ),
         )?;
         std::fs::set_permissions(&z3, std::fs::Permissions::from_mode(0o755))?;
         Ok(z3)
