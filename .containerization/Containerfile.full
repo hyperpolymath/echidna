@@ -234,7 +234,8 @@ COPY --from=guix-channel /channel /app/guix-channel
 # Copy docs-site assets
 COPY docs-site/.well-known /app/well-known
 
-ENV PATH="/app/bin:/opt/idris2/bin:/opt/elan/toolchains/stable/bin:/opt/julia/bin:/opt/Isabelle2025-2/bin:${PATH}"
+ENV ELAN_HOME="/opt/elan"
+ENV PATH="/app/bin:/opt/idris2/bin:/opt/elan/toolchains/stable/bin:/opt/elan/bin:/opt/julia/bin:/opt/Isabelle2025-2/bin:${PATH}"
 ENV IDRIS2_PREFIX="/opt/idris2"
 ENV JULIA_PROJECT="/app/julia"
 ENV ECHIDNA_PROVER_PATH="/opt"
@@ -257,7 +258,8 @@ EXPOSE 8090
 # `echidna server` fails the integrity gate for any unpinned binary.
 # A named solver that is not found fails the build; the second run pins
 # any other manifest binary that happens to be present.
-RUN /app/bin/echidna integrity pin --solver z3 --solver metamath --solver isabelle \
+RUN /app/bin/echidna integrity pin --solver z3 --solver lean4 --solver metamath \
+        --solver isabelle \
     && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
