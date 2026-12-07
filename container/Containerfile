@@ -79,6 +79,11 @@ ENV APP_DATA_DIR=/data
 
 VOLUME ["/data"]
 
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
+
 USER appuser
 
 EXPOSE 8081

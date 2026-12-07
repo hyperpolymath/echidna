@@ -252,6 +252,11 @@ EXPOSE 50051
 EXPOSE 8090
 
 # start-period=90s: Isabelle Main heap (~1-2 GB) + Julia JIT take time on cold start.
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
+
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
     CMD curl -fs http://localhost:8090/api/health || exit 1
 

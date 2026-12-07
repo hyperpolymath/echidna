@@ -181,6 +181,11 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
+
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
 
@@ -288,6 +293,11 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
+
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
 
@@ -386,6 +396,11 @@ RUN mkdir -p /app/proofs /app/config /app/logs && ldconfig
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -487,6 +502,11 @@ RUN mkdir -p /app/proofs /app/config /app/logs && ldconfig
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -612,6 +632,11 @@ EXPOSE 8081
 EXPOSE 50051
 
 # HOL4 cold-start is slow (loads heap image); give generous start-period.
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
+
 HEALTHCHECK --interval=30s --timeout=15s --start-period=120s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
 
@@ -702,6 +727,11 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -794,6 +824,11 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -927,6 +962,11 @@ EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
 
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
+
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
 
@@ -1006,6 +1046,11 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]

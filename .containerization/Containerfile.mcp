@@ -150,4 +150,9 @@ ENV PATH="/app/bin:/opt/elan/toolchains/stable/bin:/opt/Isabelle2025-2/bin:/opt/
 ENV ECHIDNA_BIN="/app/bin/echidna"
 
 # Stdio transport — no ports. The client connects via podman run -i.
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
+
 ENTRYPOINT ["/app/bin/echidna-mcp"]

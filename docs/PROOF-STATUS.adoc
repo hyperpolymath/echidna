@@ -199,10 +199,14 @@ Since 2026-12-01 `+echidna server+` attaches a checker from the manifest at
 start-up and refuses to start without one (owner ruling 2026-11-30: wire a
 checker in before closing the no-checker path). Each dispatch hashes only
 the dispatching prover's binaries (`+verify_for+`). A dispatcher built with
-no checker still passes the gate, and closing that is the next step. All 17
-shipped manifest entries remain placeholders until `+echidna integrity pin+`
-is run, so under D9 a server dispatch fails the gate for every prover until
-its binary is pinned. `+/api/verify+` does not go through the dispatcher and
+no checker still passes the gate, and closing that is the next step. The
+shipped manifest holds placeholders; each image runs `+echidna integrity pin+`
+at build time, after installing its provers, so the binaries it ships are
+pinned. Outside the images, under D9 a server dispatch fails the gate for every
+prover until its binary is pinned. The checker keeps the manifest it loaded at
+start-up: pin before starting the server, or restart it after pinning. A prover
+with no manifest entry can never pass, so every prover an image installs has an
+entry. `+/api/verify+` does not go through the dispatcher and
 runs no integrity step.
 Row stays `+open+` until a Creusot or Verus run on shipped code yields a receipt
 with a commit hash.
@@ -676,10 +680,12 @@ naming the dependency.
 
 |Solver binaries behave as their published versions do
 |`+argued+`
-|See link:DEBT.adoc[`+docs/DEBT.adoc+`] D9. No integrity checker is attached in
-this release and `+config/solver-manifest.toml+` holds
-`+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+` for every solver, so *which* binary ran is
-assumed, not checked. Every end-to-end result in this repository inherits it.
+|See link:DEBT.adoc[`+docs/DEBT.adoc+`] D9. `+echidna server+` checks the
+dispatching prover's binary against the manifest its image pinned at build time,
+on `+/api/verify_parallel+` (and `+/api/prove+` under `+verisim+`). Elsewhere
+(`+/api/verify+`, the REPL, the CLI, a dispatcher built without a checker)
+*which* binary ran is assumed, not checked. A pinned hash shows the binary is
+the one the image was built with, not that that binary is correct.
 
 |VeriSimDB persists what it is sent, when it is sent
 |`+argued+`

@@ -131,6 +131,11 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8081
 
 # Health check
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+RUN /app/bin/echidna integrity pin
+
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
 

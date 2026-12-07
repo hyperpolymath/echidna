@@ -21,10 +21,12 @@ helper invokes `+drat-trim+` when called; that is a separate capability,
 not a guarantee that every proof path uses it. The `+echidna prove+` CLI
 calls the selected backend directly and does not independently check a
 certificate. This overview therefore makes no blanket claim of independent
-Alethe or TSTP proof reproduction. Solver *identity* is not checked today:
-the integrity step exists,
-nothing in the tree attaches a checker, so binaries are currently
-_assumed_ rather than verified. See the Integrity caveat below and
+Alethe or TSTP proof reproduction. Solver *identity* is checked on one path only. `+echidna server+` attaches
+an integrity checker at start-up, so `+/api/verify_parallel+` (and, under
+`+verisim+`, `+/api/prove+`) fail the gate for any binary whose hash is not
+pinned. The images pin at build time. `+/api/verify+`, the REPL and the CLI
+do not go through the dispatcher, so on those paths binaries are still
+_assumed_ rather than verified. See the Integrity step below and
 link:DEBT.adoc[`+DEBT+`] D9. Do not read this list as a guarantee that
 the binary you invoked is the binary you pinned.
 
@@ -119,9 +121,11 @@ to start without it. It attaches the checker to the shared dispatcher used by
 hashes only the dispatching prover's binaries (`+IntegrityChecker::verify_for+`).
 The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9).
 `+/api/verify+`, the REPL and the CLI do not go through the dispatcher, so
-no integrity step runs for them. The shipped manifest still holds
-`+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+` for every solver until an operator runs
-`+echidna integrity pin+`. Background:
+no integrity step runs for them. The shipped manifest holds
+`+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`; each image runs `+echidna integrity pin+`
+at build time after installing its provers. The checker keeps the manifest it
+loaded at start-up, so pin before starting the server, or restart it after
+pinning. Background:
 link:reports/2026-11-01-routing-and-rule-engine-recon.adoc[`+docs/reports/2026-11-01-routing-and-rule-engine-recon.adoc+`]
 §6 RD5.
 . *Dispatch* (`+dispatch.rs+`) — `+ProverDispatcher::select_prover+`
