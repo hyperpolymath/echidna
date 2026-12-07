@@ -126,19 +126,26 @@ fn undetectable_backend_is_an_error_object() {
     assert_eq!(out.status.code(), Some(1));
 }
 
-/// Without `--output json` the human report is unchanged.
+/// Without `--output json` the report is human text, not a contract object.
+/// The run has no solver manifest (the temporary directory holds none), so
+/// the dispatcher reports the proof unverified at Level 1 and says why
+/// (owner ruling 2026-12-07; `tests/cli_prove_dispatch_test.rs` covers the
+/// pinned run).
 #[test]
 fn human_output_stays_the_default() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("ok.twasm"), OK_TWASM).unwrap();
-    let out = echidna(
-        dir.path(),
-        &["prove", "ok.twasm", "--prover", "typed-wasm", "--no-color"],
-    );
+    let out = Command::new(env!("CARGO_BIN_EXE_echidna"))
+        .current_dir(dir.path())
+        .env_remove("ECHIDNA_SOLVER_MANIFEST")
+        .args(["prove", "ok.twasm", "--prover", "typed-wasm", "--no-color"])
+        .output()
+        .expect("run echidna");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("Proof verified successfully"), "{stdout}");
+    assert!(stdout.contains("Trust: Level 1"), "{stdout}");
+    assert!(stdout.contains("no solver manifest"), "{stdout}");
     assert!(ProveResult::parse(&stdout).is_err());
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(out.status.code(), Some(1));
 }
 
 /// `prove --help` advertises `--output`, which is how consumers detect it.

@@ -29,6 +29,50 @@ pub(crate) fn init_tracing(verbose: bool, to_stderr: bool) {
     }
 }
 
+/// The dispatcher the CLI proves through, with the solver manifest at
+/// `default_manifest_path()` (`$ECHIDNA_SOLVER_MANIFEST`) when it can be
+/// read. Without one no binary is pinned, so every result is unverified
+/// (Level 1); a note on stderr says so.
+pub(crate) fn cli_dispatcher(timeout: u64) -> echidna::dispatch::ProverDispatcher {
+    use echidna::dispatch::{DispatchConfig, ProverDispatcher};
+    use echidna::integrity::solver_integrity::{default_manifest_path, IntegrityChecker};
+
+    let dispatcher = ProverDispatcher::with_config(DispatchConfig {
+        timeout,
+        ..DispatchConfig::default()
+    });
+    let manifest = default_manifest_path();
+    match IntegrityChecker::from_manifest_file(&manifest) {
+        Ok(checker) => dispatcher.with_integrity_checker(checker),
+        Err(e) => {
+            eprintln!(
+                "note: no solver manifest ({e:#}); results are unverified (Level 1). \
+                 Set ECHIDNA_SOLVER_MANIFEST and pin it with `echidna integrity pin`."
+            );
+            dispatcher
+        },
+    }
+}
+
+/// Print a dispatch result in human form: the verdict, the trust level and
+/// the dispatcher's message, which says why when the binary is not
+/// verified. Returns whether the proof counts as verified.
+pub(crate) fn report_dispatch(
+    result: &echidna::dispatch::DispatchResult,
+    ok: &str,
+    failed: &str,
+    formatter: &crate::output::OutputFormatter,
+) -> Result<bool> {
+    if result.verified {
+        formatter.success(&format!("✓ {ok}"))?;
+    } else {
+        formatter.error(&format!("✗ {failed}"))?;
+    }
+    formatter.info(&format!("Trust: {}", result.trust_level))?;
+    formatter.info(&result.message)?;
+    Ok(result.verified)
+}
+
 /// Detect prover from file extension or use specified prover
 pub(crate) fn detect_prover(
     prover_kind: Option<ProverKind>,

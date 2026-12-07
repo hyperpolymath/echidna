@@ -7,7 +7,7 @@ use super::*;
 use crate::output::OutputFormatter;
 use anyhow::{Context, Result};
 use echidna::{
-    diagnostics::proof_failure::diagnose_from_outcome, provers::ProverBackend, ProverKind,
+    diagnostics::proof_failure::diagnose_from_outcome, dispatch::ProofSource, ProverKind,
 };
 use std::path::PathBuf;
 use tracing::info;
@@ -29,45 +29,35 @@ pub(crate) async fn prove_command(
     info!("Starting proof for: {}", file.display());
 
     let kind = detect_prover(prover_kind, &file)?;
-    let config = create_config(
+    // An empty executable lets the dispatcher run the pinned binary; a named
+    // one runs, and counts as verified only when it matches the pin.
+    let mut config = create_config(
         kind,
         timeout,
         neural,
-        executable,
+        executable.clone(),
         library,
         project_root,
         &sandbox,
     )?;
-    let prover = echidna::provers::ProverFactory::create(kind, config)
-        .context("Failed to create prover backend")?;
+    config.executable = executable.unwrap_or_default();
 
-    let pb = create_progress_bar("Parsing proof file...");
-    let state = prover
-        .parse_file(file.clone())
-        .await
-        .context("Failed to parse proof file")?;
-
-    pb.set_message("Verifying proof...");
-    let result = prover
-        .verify_proof(&state)
+    let pb = create_progress_bar("Proving...");
+    let result = cli_dispatcher(timeout)
+        .verify_with_config(kind, ProofSource::File(&file), config)
         .await
         .context("Failed to verify proof")?;
     pb.finish_and_clear();
 
-    if result {
-        formatter.success(&format!(
-            "✓ Proof verified successfully for {}",
-            file.display()
-        ))?;
-        formatter.output_proof_state(&state)?;
-    } else {
-        formatter.error(&format!(
-            "✗ Proof verification failed for {}",
-            file.display()
-        ))?;
-        formatter.output_proof_state(&state)?;
+    let verified = report_dispatch(
+        &result,
+        &format!("Proof verified for {}", file.display()),
+        &format!("Proof not verified for {}", file.display()),
+        formatter,
+    )?;
+    if !verified {
         if diagnose {
-            emit_diagnostic(kind, &*prover, &state, formatter).await;
+            emit_outcome_diagnostic(kind, &result.outcome, formatter);
         }
         std::process::exit(1);
     }
@@ -155,25 +145,13 @@ pub(crate) fn emit_prove_result(result: &echidna::prove_contract::ProveResult) -
     });
 }
 
-/// Run `check()` on the prover and display a structured diagnostic report.
-///
-/// Called after a failed `verify_proof()` when `--diagnose` is active.
-/// Uses the richer `ProverOutcome` returned by `check()` to produce an
-/// actionable report via `diagnose_from_outcome`.
-pub(crate) async fn emit_diagnostic(
+/// Display the structured diagnostic report for a dispatch outcome.
+pub(crate) fn emit_outcome_diagnostic(
     kind: ProverKind,
-    prover: &dyn ProverBackend,
-    state: &echidna::core::ProofState,
+    outcome: &echidna::provers::ProverOutcome,
     formatter: &OutputFormatter,
 ) {
-    let outcome = match prover.check(state).await {
-        Ok(o) => o,
-        Err(e) => {
-            let _ = formatter.error(&format!("[diagnose] could not run check(): {}", e));
-            return;
-        },
-    };
-    let report = diagnose_from_outcome(kind, &outcome);
+    let report = diagnose_from_outcome(kind, outcome);
     let _ = formatter.info("\n--- Proof Failure Diagnostic ---");
     let _ = formatter.info(&report.display());
 }

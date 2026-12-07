@@ -230,8 +230,13 @@ dispatcher also refuses a parse that produced nothing as invalid input
 (`+parsed_nothing+`, test `+an_empty_parse_is_invalid_input+`), a guard that
 lived only in the server handlers before. Since 2026-12-07 `+/api/prove+`
 goes through the dispatcher in every build (test
-`+api_prove_needs_the_pinned_binary+`). Still unchecked: the REPL and the
-CLI.
+`+api_prove_needs_the_pinned_binary+`). Since 2026-12-07 `+echidna prove+`
+and `+echidna verify+` go through the dispatcher with the caller's
+configuration (test `+cli_prove_and_verify_need_the_pinned_binary+`); a
+binary named with `+--executable+` counts as verified only when it matches
+the pin (test `+a_callers_executable_counts_only_when_it_matches_the_pin+`).
+Without a readable manifest every CLI result is Level 1, and the output says
+so. Still unchecked: the REPL and `+echidna prove --output json+`.
 Since 2026-12-07 every shipped manifest entry pins the binary its backend
 runs (test `+every_shipped_manifest_entry_pins_the_executed_binary+`).
 Before, Coq pinned `+coqtop+` but ran `+coqc+`, HOL Light pinned a
@@ -728,7 +733,8 @@ naming the dependency.
 |See link:DEBT.adoc[`+docs/DEBT.adoc+`] D9. `+echidna server+` checks the
 dispatching prover's binary against the manifest its image pinned at build time,
 on `+/api/verify+`, `+/api/verify_raw+`, `+/api/verify_parallel+` and
-`+/api/prove+`. Elsewhere (the REPL, the CLI)
+`+/api/prove+`, and the CLI checks it on `+echidna prove+` and
+`+echidna verify+`. Elsewhere (the REPL, `+echidna prove --output json+`)
 *which* binary ran is assumed, not checked. The check covers the file the
 manifest entry names, which is the binary the backend runs, and the
 `+components+` the entry lists (for ACL2 the `+saved_acl2+` image and SBCL

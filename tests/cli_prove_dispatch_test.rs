@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! `echidna prove` and `echidna verify` (human output) go through the
+//! dispatcher and its solver-integrity gate (owner ruling 2026-12-07, route
+//! the CLI through the dispatcher). The TypedWasm backend runs in echidna's
+//! own process, so it is gated on the manifest's `echidna` entry and the
+//! test needs no external prover.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+const OK_TWASM: &str = "region Particles { x: f32; y: f32; mass: f64 } [1024]\n\
+effect Particles { read; write }\n\
+region.get Particles[0] .x\n\
+linear.acquire Particles\n\
+linear.release Particles\n";
+
+/// Run the echidna binary with `args`, reading the manifest at `manifest`.
+fn echidna(manifest: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_echidna"))
+        .env("ECHIDNA_SOLVER_MANIFEST", manifest)
+        .args(args)
+        .output()
+        .expect("run echidna")
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn cli_prove_and_verify_need_the_pinned_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let proof = dir.path().join("ok.twasm");
+    std::fs::write(&proof, OK_TWASM).unwrap();
+    let proof = proof.to_str().unwrap();
+    let manifest = dir.path().join("solver-manifest.toml");
+    std::fs::write(
+        &manifest,
+        "[solvers.echidna]\nversion = \"test\"\n\
+         shake3_512 = \"PLACEHOLDER_COMPUTE_ON_FIRST_RUN\"\npath = \"/app/bin/echidna\"\n",
+    )
+    .unwrap();
+
+    // Unpinned: the backend proves it, but the result is not verified, and
+    // the output says why.
+    for cmd in ["prove", "verify"] {
+        let out = echidna(&manifest, &[cmd, proof]);
+        assert_eq!(out.status.code(), Some(1), "{cmd}: {}", stdout(&out));
+        assert!(stdout(&out).contains("Level 1"), "{cmd}: {}", stdout(&out));
+        assert!(
+            stdout(&out).contains("solver integrity not verified"),
+            "{cmd}: {}",
+            stdout(&out)
+        );
+    }
+
+    // Pinned: verified above Level 1.
+    let pin = Command::new(env!("CARGO_BIN_EXE_echidna"))
+        .args(["integrity", "pin", "--manifest"])
+        .arg(&manifest)
+        .args(["--solver", "echidna"])
+        .output()
+        .unwrap();
+    assert!(pin.status.success(), "{}", stdout(&pin));
+    for cmd in ["prove", "verify"] {
+        let out = echidna(&manifest, &[cmd, proof]);
+        assert_eq!(out.status.code(), Some(0), "{cmd}: {}", stdout(&out));
+        assert!(stdout(&out).contains("Level 2"), "{cmd}: {}", stdout(&out));
+    }
+}

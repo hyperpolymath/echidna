@@ -6,7 +6,7 @@
 use super::*;
 use crate::output::OutputFormatter;
 use anyhow::{Context, Result};
-use echidna::ProverKind;
+use echidna::{dispatch::ProofSource, ProverKind};
 use std::path::PathBuf;
 use tracing::info;
 
@@ -23,35 +23,35 @@ pub(crate) async fn verify_command(
     info!("Verifying proof: {}", file.display());
 
     let kind = detect_prover(prover_kind, &file)?;
-    let config = create_config(kind, timeout, true, executable, library, None, "none")?;
-    let prover = echidna::provers::ProverFactory::create(kind, config)
-        .context("Failed to create prover backend")?;
+    // An empty executable lets the dispatcher run the pinned binary; a named
+    // one runs, and counts as verified only when it matches the pin.
+    let mut config = create_config(
+        kind,
+        timeout,
+        true,
+        executable.clone(),
+        library,
+        None,
+        "none",
+    )?;
+    config.executable = executable.unwrap_or_default();
 
-    let pb = create_progress_bar("Parsing proof file...");
-    let state = prover
-        .parse_file(file.clone())
-        .await
-        .context("Failed to parse proof file")?;
-
-    pb.set_message("Verifying proof...");
-    let result = prover
-        .verify_proof(&state)
+    let pb = create_progress_bar("Verifying proof...");
+    let result = cli_dispatcher(timeout)
+        .verify_with_config(kind, ProofSource::File(&file), config)
         .await
         .context("Failed to verify proof")?;
     pb.finish_and_clear();
 
-    if result {
-        formatter.success(&format!("✓ Proof is valid: {}", file.display()))?;
-        formatter.info(&format!("Goals: {}", state.goals.len()))?;
-        formatter.info(&format!("Tactics: {}", state.proof_script.len()))?;
-        formatter.info(&format!(
-            "Theorems in context: {}",
-            state.context.theorems.len()
-        ))?;
-    } else {
-        formatter.error(&format!("✗ Proof is invalid: {}", file.display()))?;
+    let verified = report_dispatch(
+        &result,
+        &format!("Proof is valid: {}", file.display()),
+        &format!("Proof is not verified: {}", file.display()),
+        formatter,
+    )?;
+    if !verified {
         if diagnose {
-            emit_diagnostic(kind, &*prover, &state, formatter).await;
+            emit_outcome_diagnostic(kind, &result.outcome, formatter);
         }
         std::process::exit(1);
     }
