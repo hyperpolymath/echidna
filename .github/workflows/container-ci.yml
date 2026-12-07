@@ -169,7 +169,7 @@ jobs:
         run: |
           set -euo pipefail
           if out=$(podman run --rm \
-            -v "$PWD/tests/fixtures/pinned-image-unsat.smt2:/work/goal.smt2:ro,Z" \
+            -v "$PWD/tests/fixtures/pinned-image-valid.smt2:/work/goal.smt2:ro,Z" \
             echidna:ci-test prove /work/goal.smt2 --prover z3 --output json); then
             rc=0
           else
@@ -191,7 +191,7 @@ jobs:
           printf '%s\n' '#!/bin/sh' 'cat > /dev/null' 'echo unsat' > "$fake"
           chmod 755 "$fake"
           if out=$(podman run --rm \
-            -v "$PWD/tests/fixtures/pinned-image-unsat.smt2:/work/goal.smt2:ro,Z" \
+            -v "$PWD/tests/fixtures/pinned-image-valid.smt2:/work/goal.smt2:ro,Z" \
             -v "$fake:/app/bin/z3:ro,Z" \
             echidna:ci-test prove /work/goal.smt2 --prover z3 --output json); then
             rc=0

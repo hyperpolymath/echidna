@@ -454,7 +454,7 @@ a proof end to end against the image's pinned z3: the step "Prove end to end
 against the pinned image" asserts `+verified+`, trust level at least 2 and exit 0,
 and "A tampered solver is refused" swaps the executable at the pinned path and
 asserts `+unknown+`, level 1 and a non-zero exit (fixture
-`+tests/fixtures/pinned-image-unsat.smt2+`). The earlier "with no checker attached, `+solver_integrity_ok+` is
+`+tests/fixtures/pinned-image-valid.smt2+`). The earlier "with no checker attached, `+solver_integrity_ok+` is
 `+true+`" no longer holds.
 
 Now machine-checked on the specification side:
