@@ -448,9 +448,10 @@ with no checker all fail it. `+echidna server+` attaches a checker from the
 manifest and refuses to start without one, and each container image pins its
 solver binaries at build time (`+echidna integrity pin --solver ...+`). `+/api/verify+` goes through the dispatcher and `+/api/verify_raw+` runs only
 the verified binary (2026-12-07), and so does `+/api/prove+` in every build.
-Still open: the REPL and the CLI do not go through the dispatcher, so no
-integrity step runs for them; and no CI job yet runs a pinned image
-end to end. The earlier "with no checker attached, `+solver_integrity_ok+` is
+The CLI (`+echidna prove+`, `+--output json+`, `+echidna verify+`) and the
+REPL's `+:verify+` go through the dispatcher, and the REPL's backend runs
+the pinned binary or warns (2026-12-07). Still open: no CI job yet runs a
+pinned image end to end. The earlier "with no checker attached, `+solver_integrity_ok+` is
 `+true+`" no longer holds.
 
 Now machine-checked on the specification side:
@@ -470,9 +471,8 @@ refinement connecting it to those branches. Closing D9 requires an explicit
 runtime policy, correct wiring, non-placeholder manifests and execution tests;
 the model theorem alone does not enforce that policy.
 
-Open: route the REPL and the CLI through the gated dispatcher (owner ruling
-2026-12-07),
-and add an execution test on a pinned image. (The earlier choice, to wire the
+Open: add an execution test on a pinned image. (Routing the REPL and the CLI
+through the gated dispatcher, ruled on 2026-12-07, is done.) (The earlier choice, to wire the
 step or delete it from the pipeline description, was ruled on 2026-11-30:
 wire it.)
 

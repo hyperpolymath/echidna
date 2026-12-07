@@ -25,9 +25,9 @@ Alethe or TSTP proof reproduction. Solver *identity* is checked on one path only
 an integrity checker at start-up, so `+/api/verify+`, `+/api/verify_raw+`, `+/api/verify_parallel+` and
 `+/api/prove+` fail the gate for any binary whose hash is not
 pinned. The images pin at build time. `+echidna prove+` (human and
-`+--output json+`) and `+echidna verify+` go through the dispatcher too.
-The REPL does not yet, so on that path binaries are still _assumed_ rather
-than verified. See the Integrity step below and
+`+--output json+`), `+echidna verify+` and the REPL's `+:verify+` go through
+the dispatcher too. The REPL's interactive tactics run the pinned binary when
+the gate passes, and warn that the binary is unverified when it does not. See the Integrity step below and
 link:DEBT.adoc[`+DEBT+`] D9. Do not read this list as a guarantee that
 the binary you invoked is the binary you pinned.
 
@@ -132,8 +132,10 @@ with the caller's prover configuration (`+verify_with_config+`); a binary
 named with `+--executable+` runs, but counts as verified only when it
 matches the prover's pin, and the output says why when it does not. With
 `+--output json+`, a proof below the minimum trust level is `+unknown+` and
-`+trust.level+` carries the level. The REPL does not go through the
-dispatcher yet, so no integrity step runs for it.
+`+trust.level+` carries the level. The REPL checks integrity on start:
+its backend runs the pinned binary when the gate passes, and it warns when
+the gate fails. Its `+:verify+` command runs the proof through the
+dispatcher and reports the trust level.
 The shipped manifest holds
 `+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`. Most images run `+echidna integrity pin+`
 at build time after installing their provers, with these exceptions: the
