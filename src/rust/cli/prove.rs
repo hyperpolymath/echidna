@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::output::OutputFormatter;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use echidna::{diagnostics::proof_failure::diagnose_from_outcome, ProverKind};
 use std::path::PathBuf;
 use tracing::info;
@@ -79,21 +79,16 @@ pub(crate) async fn prove_json_command(
             emit_prove_result(&r);
         },
     };
-    let config = match create_config(
+    let config = match dispatch_config(
         kind,
         timeout,
         neural,
-        executable.clone(),
+        executable,
         library,
         project_root,
         &sandbox,
     ) {
-        Ok(mut config) => {
-            // As for `prove`: empty runs the pinned binary; a named one runs
-            // and counts only when it matches the pin.
-            config.executable = executable.unwrap_or_default();
-            config
-        },
+        Ok(config) => config,
         Err(e) => {
             let r = prove_contract::result_from_error(Some(kind), &goal, &e, since(start));
             emit_prove_result(&r);
