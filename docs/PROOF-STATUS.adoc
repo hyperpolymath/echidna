@@ -109,25 +109,30 @@ other results (`+postulates-name-an-axiom+`, `+discharge-postulates+`,
 `+cut+`, `+explosion+`, `+compose-realised+`, `+detector-cannot-miss+` and
 `+detector-must-flag+`.
 
-[width="100%",cols="34%,12%,12%,14%,14%,14%",options="header"]
-|===
-|Theorem |§5 token |PWG |`+foundation_diverse+` |Rocq leg |Lean leg
+Each theorem has a claim id with one prefix per module: `+RCP-+` for
+`+Receipt.agda+` and `+CMP-+` for `+Composition.agda+` (owner ruling 2026-12-07).
+An id names one property and stays with it when ledger rows are renumbered;
+Mathesis cites it as `+hyperpolymath/echidna#<id>+`. Ids are never reused.
 
-|`+receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+warrant-not-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+warrant-not-receipt+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-receipt-anywhere+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+receipt′-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+frame-receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+false-sample-rejected+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-free-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-unconditional-postulate-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-test-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+cut+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+explosion+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+compose-realised+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+detector-cannot-miss+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+detector-must-flag+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+[width="100%",cols="9%,31%,11%,11%,14%,12%,12%",options="header"]
+|===
+|Id |Theorem |§5 token |PWG |`+foundation_diverse+` |Rocq leg |Lean leg
+
+|RCP-1 |`+receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-2 |`+warrant-not-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-3 |`+warrant-not-receipt+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-4 |`+no-receipt-anywhere+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-5 |`+receipt′-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-6 |`+frame-receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-7 |`+false-sample-rejected+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-8 |`+no-free-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-9 |`+no-unconditional-postulate-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-10 |`+no-test-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|CMP-1 |`+cut+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|CMP-2 |`+explosion+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|CMP-3 |`+compose-realised+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|CMP-4 |`+detector-cannot-miss+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|CMP-5 |`+detector-must-flag+` |`+argued+` |ungraded |no |`+open+` |`+open+`
 |===
 
 Census: `+PWG-1+` 0/15, `+PWG-2ii+` 0/15, `+PWG-2i+` 0/15, `+PWG-3+` 10/15,
