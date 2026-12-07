@@ -228,6 +228,11 @@ and the backend gets it as `+ProverConfig.executable+` (owner ruling
 the primary prover's pre-run check. Still checked only after the run: the
 Chapel parallel path (`+--features chapel+`), because Chapel starts the
 provers itself from PATH.
+Since 2026-12-07 a result reports its most dangerous axiom usage, not its
+first (`+reported_axiom_usage+`, test
+`+the_reported_axiom_usage_is_the_worst+`). The cross-checked path caps
+trust on that one usage, so before, a `+Reject+` construct after a milder one
+in the same file left the cross-checked result uncapped.
 Row stays `+open+` until a Creusot or Verus run on shipped code yields a receipt
 with a commit hash.
 
