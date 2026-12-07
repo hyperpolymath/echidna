@@ -457,3 +457,31 @@ pub(crate) enum DesignOp {
         adopt_threshold: i64,
     },
 }
+
+#[derive(Subcommand)]
+pub(crate) enum IntegrityOp {
+    /// Replace placeholder hashes with the SHAKE3-512 of the binaries found
+    /// now. A real hash that differs is refused unless `--force` is given.
+    Pin {
+        /// Manifest path (default: $ECHIDNA_SOLVER_MANIFEST, else
+        /// config/solver-manifest.toml)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Pin only these solvers (manifest keys); repeatable
+        #[arg(long)]
+        solver: Vec<String>,
+        /// Replace a real hash that differs from the binary
+        #[arg(long)]
+        force: bool,
+        /// Report what would change without writing the manifest
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Hash every listed binary and print its status. Fails on `Tampered`.
+    Check {
+        /// Manifest path (default: $ECHIDNA_SOLVER_MANIFEST, else
+        /// config/solver-manifest.toml)
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+    },
+}
