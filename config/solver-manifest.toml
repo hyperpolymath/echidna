@@ -2,6 +2,14 @@
 # Solver binary integrity manifest for ECHIDNA
 # SHAKE3-512 hashes of known-good solver binaries
 # Update hashes when upgrading solver versions
+#
+# `components` lists further files the binary loads to run a proof. The pin
+# then covers the binary and every component together, so a change to any
+# one of them fails the integrity gate; a listed component that is absent
+# fails it too. A relative component is looked up beside the binary that was
+# found; an absolute one is used as written, so an installation that puts it
+# elsewhere needs its own manifest. Adding a component changes the pin:
+# re-pin the entry (`echidna integrity pin --solver <name> --force`).
 
 [solvers.z3]
 version = "4.13.0"
@@ -20,6 +28,8 @@ version = "4.8.0"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
 path = "/usr/bin/lean"
 fallback_paths = ["~/.elan/toolchains/stable/bin/lean"]
+# The backend runs `lake` from the directory it found `lean` in.
+components = ["lake"]
 
 [solvers.coq]
 version = "8.19.0"
@@ -49,18 +59,23 @@ fallback_paths = ["~/.local/bin/metamath"]
 version = "2023"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
 # The backend runs `ocaml` with HOL Light's `hol.ml` loaded, so the
-# executed binary is the OCaml toplevel. The HOL Light sources it loads are
-# not hashed.
+# executed binary is the OCaml toplevel. `hol.ml` is pinned with it, at the
+# backend's default HOL Light directory; the further sources `hol.ml` loads
+# are not hashed.
 path = "/usr/bin/ocaml"
 fallback_paths = ["/usr/local/bin/ocaml", "~/.opam/default/bin/ocaml"]
+components = ["/usr/local/lib/hol_light/hol.ml"]
 
 [solvers.mizar]
 version = "8.1"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
-# The backend runs `mizf`, then `verifier` from the same directory. Only
-# `mizf` is pinned here; `verifier` is not hashed.
+# The backend runs `mizf`, then `verifier` from the same directory.
+# `mizf` is a script that runs `accom`, `verifier`, `errflag` and `addfmsg`;
+# the copies beside it are pinned with it. A `mizf` that finds them
+# elsewhere on PATH runs files this pin does not cover.
 path = "/usr/bin/mizf"
 fallback_paths = ["/usr/local/bin/mizf", "~/.local/bin/mizf"]
+components = ["accom", "verifier", "errflag", "addfmsg"]
 
 [solvers.pvs]
 version = "7.1"
@@ -73,6 +88,14 @@ version = "8.5"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
 path = "/usr/bin/acl2"
 fallback_paths = ["~/.local/bin/acl2"]
+# `acl2` is a launcher script: it runs the `saved_acl2` script, which runs
+# SBCL on the `saved_acl2.core` image. All four are pinned, at the paths the
+# Wave3 ACL2 image installs them (.containerization/Containerfile.wave3).
+components = [
+  "/opt/acl2/saved_acl2",
+  "/opt/acl2/saved_acl2.core",
+  "/usr/bin/sbcl",
+]
 
 [solvers.hol4]
 version = "2024"

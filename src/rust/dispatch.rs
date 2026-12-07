@@ -1301,6 +1301,7 @@ mod tests {
             shake3_512: hash,
             path: z3.display().to_string(),
             fallback_paths: vec![],
+            components: vec![],
         };
         let manifest = |hash: String| SolverManifest {
             solvers: std::collections::HashMap::from([("z3".to_string(), entry(hash))]),
