@@ -117,11 +117,14 @@ POST /api/prove
 
 [source,json]
 ----
-{ "success": true, "goals": 0, "message": "" }
+{ "success": true, "goals": 0, "message": "Proof verified successfully", "trust_level": 2 }
 ----
 
-`+timeout+` is in seconds and optional; `+neural+` optionally enables
-neural premise selection.
+The request runs through the dispatcher's trust pipeline, as `+/api/verify+`
+does, so `+success+` is the dispatcher's verdict and `+trust_level+` (1 to 5)
+is in the response. `+timeout+` and `+neural+` are accepted but have no effect:
+the server's dispatcher timeout applies, and this route does no neural
+premise selection.
 
 ==== Suggest tactics
 
