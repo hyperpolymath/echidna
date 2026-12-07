@@ -60,12 +60,13 @@ Proof.
   - reflexivity.
   - simpl.
     rewrite IHn'.
-    rewrite <- plus_assoc.
-    rewrite <- plus_assoc.
-    rewrite (plus_comm m (n' * m)).
-    rewrite plus_assoc.
-    rewrite plus_assoc.
-    reflexivity.
+    (* m + p + (n' * m + n' * p) = m + n' * m + (p + n' * p) *)
+    rewrite <- !Nat.add_assoc.
+    f_equal.
+    (* p + (n' * m + n' * p) = n' * m + (p + n' * p) *)
+    rewrite Nat.add_comm, <- Nat.add_assoc.
+    f_equal.
+    apply Nat.add_comm.
 Qed.
 
 (** 
