@@ -209,6 +209,12 @@ start-up: pin before starting the server, or restart it after pinning. A prover
 with no manifest entry can never pass, so every prover an image installs has an
 entry. `+/api/verify+` does not go through the dispatcher and
 runs no integrity step.
+Since 2026-12-07 every shipped manifest entry pins the binary its backend
+runs (test `+every_shipped_manifest_entry_pins_the_executed_binary+`).
+Before, Coq pinned `+coqtop+` but ran `+coqc+`, HOL Light pinned a
+`+hol_light+` binary but ran `+ocaml+`, and Mizar pinned `+verifier+` but
+ran `+mizf+` first. Still unhashed: the HOL Light sources `+ocaml+` loads,
+and Mizar's `+verifier+`, run from beside `+mizf+`.
 Row stays `+open+` until a Creusot or Verus run on shipped code yields a receipt
 with a commit hash.
 

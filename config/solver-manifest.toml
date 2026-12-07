@@ -24,8 +24,8 @@ fallback_paths = ["~/.elan/toolchains/stable/bin/lean"]
 [solvers.coq]
 version = "8.19.0"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
-path = "/usr/bin/coqtop"
-fallback_paths = ["/usr/local/bin/coqtop"]
+path = "/usr/bin/coqc"
+fallback_paths = ["/usr/local/bin/coqc"]
 
 [solvers.agda]
 version = "2.6.4"
@@ -48,14 +48,19 @@ fallback_paths = ["~/.local/bin/metamath"]
 [solvers.hol_light]
 version = "2023"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
-path = "/usr/bin/hol_light"
-fallback_paths = ["~/.local/bin/hol_light"]
+# The backend runs `ocaml` with HOL Light's `hol.ml` loaded, so the
+# executed binary is the OCaml toplevel. The HOL Light sources it loads are
+# not hashed.
+path = "/usr/bin/ocaml"
+fallback_paths = ["/usr/local/bin/ocaml", "~/.opam/default/bin/ocaml"]
 
 [solvers.mizar]
 version = "8.1"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
-path = "/usr/bin/verifier"
-fallback_paths = ["~/.local/bin/verifier"]
+# The backend runs `mizf`, then `verifier` from the same directory. Only
+# `mizf` is pinned here; `verifier` is not hashed.
+path = "/usr/bin/mizf"
+fallback_paths = ["/usr/local/bin/mizf", "~/.local/bin/mizf"]
 
 [solvers.pvs]
 version = "7.1"

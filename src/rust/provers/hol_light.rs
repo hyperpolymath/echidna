@@ -26,7 +26,7 @@
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -55,6 +55,17 @@ impl HolLightBackend {
         }
     }
 
+    /// The `ocaml` binary to run: `config.executable`, or `ocaml` from PATH
+    /// when none is set. Taking it from the config lets dispatch run the
+    /// binary the integrity checker hashed.
+    fn ocaml(&self) -> &Path {
+        if self.config.executable.as_os_str().is_empty() {
+            Path::new(ProverKind::HOLLight.default_executable())
+        } else {
+            &self.config.executable
+        }
+    }
+
     /// Start HOL Light OCaml session
     async fn start_session(&self) -> Result<HolLightSession> {
         info!("Starting HOL Light OCaml session");
@@ -70,7 +81,7 @@ impl HolLightBackend {
         let hol_ml = hol_dir.join("hol.ml");
 
         // Start OCaml with HOL Light loaded
-        let mut child = Command::new("ocaml")
+        let mut child = Command::new(self.ocaml())
             .current_dir(&hol_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

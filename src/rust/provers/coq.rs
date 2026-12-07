@@ -159,6 +159,17 @@ impl CoqBackend {
         }
     }
 
+    /// The `coqc` binary to run: `config.executable`, or `coqc` from PATH
+    /// when none is set. Taking it from the config lets dispatch run the
+    /// binary the integrity checker hashed.
+    fn coqc(&self) -> &std::path::Path {
+        if self.config.executable.as_os_str().is_empty() {
+            std::path::Path::new(ProverKind::Coq.default_executable())
+        } else {
+            &self.config.executable
+        }
+    }
+
     /// Start a new sertop session
     async fn start_session(&self) -> Result<CoqSession> {
         let exe = if self.config.executable.as_os_str().is_empty() {
@@ -819,7 +830,7 @@ impl ProverBackend for CoqBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new("coqc")
+        let output = Command::new(self.coqc())
             .arg("--version")
             .output()
             .await
@@ -937,7 +948,7 @@ impl ProverBackend for CoqBackend {
         // round-trip (the Coq parser's Term IR is incomplete for anything
         // beyond trivial syntax).
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = Command::new("coqc")
+            let output = Command::new(self.coqc())
                 .arg(path)
                 .output()
                 .await
@@ -950,7 +961,7 @@ impl ProverBackend for CoqBackend {
             tokio::fs::write(&temp_file, source)
                 .await
                 .context("Failed to write temp file")?;
-            let output = Command::new("coqc")
+            let output = Command::new(self.coqc())
                 .arg(&temp_file)
                 .output()
                 .await
@@ -967,7 +978,7 @@ impl ProverBackend for CoqBackend {
             .await
             .context("Failed to write temp file")?;
 
-        let output = Command::new("coqc")
+        let output = Command::new(self.coqc())
             .arg(&temp_file)
             .output()
             .await
