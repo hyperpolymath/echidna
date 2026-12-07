@@ -44,11 +44,12 @@ async fn api_prove_needs_the_pinned_binary() {
         ),
     )
     .unwrap();
-    let pin = std::process::Command::new(env!("CARGO_BIN_EXE_echidna"))
+    let pin = tokio::process::Command::new(env!("CARGO_BIN_EXE_echidna"))
         .args(["integrity", "pin", "--manifest"])
         .arg(&manifest)
         .args(["--solver", "z3"])
         .output()
+        .await
         .unwrap();
     assert!(
         pin.status.success(),
