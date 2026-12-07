@@ -122,8 +122,11 @@ to start without it. It attaches the checker to the shared dispatcher used by
 hashes only the dispatching prover's binaries (`+IntegrityChecker::verify_for+`).
 The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9);
 a dispatcher with no checker fails it for every prover. The check runs
-before the backend starts, and the backend runs the exact binary that was
-hashed (`+verified_executable+`). The Chapel parallel path gets the same
+before the backend starts. When it passes, the backend runs the exact
+binary that was hashed (`+verified_executable+`), and that binary is hashed
+again after the run; a binary that changed in between caps the result.
+When it fails, or no checker is attached, the backend runs the executable
+found on PATH and the result is capped at Level1. The Chapel parallel path gets the same
 verified paths: Chapel runs only provers that passed the gate, at the path
 that was hashed, and the winner is hashed again after the run.
 `+/api/verify+` goes through the dispatcher and `+/api/verify_raw+` runs only

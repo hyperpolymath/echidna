@@ -728,11 +728,27 @@ impl ProverDispatcher {
     }
 
     /// The dispatch body, given the integrity result computed before
-    /// proving. With a verified path the backend runs exactly that binary;
-    /// an in-process backend runs no binary; a failed check runs
-    /// `default_executable()` from PATH and the result is capped as
-    /// unverified.
+    /// proving. With a verified path the backend runs exactly that binary,
+    /// and that binary is hashed again after the run; an in-process backend
+    /// runs no binary; a failed check runs `default_executable()` from PATH
+    /// and the result is capped as unverified.
     async fn dispatch_checked(
+        &self,
+        prover_kind: ProverKind,
+        source: ProofSource<'_>,
+        obligation_class: Option<&str>,
+        integrity: IntegrityCheck,
+        base: ProverConfig,
+    ) -> Result<DispatchResult> {
+        self.dispatch_checked_inner(prover_kind, source, obligation_class, integrity, base)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// `dispatch_checked`, also returning whether solver integrity held both
+    /// before and after the run, for callers that compute trust again (the
+    /// cross-checked path).
+    async fn dispatch_checked_inner(
         &self,
         prover_kind: ProverKind,
         source: ProofSource<'_>,
@@ -741,7 +757,7 @@ impl ProverDispatcher {
         >,
         integrity: IntegrityCheck,
         base: ProverConfig,
-    ) -> Result<DispatchResult> {
+    ) -> Result<(DispatchResult, bool)> {
         let start = Instant::now();
 
         // Reject a known poisoned health state before starting a backend.
@@ -752,6 +768,10 @@ impl ProverDispatcher {
         // Step 1: Create the prover, pointed at the verified binary when
         // there is one.
         let solver_integrity_ok = integrity.passed();
+        let rehash_path = match &integrity {
+            IntegrityCheck::Binary(path) => Some(path.clone()),
+            _ => None,
+        };
         let (executable, integrity_failure) = match integrity {
             IntegrityCheck::Binary(path) => (path, None),
             IntegrityCheck::InProcess => (base.executable.clone(), None),
@@ -819,21 +839,24 @@ impl ProverDispatcher {
                     elapsed_ms,
                     obligation_class,
                 );
-                return Ok(DispatchResult {
-                    verified: false,
-                    trust_level: TrustLevel::Level1,
-                    provers_used: vec![format!("{:?}", prover_kind)],
-                    proof_time_ms: elapsed_ms,
-                    goals_remaining: 0,
-                    axiom_report: None,
-                    certificate_hash: None,
-                    message: format!("Parse failure: {}", reason),
-                    cross_checked: false,
-                    outcome,
-                    diagnostics,
-                    needs_review: false,
-                    arbitration: None,
-                });
+                return Ok((
+                    DispatchResult {
+                        verified: false,
+                        trust_level: TrustLevel::Level1,
+                        provers_used: vec![format!("{:?}", prover_kind)],
+                        proof_time_ms: elapsed_ms,
+                        goals_remaining: 0,
+                        axiom_report: None,
+                        certificate_hash: None,
+                        message: format!("Parse failure: {}", reason),
+                        cross_checked: false,
+                        outcome,
+                        diagnostics,
+                        needs_review: false,
+                        arbitration: None,
+                    },
+                    solver_integrity_ok,
+                ));
             },
         };
 
@@ -871,6 +894,25 @@ impl ProverDispatcher {
         let axiom_report = axiom_usages.as_deref().and_then(reported_axiom_usage);
 
         // Step 6: solver integrity was checked before proving (Step 0).
+        // Hash the binary that ran again (owner ruling 2026-12-07): a binary
+        // swapped after the first hash and left in place fails here. A swap
+        // undone before this hash is not seen; trust in the solver's folder
+        // is an assumption (docs/PROOF-STATUS.adoc).
+        let (solver_integrity_ok, integrity_failure) = match rehash_path {
+            Some(path) if solver_integrity_ok => {
+                match self.check_named_executable(prover_kind, &path) {
+                    IntegrityCheck::Failed(reason) => (
+                        false,
+                        Some(format!(
+                            "{} changed while the prover ran: {reason}",
+                            path.display()
+                        )),
+                    ),
+                    _ => (true, integrity_failure),
+                }
+            },
+            _ => (solver_integrity_ok, integrity_failure),
+        };
 
         // Step 7: Compute trust level
         let trust_factors = TrustFactors {
@@ -929,21 +971,24 @@ impl ProverDispatcher {
             obligation_class,
         );
 
-        Ok(DispatchResult {
-            verified: verified && meets_minimum,
-            trust_level,
-            provers_used: vec![format!("{:?}", prover_kind)],
-            proof_time_ms: elapsed,
-            goals_remaining: state.goals.len(),
-            axiom_report,
-            certificate_hash: None,
-            message,
-            cross_checked: false,
-            outcome,
-            diagnostics,
-            needs_review: false,
-            arbitration: None,
-        })
+        Ok((
+            DispatchResult {
+                verified: verified && meets_minimum,
+                trust_level,
+                provers_used: vec![format!("{:?}", prover_kind)],
+                proof_time_ms: elapsed,
+                goals_remaining: state.goals.len(),
+                axiom_report,
+                certificate_hash: None,
+                message,
+                cross_checked: false,
+                outcome,
+                diagnostics,
+                needs_review: false,
+                arbitration: None,
+            },
+            solver_integrity_ok,
+        ))
     }
 
     /// Fire a `record_proof_attempt` to VeriSimDB without blocking dispatch.
@@ -983,12 +1028,11 @@ impl ProverDispatcher {
     ) -> Result<DispatchResult> {
         let start = Instant::now();
 
-        // Run primary prover. Its integrity is checked once, before it runs,
-        // and that result is reused below.
+        // Run primary prover. Its integrity is checked before and after it
+        // runs, and that result is reused below.
         let primary_integrity = self.check_integrity(primary_prover).await;
-        let solver_integrity_ok = primary_integrity.passed();
-        let mut primary_result = self
-            .dispatch_checked(
+        let (mut primary_result, solver_integrity_ok) = self
+            .dispatch_checked_inner(
                 primary_prover,
                 ProofSource::Content(content),
                 None,
@@ -1107,8 +1151,13 @@ impl ProverDispatcher {
         // cross-checkers no longer vetoes agreement (it is no-information),
         // but a conclusive disagreement always does. Consumers wanting the
         // fused multi-prover verdict read `arbitration`.
-        primary_result.verified =
-            matches!(arbitration.verified, Some(true)) && primary_result.outcome.is_proved();
+        // The minimum trust level applies here as on the plain path: a result
+        // whose trust falls below it (an unverified solver, say) is not
+        // verified, whatever the provers agreed.
+        let meets_minimum = trust_level >= self.config.min_trust_level;
+        primary_result.verified = matches!(arbitration.verified, Some(true))
+            && primary_result.outcome.is_proved()
+            && meets_minimum;
         primary_result.needs_review = arbitration.needs_review;
 
         if cross_checked {
@@ -1120,6 +1169,11 @@ impl ProverDispatcher {
             } else if arbitration.suspect_premises {
                 "Premises flagged inconsistent by a cross-checker — result withheld for review"
                     .to_string()
+            } else if !meets_minimum {
+                format!(
+                    "Proof cross-checked by {} prover(s), but trust level {} does not meet minimum {}",
+                    confirming_count, trust_level, self.config.min_trust_level
+                )
             } else {
                 format!(
                     "Proof cross-checked by {} prover(s) with {}",
@@ -1531,6 +1585,75 @@ mod tests {
         ));
         let result = dispatcher.verify_proof(ProverKind::Z3, content).await?;
         assert_eq!(result.trust_level, TrustLevel::Level1, "{result:?}");
+        Ok(())
+    }
+
+    /// Owner ruling 2026-12-07 (re-hash after the run): the gate hashes the
+    /// binary before it runs and again after. A binary swapped between the
+    /// two hashes, here by the fake itself, the way another user with write
+    /// access to its folder could, leaves the result capped at Level1, on
+    /// the plain and the cross-checked path alike.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_binary_swapped_during_the_run_is_not_verified() -> Result<()> {
+        use crate::integrity::solver_integrity::{SolverManifest, SolverManifestEntry};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let z3 = dir.path().join("z3");
+        // The fake reads its input, replaces its own file by rename (the
+        // shell keeps reading the old one), and answers `unsat`.
+        let script = "#!/bin/sh\ncat > /dev/null\n\
+                      cp \"$0\" \"$0.new\" && echo '# swapped' >> \"$0.new\" && mv \"$0.new\" \"$0\"\n\
+                      echo unsat\n";
+        let manifest = |hash: String| SolverManifest {
+            solvers: std::collections::HashMap::from([(
+                "z3".to_string(),
+                SolverManifestEntry {
+                    version: "test".to_string(),
+                    shake3_512: hash,
+                    path: z3.display().to_string(),
+                    fallback_paths: vec![],
+                    components: vec![],
+                },
+            )]),
+        };
+        let content = "(declare-const x Int)\n(assert (> x x))\n(check-sat)\n";
+
+        for cross_checked in [false, true] {
+            std::fs::write(&z3, script)?;
+            std::fs::set_permissions(&z3, std::fs::Permissions::from_mode(0o755))?;
+            let pinned = IntegrityChecker::compute_shake3_512(&z3)?;
+            let dispatcher = ProverDispatcher::new()
+                .with_integrity_checker(IntegrityChecker::new(manifest(pinned.clone())));
+            let result = if cross_checked {
+                dispatcher
+                    .verify_proof_cross_checked(ProverKind::Z3, content, &[ProverKind::Z3])
+                    .await?
+            } else {
+                dispatcher.verify_proof(ProverKind::Z3, content).await?
+            };
+            assert_ne!(
+                IntegrityChecker::compute_shake3_512(&z3)?,
+                pinned,
+                "the fake did not swap itself: {result:?}"
+            );
+            assert!(
+                !result.verified,
+                "cross_checked={cross_checked}: {result:?}"
+            );
+            assert_eq!(
+                result.trust_level,
+                TrustLevel::Level1,
+                "cross_checked={cross_checked}: {result:?}"
+            );
+            if !cross_checked {
+                assert!(
+                    result.message.contains("changed while the prover ran"),
+                    "{result:?}"
+                );
+            }
+        }
         Ok(())
     }
 

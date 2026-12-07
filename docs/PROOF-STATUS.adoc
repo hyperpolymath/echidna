@@ -251,12 +251,21 @@ Before, Coq pinned `+coqtop+` but ran `+coqc+`, HOL Light pinned a
 ran `+mizf+` first. Mizar's `+verifier+` and HOL Light's `+hol.ml+` are now
 pinned as components; the further sources `+hol.ml+` loads are still not
 hashed.
-Since 2026-12-07 dispatch checks integrity before any backend starts and
-runs the exact binary it hashed: `+verified_executable+` returns that path,
-and the backend gets it as `+ProverConfig.executable+` (owner ruling
-2026-12-07; tests `+dispatch_runs_the_pinned_binary+`,
-`+verified_executable_is_the_hashed_path+`). The cross-check path reuses
-the primary prover's pre-run check. The Chapel parallel path
+Since 2026-12-07 dispatch checks integrity before any backend starts. When
+the check passes, dispatch runs the exact binary it hashed:
+`+verified_executable+` returns that path, and the backend gets it as
+`+ProverConfig.executable+` (owner ruling 2026-12-07; tests
+`+dispatch_runs_the_pinned_binary+`,
+`+verified_executable_is_the_hashed_path+`). When it fails, or no checker is
+attached, the backend runs the executable found on PATH and the result is
+capped at Level1. The binary that ran is hashed again after the run (owner
+ruling 2026-12-07, re-hash after the run), so a binary swapped after the
+first hash and left in place caps the result, on the plain and the
+cross-checked path (test
+`+a_binary_swapped_during_the_run_is_not_verified+`). A swap undone before
+the second hash is not seen: the gate assumes no other user can write to a
+solver's file or folder. The cross-checked path also applies the minimum
+trust level now; before, it reported a proof as verified below the minimum. The Chapel parallel path
 (`+--features chapel+`) does the same since 2026-12-07 (owner ruling, pass
 pinned paths in): the dispatcher gates every Chapel prover first and hands
 Chapel only the verified binaries' paths, which Chapel runs as given and
