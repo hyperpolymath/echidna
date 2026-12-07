@@ -107,6 +107,21 @@ pub struct DispatchResult {
     pub arbitration: Option<ArbitratedVerdict>,
 }
 
+/// Why a parse that produced nothing is refused.
+pub const EMPTY_PARSE_REASON: &str = "Parse produced no goals, theorems, definitions, or axioms — \
+     content not recognised by the selected prover backend";
+
+/// True when a parse produced no goals, theorems, axioms, definitions or
+/// variables. Exported, such a state is an empty file, which some backends
+/// accept as proved, so dispatch refuses it as invalid input.
+pub fn parsed_nothing(state: &crate::core::ProofState) -> bool {
+    state.goals.is_empty()
+        && state.context.theorems.is_empty()
+        && state.context.axioms.is_empty()
+        && state.context.definitions.is_empty()
+        && state.context.variables.is_empty()
+}
+
 /// Configuration for the dispatch pipeline
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DispatchConfig {
@@ -549,7 +564,7 @@ impl ProverDispatcher {
     /// binaries and return the path to run when they pass the gate. `None`
     /// means the prover is unverified (no checker, a failed gate, or no
     /// verified binary the backend runs).
-    async fn check_integrity(&self, prover_kind: ProverKind) -> Option<PathBuf> {
+    pub async fn check_integrity(&self, prover_kind: ProverKind) -> Option<PathBuf> {
         let checker = self.integrity_checker.as_ref()?;
         let reports = checker.verify_for(prover_kind).await;
         verified_executable(Some(&reports), prover_kind)
@@ -594,10 +609,25 @@ impl ProverDispatcher {
         // pipeline errors — the taxonomy test
         // `sanity_dispatch_parse_failure_is_invalid_input` asserts this.
         let prover_started = Instant::now();
-        let state = match prover.parse_string(content).await {
+        // A parse that yields nothing is invalid input too: exported, it is an
+        // empty file, which some backends accept as proved.
+        let parsed = match prover.parse_string(content).await {
+            Ok(s) if parsed_nothing(&s) && !content.trim().is_empty() => Err((
+                ProverOutcome::InvalidInput {
+                    reason: EMPTY_PARSE_REASON.to_string(),
+                    location: None,
+                },
+                EMPTY_PARSE_REASON.to_string(),
+            )),
+            Ok(s) => Ok(s),
+            Err(e) => Err((
+                classify_anyhow_error(&e, self.config.timeout),
+                e.to_string(),
+            )),
+        };
+        let state = match parsed {
             Ok(s) => s,
-            Err(e) => {
-                let outcome = classify_anyhow_error(&e, self.config.timeout);
+            Err((outcome, reason)) => {
                 let elapsed_ms = prover_started.elapsed().as_millis() as u64;
                 self.record_prover_result(prover_kind, &outcome, elapsed_ms)?;
                 let diagnostics = if self.config.diagnostics {
@@ -629,7 +659,7 @@ impl ProverDispatcher {
                     goals_remaining: 0,
                     axiom_report: None,
                     certificate_hash: None,
-                    message: format!("Parse failure: {}", e),
+                    message: format!("Parse failure: {}", reason),
                     cross_checked: false,
                     outcome,
                     diagnostics,
@@ -1204,6 +1234,20 @@ fn build_proof_attempt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Content the backend parses to nothing is invalid input, refused
+    /// before any binary runs: exported, it would be an empty file, which
+    /// some backends accept as proved.
+    #[tokio::test]
+    async fn an_empty_parse_is_invalid_input() -> Result<()> {
+        let dispatcher = ProverDispatcher::new();
+        let result = dispatcher
+            .verify_proof(ProverKind::Z3, "; a comment and nothing else\n")
+            .await?;
+        assert!(!result.verified, "{result:?}");
+        assert_eq!(result.outcome.status_str(), "INVALID_INPUT", "{result:?}");
+        Ok(())
+    }
 
     /// Owner ruling 2026-12-07 (run the verified path): with a checker
     /// attached, dispatch runs the exact binary the checker hashed, not
