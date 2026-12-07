@@ -16,10 +16,11 @@ use std::path::PathBuf;
 /// # Errors
 ///
 /// `pin` fails when the manifest cannot be read, parsed or written, when a
-/// named solver is not in the manifest or not found, when a binary cannot be
-/// read, or when a real hash differs from the binary and `--force` was not
-/// given. It writes nothing in the last case. `check` fails when the
-/// manifest cannot be read or when any binary is `Tampered`.
+/// named solver is not in the manifest or its binary or a listed component
+/// is not found, when a file cannot be read, or when a real hash differs
+/// from the binary and `--force` was not given. It writes nothing in any
+/// of these cases. `check` fails when the manifest cannot be read or when
+/// any entry is `Tampered`.
 pub(crate) async fn integrity_command(op: IntegrityOp) -> Result<()> {
     match op {
         IntegrityOp::Pin {
@@ -83,9 +84,22 @@ fn pin(path: PathBuf, solver: &[String], force: bool, dry_run: bool) -> Result<(
                     failures.push(format!("{name}: no binary found"));
                 }
             },
+            PinOutcome::ComponentNotFound { path, component } => {
+                println!(
+                    "{name}: component {} not found (binary {}), left as is",
+                    component.display(),
+                    path.display()
+                );
+                if solver.contains(name) {
+                    failures.push(format!(
+                        "{name}: component {} not found",
+                        component.display()
+                    ));
+                }
+            },
             PinOutcome::Unreadable { path, error } => {
                 println!("{name}: UNREADABLE ({}): {error}", path.display());
-                failures.push(format!("{name}: binary cannot be read"));
+                failures.push(format!("{name}: a file to hash cannot be read"));
             },
         }
         if let Some(hash) = outcome.new_hash() {

@@ -755,7 +755,10 @@ EXPOSE 50051
 # Pin the solver binary installed above. The image is built from pinned
 # sources, so build time is the trusted point to record its hash; `echidna
 # server` fails the integrity gate for any unpinned binary. A named solver
-# that is not found fails the build.
+# that is not found fails the build. The acl2 entry also pins its components,
+# /opt/acl2/saved_acl2, /opt/acl2/saved_acl2.core and /usr/bin/sbcl, so a
+# change to the image behind the launcher fails the gate; a missing one fails
+# the build.
 RUN /app/bin/echidna integrity pin --solver acl2
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 \

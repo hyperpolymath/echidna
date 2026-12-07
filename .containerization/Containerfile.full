@@ -255,8 +255,9 @@ EXPOSE 8090
 # start-period=90s: Isabelle Main heap (~1-2 GB) + Julia JIT take time on cold start.
 # elan's /opt/elan/bin/lean is a proxy that runs the selected toolchain, so
 # hashing it would not pin Lean. Link the toolchain's own lean and lake into
-# /app/bin, first on PATH: the pin then hashes the Lean binary, and the
-# backend runs that same binary (and the lake beside it). Lean locates its
+# /app/bin, first on PATH: the pin then hashes the Lean binary and the lake
+# beside it (a component of the lean4 entry), and the backend runs those
+# same binaries. Lean locates its
 # library from the resolved path of its executable, so the link runs as the
 # toolchain does.
 RUN lean_bin="$(elan which lean)" \
