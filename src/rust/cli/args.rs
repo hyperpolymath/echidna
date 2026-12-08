@@ -110,6 +110,13 @@ pub(crate) enum Commands {
         #[arg(long)]
         library: Vec<PathBuf>,
 
+        /// Extra argument passed to the prover as given, before the file.
+        /// Repeat it for several, e.g. `--prover-arg=--safe` or
+        /// `--prover-arg=-Q --prover-arg=theories --prover-arg=MyLib`.
+        /// Honoured by the Agda, Coq and Lean verify paths.
+        #[arg(long = "prover-arg", allow_hyphen_values = true)]
+        prover_args: Vec<String>,
+
         /// On failure, run diagnostics and explain why the proof failed
         #[arg(long)]
         diagnose: bool,
@@ -196,6 +203,12 @@ pub(crate) enum Commands {
     Integrity {
         #[command(subcommand)]
         op: IntegrityOp,
+    },
+
+    /// Run one coprocessor computation as a JSON contract (a hint, never a proof)
+    Coprocessor {
+        #[command(subcommand)]
+        op: CoprocessorCommand,
     },
 
     /// Suggest tactic variants that close a failing lemma
@@ -355,6 +368,21 @@ pub(crate) enum CorpusOp {
         #[arg(short, long)]
         out: PathBuf,
     },
+}
+
+/// Subcommands of `echidna coprocessor` (`docs/COPROCESSOR-CONTRACT.adoc`).
+#[derive(Subcommand)]
+pub(crate) enum CoprocessorCommand {
+    /// Read one `echidna.coprocessor.request/1` object and print one
+    /// `echidna.coprocessor.result/1` object (JCS-canonical I-JSON) on
+    /// stdout. Logs go to stderr.
+    Dispatch {
+        /// Read the request from this file instead of stdin.
+        #[arg(long)]
+        request: Option<PathBuf>,
+    },
+    /// Print one `echidna.coprocessor.capabilities/1` object on stdout.
+    Capabilities,
 }
 
 #[derive(Subcommand)]
