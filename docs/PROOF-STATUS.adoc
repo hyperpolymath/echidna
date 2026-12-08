@@ -98,8 +98,8 @@ a percentage. See R5 and R6.
 
 === Census of theory theorems (`+PROOF-POLICY+` §8.5)
 
-Denominator: the fifteen theory theorems, ten in `+Receipt.agda+` (R11) and five in
-`+Composition.agda+` (R6). In `+Receipt.agda+` The file has 18 top-level
+Denominator: the twenty-four theory theorems, ten in `+Receipt.agda+` (R11), five in
+`+Composition.agda+` (R6) and nine in `+ParallelSoundness.agda+` (R13). In `+Receipt.agda+` The file has 18 top-level
 proof declarations; three are inhabitation witnesses
 (`+warrant-elsewhere+`, `+receipt-in-sharpened-frame+`,
 `+one-passing-sample+`) and five are projections, aliases or pairings of
@@ -107,32 +107,51 @@ other results (`+postulates-name-an-axiom+`, `+discharge-postulates+`,
 `+proven-in-sharpened-frame+`, `+coarse-yet-sharpened+`,
 `+warrant-and-receipt+`). Those eight are not graded. `+Composition.agda+`'s five are
 `+cut+`, `+explosion+`, `+compose-realised+`, `+detector-cannot-miss+` and
-`+detector-must-flag+`.
+`+detector-must-flag+`. `+ParallelSoundness.agda+`'s nine are its two layer-A
+results and its seven race-protocol results; `+race-agrees+` and
+`+race-agrees-sound+` are the two directions of one property. Its lemmas and
+its executable examples are not graded.
 
-[width="100%",cols="34%,12%,12%,14%,14%,14%",options="header"]
+Each theorem has a claim id with one prefix per module: `+RCP-+` for
+`+Receipt.agda+`, `+CMP-+` for `+Composition.agda+` and `+PAR-+` for
+`+ParallelSoundness.agda+` (owner ruling 2026-12-07).
+An id names one property and stays with it when ledger rows are renumbered;
+Mathesis cites it as `+hyperpolymath/echidna#<id>+`. Ids are never reused.
+
+[width="100%",cols="9%,31%,11%,11%,14%,12%,12%",options="header"]
 |===
-|Theorem |§5 token |PWG |`+foundation_diverse+` |Rocq leg |Lean leg
+|Id |Theorem |§5 token |PWG |`+foundation_diverse+` |Rocq leg |Lean leg
 
-|`+receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+warrant-not-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+warrant-not-receipt+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-receipt-anywhere+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+receipt′-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+frame-receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+false-sample-rejected+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-free-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-unconditional-postulate-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-test-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+cut+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+explosion+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+compose-realised+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+detector-cannot-miss+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+detector-must-flag+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|RCP-1 |`+receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-2 |`+warrant-not-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-3 |`+warrant-not-receipt+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-4 |`+no-receipt-anywhere+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-5 |`+receipt′-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-6 |`+frame-receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-7 |`+false-sample-rejected+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-8 |`+no-free-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-9 |`+no-unconditional-postulate-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-10 |`+no-test-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|CMP-1 |`+cut+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|CMP-2 |`+explosion+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|CMP-3 |`+compose-realised+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|CMP-4 |`+detector-cannot-miss+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|CMP-5 |`+detector-must-flag+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|PAR-1 |`+speculative-sound+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|PAR-2 |`+speculative-complete+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|PAR-3 |`+race-sound+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|PAR-4 |`+winner-stable+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|PAR-5 |`+preempted-inert+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|PAR-6 |`+cancel-after-win+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|PAR-7 |`+race-complete+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|PAR-8 |`+winner-is-first+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|PAR-9 |`+race-agrees+`, `+race-agrees-sound+` |`+argued+` |ungraded |no |`+open+` |`+open+`
 |===
 
-Census: `+PWG-1+` 0/15, `+PWG-2ii+` 0/15, `+PWG-2i+` 0/15, `+PWG-3+` 10/15,
-ungraded 5/15. The five `+Composition.agda+` theorems stay `+argued+` and
-ungraded until a source-bound receipt covers that module (R6); the cone
+Census: `+PWG-1+` 0/24, `+PWG-2ii+` 0/24, `+PWG-2i+` 0/24, `+PWG-3+` 10/24,
+ungraded 14/24. The five `+Composition.agda+` theorems and the nine
+`+ParallelSoundness.agda+` theorems stay `+argued+` and ungraded until a
+source-bound receipt covers those modules (R6, R13); the cone
 receipt below has `+Receipt.agda+` as its entrypoint only. No result carries `+foundation_diverse+`.
 
 `+PWG-3+` is derived from the receipt
@@ -155,6 +174,30 @@ The `+agda-meta-checker+` job writes the same receipt on every run that
 touches these sources. Any change to a cone file invalidates the grade until
 a fresh receipt is recorded. The ceiling is `+PWG-3+` while R5's Rocq and
 Lean legs are `+open+`.
+
+==== The §8.5.1 receipt (replacing the JSON cone receipt)
+
+link:../verification/receipts/agda_praxis.deed[`+verification/receipts/agda_praxis.deed+`]
+is the `+PROOF-POLICY+` §8.5.1 receipt for all twenty-four claims above. Nothing
+in it is typed: `+scripts/grade-receipt.sh+` generates it with the shared
+standards generator (`+scripts/proof-receipt.sh+`, pinned by commit and
+digest) from the run ledger
+link:../verification/receipts/agda_runs.ledger[`+agda_runs.ledger+`], and the
+pinned standards reader derives each grade from the legs. The Agda leg's
+roots are `+Receipt.agda+`, `+Composition.agda+` and `+ParallelSoundness.agda+`;
+its inputs are their home cone and the library descriptor, and its import is
+the `+agda-stdlib+` cone at the commit in `+meta-checker/agda-stdlib.pin+`,
+which CI checks against the pinned archive's sources.
+
+* Every `+agda-meta-checker+` run checks the receipt against the ledger
+  (`+--check+`). A run on `+main+` also prints its ledger row to the job
+  summary; CI never writes to the repository. The row is added by
+  `+bash scripts/grade-receipt.sh --record ROWS+` in a pull request.
+* The ledger has no row yet, so the receipt derives every claim as
+  ungraded. Until the first row is recorded, the `+PWG-3+` of RCP-1 to RCP-10
+  rests on the JSON cone receipt above. The pull request that records the
+  first row also moves CMP-1 to CMP-5 and PAR-1 to PAR-9 to `+proven+` and
+  `+PWG-3+` here, if the receipt derives that, and retires the JSON receipt.
 
 == Obligations
 
@@ -571,6 +614,24 @@ Rust code composes proofs, so no implementation is claimed. The two corpus
 files stay in `+proofs/agda/+` as fixtures, with headers saying what they
 show. Rocq/Lean rechecks (§2): not started.
 
+|R13. Speculative parallel proof search: aggregation and race protocol
+|`+argued+` until a source-bound receipt covers this module
+|`+meta-checker/src/Echidna/ParallelSoundness.agda+`, imported by
+`+MetaChecker.agda+` and so inside the `+agda-meta-checker+` closure (pinned
+Agda 2.7.0.1, agda-stdlib 2.1, canonical flags). Theory, by owner ruling
+2026-12-07: a model of the speculative search protocol over every schedule,
+not a proof about the Chapel code. Layer A proves the any-true aggregation
+sound and complete; layer B proves, for every schedule and any winner index,
+that the winner really succeeded, never changes, is the first successful
+prover to reach the CAS, and exists whenever a success finishes, and that a
+preempted prover is inert.
+|Moved 2026-12-07 from `+proofs/agda/+`, where it was a fixture checked by
+`+just proofs-agda+` on apt Agda 2.6.3 and stdlib 1.7.3, with no row and no
+receipt. It checks unchanged under the pinned toolchain. What it assumes about
+Chapel is the standing assumption *Chapel's atomics and `+coforall+`* below;
+that the model matches `+parallelProofSearchSpeculativeTelemetry+` is
+argued, not proved. Rocq/Lean rechecks (§2): not started.
+
 |===
 
 === Calibrated scores (§5 is about proof, not ranking)
@@ -608,7 +669,7 @@ missing until 2026-11-09. All three are `+open+`.
 |===
 |Leg |Tool and digest |How CI installs it |Why not Guix or the container |State
 
-|R4, R11 (Agda)
+|R4, R6, R11, R13 (Agda)
 |Agda 2.7.0.1, archive SHA-256
 `+975b515a14877ab6bce5bfc641e16c4a3ee52ca5d7f846577dee80aa2145db8a+`; agda-stdlib 2.1, archive SHA-256 `+72ca3ea25094efa0439e106f0d949330414232ec4cc5c3c3316e7e70dd06d431+`
 |`+scripts/ci/setup-agda.sh+` downloads both GitHub release archives, checks
@@ -681,6 +742,17 @@ assumed, not checked. Every end-to-end result in this repository inherits it.
 |The writer is fire-and-forget by design (`+dispatch.rs:725+`); a dropped record
 is invisible to the proof result. Fine for a learning loop, and precisely why
 it must never become a dependency of one.
+
+|Chapel's atomics and `+coforall+`
+|`+argued+`
+|R13 models the speculative search protocol, so it assumes what the model
+leaves out (the *Assumed boundary* in `+ParallelSoundness.agda+`'s header).
+Chapel's atomics are sequentially consistent, its default memory order, so
+the CAS and the cancel write are linearisable and every run is some schedule
+the model covers. `+tryProver+` returns `+success = false+` once it observes
+the cancel token and otherwise reports its outcome. `+coforall+` joins every
+task before the winner is read. Whether a reported success means the proof
+really checks is the dispatcher's job, not R13's.
 
 |===
 
