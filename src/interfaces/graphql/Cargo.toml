@@ -7,6 +7,7 @@ edition = "2021"
 authors = ["Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"]
 license = "MPL-2.0"
 description = "GraphQL interface for ECHIDNA theorem proving platform"
+publish = false
 repository = "https://github.com/hyperpolymath/echidna-graphql"
 readme = "README.adoc"
 keywords = ["theorem-proving", "graphql", "formal-verification", "proofs"]
