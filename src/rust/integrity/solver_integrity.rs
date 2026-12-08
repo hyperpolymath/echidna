@@ -692,7 +692,7 @@ mod gate_tests {
             computed_shake3_512: None,
             computed_blake3: None,
             expected_shake3_512: None,
-            last_checked: chrono::Utc::now(),
+            last_checked: crate::clock::now(),
         }
     }
 

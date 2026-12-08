@@ -9,6 +9,7 @@
 pub mod agent;
 pub mod anomaly_detection;
 pub mod aspect;
+pub mod clock; // The one place for UTC now and RFC 3339 strings (time crate)
 pub mod coprocessor; // Computation backends behind the Coprocessor trait (16 kinds; FlintMath needs --features flint)
 pub mod coprocessor_contract; // `echidna coprocessor`: the echidna.coprocessor.result/1 producer
 pub mod corpus; // Project-corpus indexer (named decls + dependency DAG; first adapter: Agda)
