@@ -95,10 +95,13 @@ jobs:
           sudo apt-get install -y capnproto protobuf-compiler pkg-config libssl-dev
 
 
-      - name: Cache cargo registry and build
-        uses: swatinem/rust-cache@v2.9.3
+      - name: Cache Cargo dependency downloads
+        uses: actions/cache@v6.1.0
         with:
-          workspaces: .
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Cargo check
         # `--locked` so CI honours `Cargo.lock` and surfaces dep drift the
@@ -172,10 +175,13 @@ jobs:
           sudo apt-get install -y capnproto protobuf-compiler pkg-config libssl-dev
 
 
-      - name: Cache cargo registry and build
-        uses: swatinem/rust-cache@v2.9.3
+      - name: Cache Cargo dependency downloads
+        uses: actions/cache@v6.1.0
         with:
-          workspaces: .
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Run tests
         # `--locked` — see Cargo check above.
@@ -224,10 +230,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y capnproto protobuf-compiler pkg-config libssl-dev
 
-      - name: Cache cargo registry and build
-        uses: Swatinem/rust-cache@v2.9.3
+      - name: Cache Cargo dependency downloads
+        uses: actions/cache@v6.1.0
         with:
-          workspaces: .
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Cargo doc
         # A broken intra-doc link is a defect (fixed in #523).
@@ -261,10 +270,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y capnproto protobuf-compiler pkg-config libssl-dev
 
-      - name: Cache cargo registry and build
-        uses: Swatinem/rust-cache@v2.9.3
+      - name: Cache Cargo dependency downloads
+        uses: actions/cache@v6.1.0
         with:
-          workspaces: .
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Cargo check on the declared MSRV
         run: cargo +1.89.0 check --locked --workspace --all-targets
