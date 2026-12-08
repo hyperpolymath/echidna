@@ -57,6 +57,19 @@ enum AgdaTerm {
 }
 
 impl AgdaBackend {
+    /// Flags for a verify run: the configured `args`, then one `-i` per
+    /// library path. Library paths are made absolute, because the process
+    /// runs from the file's own directory.
+    fn verify_flags(&self) -> Vec<std::ffi::OsString> {
+        let mut flags: Vec<std::ffi::OsString> = self.config.args.iter().map(Into::into).collect();
+        for lib in &self.config.library_paths {
+            let abs = std::path::absolute(lib).unwrap_or_else(|_| lib.clone());
+            flags.push("-i".into());
+            flags.push(abs.into_os_string());
+        }
+        flags
+    }
+
     pub fn new(config: ProverConfig) -> Self {
         AgdaBackend {
             config,
@@ -372,10 +385,13 @@ impl ProverBackend for AgdaBackend {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let p = std::path::Path::new(path);
             let mut cmd = Command::new(&self.config.executable);
-            if let Some(parent) = p.parent() {
+            // A bare file name has an empty parent; keep the current
+            // directory then, since `current_dir("")` fails to spawn.
+            if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
                 cmd.current_dir(parent);
             }
             let output = cmd
+                .args(self.verify_flags())
                 .arg(p.file_name().map(std::path::Path::new).unwrap_or(p))
                 .output()
                 .await?;
@@ -392,6 +408,7 @@ impl ProverBackend for AgdaBackend {
                 cmd.current_dir(parent);
             }
             let output = cmd
+                .args(self.verify_flags())
                 .arg(
                     temp_file
                         .file_name()
