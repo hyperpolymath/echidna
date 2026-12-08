@@ -104,6 +104,10 @@ COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
 ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
+# Pin echidna itself: a backend that runs in its own process (TypedWasm and
+# the type checkers routed to it) passes the integrity gate only when the
+# running echidna binary matches this pin.
+RUN /app/bin/echidna integrity pin --solver echidna
 COPY --from=prover-installer /opt/z3/bin/z3 /app/bin/z3
 COPY --from=prover-installer /opt/elan /opt/elan
 
@@ -117,8 +121,9 @@ EXPOSE 8081
 
 # elan's /opt/elan/bin/lean is a proxy that runs the selected toolchain, so
 # hashing it would not pin Lean. Link the toolchain's own lean and lake into
-# /app/bin, first on PATH: the pin then hashes the Lean binary, and the
-# backend runs that same binary (and the lake beside it). Lean locates its
+# /app/bin, first on PATH: the pin then hashes the Lean binary and the lake
+# beside it (a component of the lean4 entry), and the backend runs those
+# same binaries. Lean locates its
 # library from the resolved path of its executable, so the link runs as the
 # toolchain does.
 RUN lean_bin="$(elan which lean)" \

@@ -2,9 +2,9 @@
 
 //! Solver binary integrity verification using SHAKE3-512 and BLAKE3
 //!
-//! Verifies solver binaries at startup and periodically during runtime
-//! to detect tampering. Uses SHAKE3-512 (FIPS 202) for provenance hashing
-//! and BLAKE3 for fast runtime re-verification.
+//! Verifies a solver binary against its SHAKE3-512 (FIPS 202) manifest hash
+//! before dispatch runs it. A BLAKE3 hash is recorded in the report alongside;
+//! nothing gates on it.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -35,13 +35,23 @@ pub enum IntegrityStatus {
 pub struct SolverManifestEntry {
     /// Solver version
     pub version: String,
-    /// SHAKE3-512 hash of the binary (hex-encoded)
+    /// SHAKE3-512 pin (hex-encoded): of the binary alone when
+    /// `components` is empty, otherwise of the binary and every component
+    /// together (`IntegrityChecker::compute_pin_hash`).
     pub shake3_512: String,
     /// Primary path to the solver binary
     pub path: String,
     /// Fallback paths if primary path is not found
     #[serde(default)]
     pub fallback_paths: Vec<String>,
+    /// Further files the binary loads to run the proof, hashed into the pin
+    /// with it: a launcher's core image, a helper the backend runs beside
+    /// the binary. An absolute (or `~`) path is used as written; a relative
+    /// one is resolved in the directory of the binary that was found, as
+    /// the Lean backend finds `lake` and the Mizar backend `verifier`.
+    /// A listed component that is absent fails the check.
+    #[serde(default)]
+    pub components: Vec<String>,
 }
 
 /// Solver manifest containing known-good hashes
@@ -62,7 +72,7 @@ pub struct SolverIntegrityReport {
     pub actual_path: Option<PathBuf>,
     /// Computed SHAKE3-512 hash (if binary was found)
     pub computed_shake3_512: Option<String>,
-    /// Computed BLAKE3 hash (for fast re-verification)
+    /// Computed BLAKE3 hash, recorded for audit. The gate uses SHAKE3-512 only.
     pub computed_blake3: Option<String>,
     /// Expected hash from manifest
     pub expected_shake3_512: Option<String>,
@@ -77,8 +87,13 @@ pub struct IntegrityChecker {
     manifest: SolverManifest,
     /// Cached integrity reports (protected by RwLock for periodic re-checks)
     reports: Arc<RwLock<HashMap<String, SolverIntegrityReport>>>,
-    /// BLAKE3 hashes for fast runtime re-verification
-    blake3_cache: Arc<RwLock<HashMap<String, String>>>,
+    /// The echidna binary the `SELF_MANIFEST_KEY` entry is checked against:
+    /// the running executable unless a test sets another.
+    self_exe: Option<PathBuf>,
+    /// The check of the running binary, made once: the code that runs was
+    /// loaded at start, so hashing its file again on each dispatch would
+    /// not check anything more.
+    self_reports: tokio::sync::OnceCell<Vec<SolverIntegrityReport>>,
 }
 
 impl IntegrityChecker {
@@ -89,11 +104,7 @@ impl IntegrityChecker {
         let manifest: SolverManifest =
             toml::from_str(&content).with_context(|| "Failed to parse solver manifest TOML")?;
 
-        Ok(Self {
-            manifest,
-            reports: Arc::new(RwLock::new(HashMap::new())),
-            blake3_cache: Arc::new(RwLock::new(HashMap::new())),
-        })
+        Ok(Self::new(manifest))
     }
 
     /// Create a new integrity checker from a manifest struct
@@ -101,24 +112,83 @@ impl IntegrityChecker {
         Self {
             manifest,
             reports: Arc::new(RwLock::new(HashMap::new())),
-            blake3_cache: Arc::new(RwLock::new(HashMap::new())),
+            self_exe: None,
+            self_reports: tokio::sync::OnceCell::new(),
         }
+    }
+
+    /// Check the `SELF_MANIFEST_KEY` entry against `exe` instead of the
+    /// running executable (for tests).
+    pub fn with_self_exe(mut self, exe: PathBuf) -> Self {
+        self.self_exe = Some(exe);
+        self
+    }
+
+    /// The file a manifest entry is checked against. For
+    /// `SELF_MANIFEST_KEY` that is the running echidna binary, whatever the
+    /// entry's paths say; for a solver, the first of its paths that exists.
+    fn locate(&self, name: &str, entry: &SolverManifestEntry) -> Option<PathBuf> {
+        if name == SELF_MANIFEST_KEY {
+            return self
+                .self_exe
+                .clone()
+                .or_else(|| std::env::current_exe().ok());
+        }
+        Self::find_solver_binary(entry)
     }
 
     /// Compute SHAKE3-512 hash of a file (64-byte output, hex-encoded)
     pub fn compute_shake3_512(path: &Path) -> Result<String> {
+        Ok(hex_encode(&shake3_512_bytes(path)?))
+    }
+
+    /// The pin of a binary and its components.
+    ///
+    /// With no components this is `compute_shake3_512(exe)`, so a manifest
+    /// pinned before components existed stays valid. Otherwise it is the
+    /// SHAKE3-512 of the tag `PIN_TAG_V2`, the number of files as a
+    /// little-endian `u64`, then the 64-byte SHAKE3-512 of the binary and of
+    /// each component in order. The digests have a fixed length, so the
+    /// encoding is unambiguous, and the tag keeps it apart from the hash of
+    /// any one file. A change to any listed file, or to their order,
+    /// changes the pin.
+    pub fn compute_pin_hash(exe: &Path, components: &[PathBuf]) -> Result<String> {
         use tiny_keccak::{Hasher, Shake};
 
-        let data = std::fs::read(path)
-            .with_context(|| format!("Failed to read file for hashing: {}", path.display()))?;
-
+        if components.is_empty() {
+            return Self::compute_shake3_512(exe);
+        }
         let mut hasher = Shake::v256();
-        hasher.update(&data);
-
-        let mut output = [0u8; 64]; // 512 bits = 64 bytes
+        hasher.update(PIN_TAG_V2);
+        hasher.update(&(1 + components.len() as u64).to_le_bytes());
+        for file in std::iter::once(exe).chain(components.iter().map(PathBuf::as_path)) {
+            hasher.update(&shake3_512_bytes(file)?);
+        }
+        let mut output = [0u8; 64];
         hasher.squeeze(&mut output);
-
         Ok(hex_encode(&output))
+    }
+
+    /// The component paths of `entry` for the binary found at `exe`, or the
+    /// first listed component that does not exist.
+    fn resolve_components(
+        exe: &Path,
+        entry: &SolverManifestEntry,
+    ) -> std::result::Result<Vec<PathBuf>, PathBuf> {
+        let dir = exe.parent().unwrap_or_else(|| Path::new(""));
+        entry
+            .components
+            .iter()
+            .map(|c| {
+                let p = expand_tilde(c);
+                let p = if p.is_absolute() { p } else { dir.join(p) };
+                if p.exists() {
+                    Ok(p)
+                } else {
+                    Err(p)
+                }
+            })
+            .collect()
     }
 
     /// Compute BLAKE3 hash of a file (32-byte output, hex-encoded)
@@ -218,7 +288,7 @@ impl IntegrityChecker {
         let now = crate::clock::now();
 
         // Find the binary
-        let actual_path = match Self::find_solver_binary(entry) {
+        let actual_path = match self.locate(name, entry) {
             Some(path) => path,
             None => {
                 warn!(
@@ -236,6 +306,38 @@ impl IntegrityChecker {
                 };
             },
         };
+        self.verify_at(name, entry, actual_path)
+    }
+
+    /// Verify a manifest entry against the binary at `actual_path`, with its
+    /// components resolved beside that binary.
+    fn verify_at(
+        &self,
+        name: &str,
+        entry: &SolverManifestEntry,
+        actual_path: PathBuf,
+    ) -> SolverIntegrityReport {
+        let now = crate::clock::now();
+        let components = match Self::resolve_components(&actual_path, entry) {
+            Ok(c) => c,
+            Err(missing) => {
+                warn!(
+                    "Solver {} component not found: {} (binary at {})",
+                    name,
+                    missing.display(),
+                    actual_path.display()
+                );
+                return SolverIntegrityReport {
+                    name: name.to_string(),
+                    status: IntegrityStatus::Missing,
+                    actual_path: Some(actual_path),
+                    computed_shake3_512: None,
+                    computed_blake3: None,
+                    expected_shake3_512: Some(entry.shake3_512.clone()),
+                    last_checked: now,
+                };
+            },
+        };
 
         // Check if manifest hash is a placeholder
         if entry.shake3_512.starts_with(PLACEHOLDER_PREFIX) {
@@ -244,14 +346,8 @@ impl IntegrityChecker {
                 name
             );
 
-            let shake3 = Self::compute_shake3_512(&actual_path).ok();
+            let shake3 = Self::compute_pin_hash(&actual_path, &components).ok();
             let blake3 = Self::compute_blake3(&actual_path).ok();
-
-            // Cache BLAKE3 for fast re-verification
-            if let Some(ref b3) = blake3 {
-                let mut cache = self.blake3_cache.write().await;
-                cache.insert(name.to_string(), b3.clone());
-            }
 
             return SolverIntegrityReport {
                 name: name.to_string(),
@@ -265,15 +361,9 @@ impl IntegrityChecker {
         }
 
         // Compute hash and compare
-        match Self::compute_shake3_512(&actual_path) {
+        match Self::compute_pin_hash(&actual_path, &components) {
             Ok(computed) => {
                 let blake3_hash = Self::compute_blake3(&actual_path).ok();
-
-                // Cache BLAKE3 for fast re-verification
-                if let Some(ref b3) = blake3_hash {
-                    let mut cache = self.blake3_cache.write().await;
-                    cache.insert(name.to_string(), b3.clone());
-                }
 
                 let status = if computed == entry.shake3_512 {
                     info!("Solver {} integrity verified", name);
@@ -311,38 +401,6 @@ impl IntegrityChecker {
         }
     }
 
-    /// Fast runtime re-verification using BLAKE3
-    /// Returns true if the binary has not changed since last full verification
-    pub async fn quick_reverify(&self, solver_name: &str) -> Result<bool> {
-        let cache = self.blake3_cache.read().await;
-        let cached_hash = cache
-            .get(solver_name)
-            .ok_or_else(|| anyhow::anyhow!("No cached BLAKE3 hash for solver: {}", solver_name))?
-            .clone();
-        drop(cache);
-
-        let entry = self
-            .manifest
-            .solvers
-            .get(solver_name)
-            .ok_or_else(|| anyhow::anyhow!("Unknown solver: {}", solver_name))?;
-
-        let actual_path = Self::find_solver_binary(entry)
-            .ok_or_else(|| anyhow::anyhow!("Solver binary not found: {}", solver_name))?;
-
-        let current_hash = Self::compute_blake3(&actual_path)?;
-
-        if current_hash != cached_hash {
-            error!(
-                "ALERT: Solver {} binary changed during runtime!",
-                solver_name
-            );
-            Ok(false)
-        } else {
-            Ok(true)
-        }
-    }
-
     /// Get the current integrity status of a solver
     pub async fn get_status(&self, solver_name: &str) -> IntegrityStatus {
         let reports = self.reports.read().await;
@@ -350,15 +408,6 @@ impl IntegrityChecker {
             .get(solver_name)
             .map(|r| r.status.clone())
             .unwrap_or(IntegrityStatus::Unchecked)
-    }
-
-    /// Check if a solver is safe to use (verified or uninitialized)
-    pub async fn is_solver_safe(&self, solver_name: &str) -> bool {
-        let status = self.get_status(solver_name).await;
-        matches!(
-            status,
-            IntegrityStatus::Verified | IntegrityStatus::Uninitialized | IntegrityStatus::Unchecked
-        )
     }
 
     /// Get all integrity reports
@@ -385,6 +434,21 @@ fn expand_tilde(path: &str) -> PathBuf {
         }
     }
     PathBuf::from(path)
+}
+
+/// SHAKE3-512 of a file's contents (64-byte output).
+fn shake3_512_bytes(path: &Path) -> Result<[u8; 64]> {
+    use tiny_keccak::{Hasher, Shake};
+
+    let data = std::fs::read(path)
+        .with_context(|| format!("Failed to read file for hashing: {}", path.display()))?;
+
+    let mut hasher = Shake::v256();
+    hasher.update(&data);
+
+    let mut output = [0u8; 64]; // 512 bits = 64 bytes
+    hasher.squeeze(&mut output);
+    Ok(output)
 }
 
 /// Hex-encode a byte slice
@@ -427,6 +491,54 @@ pub fn integrity_gate(
     counting.peek().is_some() && counting.all(|r| r.status == IntegrityStatus::Verified)
 }
 
+/// The binary dispatch may run for `prover`: the path of a `Verified`
+/// report whose file name is the prover's `default_executable()`, provided
+/// the gate passes. `None` when the gate fails or no verified report names
+/// that binary; dispatch then treats the prover as unverified.
+///
+/// Running exactly this path makes the hashed binary the one that runs
+/// (owner ruling 2026-12-07: check first, then run the verified path).
+pub fn verified_executable(
+    reports: Option<&[SolverIntegrityReport]>,
+    prover: crate::provers::ProverKind,
+) -> Option<PathBuf> {
+    if !integrity_gate(reports, prover) {
+        return None;
+    }
+    let wanted = prover.default_executable();
+    reports?
+        .iter()
+        .filter(|r| manifest_key_prover(&r.name) == Some(prover))
+        .filter_map(|r| r.actual_path.as_ref())
+        .find(|p| p.file_name().and_then(std::ffi::OsStr::to_str) == Some(wanted))
+        .cloned()
+}
+
+/// The domain tag of a pin over a binary and its components
+/// (`IntegrityChecker::compute_pin_hash`).
+pub const PIN_TAG_V2: &[u8] = b"echidna-solver-pin/v2";
+
+/// The manifest key of echidna itself. Its entry is checked against the
+/// running echidna binary. Dispatch gates a backend that runs no external
+/// binary on it (`self_integrity_gate`). The key names no prover, so it
+/// never counts for an external prover's gate.
+pub const SELF_MANIFEST_KEY: &str = "echidna";
+
+/// The gate for a backend that runs in echidna's own process: it passes
+/// when the reports hold the `SELF_MANIFEST_KEY` entry and every such
+/// report is `Verified`. No checker, no entry, a placeholder or a
+/// mismatch fails it (owner ruling 2026-12-07; D9).
+pub fn self_integrity_gate(reports: Option<&[SolverIntegrityReport]>) -> bool {
+    let Some(reports) = reports else {
+        return false;
+    };
+    let mut own = reports
+        .iter()
+        .filter(|r| r.name == SELF_MANIFEST_KEY)
+        .peekable();
+    own.peek().is_some() && own.all(|r| r.status == IntegrityStatus::Verified)
+}
+
 /// A manifest hash that starts with this is a placeholder: it pins nothing.
 pub const PLACEHOLDER_PREFIX: &str = "PLACEHOLDER";
 
@@ -466,6 +578,9 @@ pub enum PinOutcome {
     },
     /// No binary was found; the manifest entry is left as it is.
     NotFound,
+    /// The binary was found but a listed component was not; the manifest
+    /// entry is left as it is.
+    ComponentNotFound { path: PathBuf, component: PathBuf },
     /// A binary was found but could not be read.
     Unreadable { path: PathBuf, error: String },
 }
@@ -502,23 +617,26 @@ impl IntegrityChecker {
             if !only.is_empty() && !only.contains(name) {
                 continue;
             }
-            let outcome = match Self::find_solver_binary(entry) {
+            let outcome = match self.locate(name, entry) {
                 None => PinOutcome::NotFound,
-                Some(path) => match Self::compute_shake3_512(&path) {
-                    Err(e) => PinOutcome::Unreadable {
+                Some(path) => match Self::resolve_components(&path, entry)
+                    .map(|c| Self::compute_pin_hash(&path, &c))
+                {
+                    Err(component) => PinOutcome::ComponentNotFound { path, component },
+                    Ok(Err(e)) => PinOutcome::Unreadable {
                         path,
                         error: format!("{e:#}"),
                     },
-                    Ok(hash) if entry.shake3_512.starts_with(PLACEHOLDER_PREFIX) => {
+                    Ok(Ok(hash)) if entry.shake3_512.starts_with(PLACEHOLDER_PREFIX) => {
                         PinOutcome::Pinned { hash, path }
                     },
-                    Ok(hash) if hash == entry.shake3_512 => PinOutcome::Unchanged { path },
-                    Ok(hash) if force => PinOutcome::Repinned {
+                    Ok(Ok(hash)) if hash == entry.shake3_512 => PinOutcome::Unchanged { path },
+                    Ok(Ok(hash)) if force => PinOutcome::Repinned {
                         old: entry.shake3_512.clone(),
                         hash,
                         path,
                     },
-                    Ok(computed) => PinOutcome::Refused {
+                    Ok(Ok(computed)) => PinOutcome::Refused {
                         old: entry.shake3_512.clone(),
                         computed,
                         path,
@@ -576,6 +694,39 @@ impl IntegrityChecker {
             reports.insert(report.name.clone(), report.clone());
         }
         results
+    }
+
+    /// Verify the entries that name `prover` against the binary at `exe`,
+    /// a path the caller chose, instead of the paths the entries name. A
+    /// report is `Verified` only when `exe` (with the entry's components
+    /// beside it) matches that entry's pin. Nothing is cached: the reports
+    /// describe the caller's binary, not the installed one.
+    pub fn verify_path_for(
+        &self,
+        prover: crate::provers::ProverKind,
+        exe: &Path,
+    ) -> Vec<SolverIntegrityReport> {
+        self.manifest
+            .solvers
+            .iter()
+            .filter(|(name, _)| manifest_key_prover(name) == Some(prover))
+            .map(|(name, entry)| self.verify_at(name, entry, exe.to_path_buf()))
+            .collect()
+    }
+
+    /// Verify the `SELF_MANIFEST_KEY` entry against the running echidna
+    /// binary, once per checker. Empty when the manifest has no such entry,
+    /// which `self_integrity_gate` treats as a failure.
+    pub async fn verify_self(&self) -> Vec<SolverIntegrityReport> {
+        self.self_reports
+            .get_or_init(|| async {
+                match self.manifest.solvers.get(SELF_MANIFEST_KEY) {
+                    Some(entry) => vec![self.verify_solver(SELF_MANIFEST_KEY, entry).await],
+                    None => Vec::new(),
+                }
+            })
+            .await
+            .clone()
     }
 }
 #[cfg(test)]
@@ -652,6 +803,7 @@ mod tests {
                     shake3_512: "PLACEHOLDER_COMPUTE_ON_FIRST_RUN".to_string(),
                     path: "/nonexistent/solver".to_string(),
                     fallback_paths: vec![],
+                    components: vec![],
                 },
             )]),
         };
@@ -695,6 +847,40 @@ mod gate_tests {
             expected_shake3_512: None,
             last_checked: crate::clock::now(),
         }
+    }
+
+    fn report_at(name: &str, status: IntegrityStatus, path: &str) -> SolverIntegrityReport {
+        SolverIntegrityReport {
+            actual_path: Some(PathBuf::from(path)),
+            ..report(name, status)
+        }
+    }
+
+    /// A verified report gives the exact path that was hashed.
+    #[test]
+    fn verified_executable_is_the_hashed_path() {
+        let reports = vec![report_at("z3", IntegrityStatus::Verified, "/opt/z3/bin/z3")];
+        assert_eq!(
+            verified_executable(Some(&reports), ProverKind::Z3),
+            Some(PathBuf::from("/opt/z3/bin/z3"))
+        );
+    }
+
+    /// No path when the gate fails, when there is no checker, or when the
+    /// verified binary is not the one the backend runs.
+    #[test]
+    fn verified_executable_needs_the_gate_and_the_run_binary() {
+        let tampered = vec![report_at("z3", IntegrityStatus::Tampered, "/usr/bin/z3")];
+        assert_eq!(verified_executable(Some(&tampered), ProverKind::Z3), None);
+        assert_eq!(verified_executable(None, ProverKind::Z3), None);
+        let other = vec![report_at(
+            "coq",
+            IntegrityStatus::Verified,
+            "/usr/bin/coqtop",
+        )];
+        assert_eq!(verified_executable(Some(&other), ProverKind::Coq), None);
+        let no_path = vec![report("z3", IntegrityStatus::Verified)];
+        assert_eq!(verified_executable(Some(&no_path), ProverKind::Z3), None);
     }
 
     /// The shipped manifest names Lean 4 `lean4` and HOL Light `hol_light`.
@@ -783,19 +969,55 @@ mod gate_tests {
     }
 
     /// Every key in the shipped manifest names a prover, so no entry is
-    /// silently ignored by the gate.
+    /// silently ignored by the gate. The one exception is
+    /// `SELF_MANIFEST_KEY`, which the in-process gate reads.
     #[test]
     fn every_shipped_manifest_key_names_a_prover() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/solver-manifest.toml");
         let text = std::fs::read_to_string(&path).expect("read shipped manifest");
         let manifest: SolverManifest = toml::from_str(&text).expect("parse shipped manifest");
         assert!(!manifest.solvers.is_empty());
-        for key in manifest.solvers.keys() {
+        assert!(manifest.solvers.contains_key(SELF_MANIFEST_KEY));
+        for key in manifest.solvers.keys().filter(|k| *k != SELF_MANIFEST_KEY) {
             assert!(
                 manifest_key_prover(key).is_some(),
                 "manifest key {key:?} names no ProverKind"
             );
         }
+    }
+
+    /// Each shipped manifest entry pins the binary its backend runs: the
+    /// entry path's file name is the prover's `default_executable()`.
+    /// Otherwise the checker hashes one program and dispatch runs another.
+    #[test]
+    fn every_shipped_manifest_entry_pins_the_executed_binary() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/solver-manifest.toml");
+        let text = std::fs::read_to_string(&path).expect("read shipped manifest");
+        let manifest: SolverManifest = toml::from_str(&text).expect("parse shipped manifest");
+        let mut wrong = Vec::new();
+        for (key, entry) in &manifest.solvers {
+            let Some(prover) = manifest_key_prover(key) else {
+                continue;
+            };
+            let expected = prover.default_executable();
+            let pinned = Path::new(&entry.path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if pinned != expected {
+                wrong.push(format!("{key}: pins {pinned:?}, backend runs {expected:?}"));
+            }
+            for fallback in &entry.fallback_paths {
+                let name = Path::new(fallback)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                if name != expected {
+                    wrong.push(format!("{key}: fallback {fallback:?} is not {expected:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
 
@@ -811,6 +1033,7 @@ mod pin_tests {
             shake3_512: hash.to_string(),
             path: path.display().to_string(),
             fallback_paths: vec![],
+            components: vec![],
         }
     }
 
@@ -965,6 +1188,7 @@ mod verify_for_tests {
             shake3_512: hash.into(),
             path: path.into(),
             fallback_paths: vec![],
+            components: vec![],
         };
         let checker = IntegrityChecker::new(SolverManifest {
             solvers: [
@@ -987,5 +1211,232 @@ mod verify_for_tests {
         let lean = checker.verify_for(ProverKind::Lean).await;
         assert!(lean.is_empty());
         assert!(!integrity_gate(Some(&lean), ProverKind::Lean));
+    }
+}
+
+#[cfg(test)]
+mod component_tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::TempDir;
+
+    fn write(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
+        let p = dir.path().join(name);
+        let mut f = std::fs::File::create(&p).expect("create");
+        f.write_all(bytes).expect("write");
+        p
+    }
+
+    fn entry(exe: &Path, hash: &str, components: &[&str]) -> SolverManifestEntry {
+        SolverManifestEntry {
+            version: "1".to_string(),
+            shake3_512: hash.to_string(),
+            path: exe.display().to_string(),
+            fallback_paths: vec![],
+            components: components.iter().map(|c| (*c).to_string()).collect(),
+        }
+    }
+
+    fn checker(e: SolverManifestEntry) -> IntegrityChecker {
+        IntegrityChecker::new(SolverManifest {
+            solvers: [("acl2".to_string(), e)].into_iter().collect(),
+        })
+    }
+
+    /// With no components the pin is the plain SHAKE3-512 of the
+    /// executable, so manifests pinned before components existed stay valid.
+    #[test]
+    fn no_components_pins_the_executable_alone() {
+        let d = TempDir::new().unwrap();
+        let exe = write(&d, "acl2", b"#!/bin/sh\nexec saved_acl2\n");
+        assert_eq!(
+            IntegrityChecker::compute_pin_hash(&exe, &[]).unwrap(),
+            IntegrityChecker::compute_shake3_512(&exe).unwrap()
+        );
+    }
+
+    /// A pin with components differs from the executable's own hash, so a
+    /// manifest pinned without them cannot pass once they are listed.
+    #[test]
+    fn components_change_the_pin() {
+        let d = TempDir::new().unwrap();
+        let exe = write(&d, "acl2", b"launcher");
+        let core = write(&d, "saved_acl2.core", b"core image");
+        assert_ne!(
+            IntegrityChecker::compute_pin_hash(&exe, &[core]).unwrap(),
+            IntegrityChecker::compute_shake3_512(&exe).unwrap()
+        );
+    }
+
+    /// Changing a listed component, with the executable untouched, fails
+    /// verification: the launcher alone no longer stands for what runs.
+    #[tokio::test]
+    async fn a_changed_component_fails_verification() {
+        let d = TempDir::new().unwrap();
+        let exe = write(&d, "acl2", b"launcher");
+        let core = write(&d, "saved_acl2.core", b"core image");
+        let pin = IntegrityChecker::compute_pin_hash(&exe, std::slice::from_ref(&core)).unwrap();
+        let core_str = core.display().to_string();
+        let c = checker(entry(&exe, &pin, &[&core_str]));
+        let r = c.verify_all().await.unwrap();
+        assert_eq!(r[0].status, IntegrityStatus::Verified);
+
+        std::fs::write(&core, b"another core image").unwrap();
+        let r = c.verify_all().await.unwrap();
+        assert_eq!(r[0].status, IntegrityStatus::Tampered);
+        assert_eq!(r[0].actual_path.as_deref(), Some(exe.as_path()));
+        assert!(matches!(
+            c.pin_entries(&[], false).unwrap()["acl2"],
+            PinOutcome::Refused { .. }
+        ));
+    }
+
+    /// A relative component is resolved beside the resolved executable, as
+    /// the Lean backend finds `lake` and the Mizar backend `verifier`.
+    #[tokio::test]
+    async fn relative_component_is_beside_the_executable() {
+        let d = TempDir::new().unwrap();
+        let exe = write(&d, "lean", b"lean");
+        let lake = write(&d, "lake", b"lake");
+        let pin = IntegrityChecker::compute_pin_hash(&exe, std::slice::from_ref(&lake)).unwrap();
+        let c = checker(entry(&exe, &pin, &["lake"]));
+        assert_eq!(
+            c.verify_all().await.unwrap()[0].status,
+            IntegrityStatus::Verified
+        );
+        std::fs::write(&lake, b"other lake").unwrap();
+        assert_eq!(
+            c.verify_all().await.unwrap()[0].status,
+            IntegrityStatus::Tampered
+        );
+    }
+
+    /// A listed component that is absent fails closed: verification reports
+    /// it missing, and pinning names it without writing a hash.
+    #[tokio::test]
+    async fn a_missing_component_fails_closed() {
+        let d = TempDir::new().unwrap();
+        let exe = write(&d, "acl2", b"launcher");
+        let gone = d.path().join("saved_acl2.core");
+        let gone_str = gone.display().to_string();
+        let c = checker(entry(&exe, PLACEHOLDER_PREFIX, &[&gone_str]));
+        let r = c.verify_all().await.unwrap();
+        assert_eq!(r[0].status, IntegrityStatus::Missing);
+        let out = c.pin_entries(&[], false).unwrap();
+        assert_eq!(
+            out["acl2"],
+            PinOutcome::ComponentNotFound {
+                path: exe.clone(),
+                component: gone
+            }
+        );
+        assert_eq!(out["acl2"].new_hash(), None);
+    }
+
+    /// The order of the components is part of the pin.
+    #[test]
+    fn component_order_is_part_of_the_pin() {
+        let d = TempDir::new().unwrap();
+        let exe = write(&d, "x", b"x");
+        let a = write(&d, "a", b"a");
+        let b = write(&d, "b", b"b");
+        assert_ne!(
+            IntegrityChecker::compute_pin_hash(&exe, &[a.clone(), b.clone()]).unwrap(),
+            IntegrityChecker::compute_pin_hash(&exe, &[b, a]).unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod self_tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    fn exe(bytes: &[u8]) -> NamedTempFile {
+        let mut f = NamedTempFile::new().unwrap();
+        f.write_all(bytes).unwrap();
+        f
+    }
+
+    fn checker_with(hash: &str, running: &Path) -> IntegrityChecker {
+        IntegrityChecker::new(SolverManifest {
+            solvers: [(
+                SELF_MANIFEST_KEY.to_string(),
+                SolverManifestEntry {
+                    version: "test".to_string(),
+                    shake3_512: hash.to_string(),
+                    // The running binary is checked, wherever the entry
+                    // points.
+                    path: "/nonexistent/echidna".to_string(),
+                    fallback_paths: vec![],
+                    components: vec![],
+                },
+            )]
+            .into_iter()
+            .collect(),
+        })
+        .with_self_exe(running.to_path_buf())
+    }
+
+    #[tokio::test]
+    async fn the_running_binary_is_checked_against_its_pin() {
+        let bin = exe(b"echidna build");
+        let pin = IntegrityChecker::compute_shake3_512(bin.path()).unwrap();
+        let c = checker_with(&pin, bin.path());
+        let r = c.verify_self().await;
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].status, IntegrityStatus::Verified);
+        assert_eq!(r[0].actual_path.as_deref(), Some(bin.path()));
+        assert!(self_integrity_gate(Some(&r)));
+    }
+
+    #[tokio::test]
+    async fn a_different_running_binary_fails() {
+        let bin = exe(b"echidna build");
+        let c = checker_with("00", bin.path());
+        let r = c.verify_self().await;
+        assert_eq!(r[0].status, IntegrityStatus::Tampered);
+        assert!(!self_integrity_gate(Some(&r)));
+    }
+
+    #[tokio::test]
+    async fn a_placeholder_or_absent_entry_fails() {
+        let bin = exe(b"echidna build");
+        let c = checker_with(PLACEHOLDER_PREFIX, bin.path());
+        assert!(!self_integrity_gate(Some(&c.verify_self().await)));
+
+        let none = IntegrityChecker::new(SolverManifest {
+            solvers: HashMap::new(),
+        })
+        .with_self_exe(bin.path().to_path_buf());
+        assert!(none.verify_self().await.is_empty());
+        assert!(!self_integrity_gate(Some(&none.verify_self().await)));
+        assert!(!self_integrity_gate(None));
+    }
+
+    /// `integrity pin --solver echidna` pins the running binary.
+    #[test]
+    fn pinning_echidna_hashes_the_running_binary() {
+        let bin = exe(b"echidna build");
+        let want = IntegrityChecker::compute_shake3_512(bin.path()).unwrap();
+        let c = checker_with(PLACEHOLDER_PREFIX, bin.path());
+        let out = c
+            .pin_entries(&[SELF_MANIFEST_KEY.to_string()], false)
+            .unwrap();
+        assert_eq!(
+            out[SELF_MANIFEST_KEY],
+            PinOutcome::Pinned {
+                hash: want,
+                path: bin.path().to_path_buf()
+            }
+        );
+    }
+
+    /// The self entry names no prover, so it never counts for an external
+    /// prover's gate.
+    #[test]
+    fn the_self_entry_is_no_prover() {
+        assert_eq!(manifest_key_prover(SELF_MANIFEST_KEY), None);
     }
 }
