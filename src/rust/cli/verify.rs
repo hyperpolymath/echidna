@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use tracing::info;
 
 /// Verify command implementation
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn verify_command(
     file: PathBuf,
     prover_kind: Option<ProverKind>,

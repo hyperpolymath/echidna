@@ -797,6 +797,40 @@ mod gate_tests {
             );
         }
     }
+
+    /// Each shipped manifest entry pins the binary its backend runs: the
+    /// entry path's file name is the prover's `default_executable()`.
+    /// Otherwise the checker hashes one program and dispatch runs another.
+    #[test]
+    fn every_shipped_manifest_entry_pins_the_executed_binary() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/solver-manifest.toml");
+        let text = std::fs::read_to_string(&path).expect("read shipped manifest");
+        let manifest: SolverManifest = toml::from_str(&text).expect("parse shipped manifest");
+        let mut wrong = Vec::new();
+        for (key, entry) in &manifest.solvers {
+            let Some(prover) = manifest_key_prover(key) else {
+                continue;
+            };
+            let expected = prover.default_executable();
+            let pinned = Path::new(&entry.path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if pinned != expected {
+                wrong.push(format!("{key}: pins {pinned:?}, backend runs {expected:?}"));
+            }
+            for fallback in &entry.fallback_paths {
+                let name = Path::new(fallback)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                if name != expected {
+                    wrong.push(format!("{key}: fallback {fallback:?} is not {expected:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }
 
 #[cfg(test)]
