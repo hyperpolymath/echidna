@@ -192,6 +192,12 @@ pub(crate) enum Commands {
         op: DesignOp,
     },
 
+    /// Pin solver binary hashes into the manifest, or check binaries against it
+    Integrity {
+        #[command(subcommand)]
+        op: IntegrityOp,
+    },
+
     /// Run one coprocessor computation as a JSON contract (a hint, never a proof)
     Coprocessor {
         #[command(subcommand)]
