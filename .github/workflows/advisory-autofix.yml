@@ -33,6 +33,11 @@ on:
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Audit and fix in the runner only; open no PR and no issue"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}
@@ -45,9 +50,12 @@ permissions:
 jobs:
   advisory-autofix:
     uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/advisory-autofix.yml@849564df75b93a22887089d854effe0d96db4d0f # cicd-suite main 2026-12-05
+    with:
+      # Scheduled runs have no inputs, so this is false there; a manual
+      # dispatch can tick dry_run to audit without opening a PR or issue.
+      dry_run: ${{ inputs.dry_run || false }}
     secrets:
       AUTOFIX_TOKEN: ${{ secrets.AUTOFIX_TOKEN }}
-    # Inputs (all optional):
+    # Other inputs (all optional):
     #   exclude: "third_party/foo"   # extra workspace dirs to skip
     #   deny_args: "--all-features"
-    #   dry_run: true                # audit and fix in the runner only
