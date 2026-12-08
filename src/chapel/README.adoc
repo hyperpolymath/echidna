@@ -125,6 +125,16 @@ search, bounded return, and the prover already stopped. Its parent has a
 separate deadline and reaps a stuck test process. Neither fixture is proof
 evidence.
 
+`chapel_parallel_search` runs only the provers its caller pinned: it takes
+one absolute executable path per prover id, and Chapel runs that path, never
+one it finds on PATH. The Rust dispatcher passes only binaries that passed
+the integrity gate. A request with no prover, an id outside 0..29, or an
+executable that is null or not absolute is refused before any prover runs.
+A pinned-path child test puts a decoy `z3` first on PATH and requires that
+only the pinned one runs. The registry queries
+(`chapel_available_prover_count`, `chapel_is_prover_available`) still look
+the default names up on PATH; they run no prover.
+
 The Zig test target also exercises actual OS threads with an instrumented
 runtime: one initialization/finalization thread, concurrent callers, explicit
 shutdown while accepted work is in flight, refusal after shutdown, callback
