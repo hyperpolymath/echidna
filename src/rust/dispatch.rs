@@ -643,7 +643,7 @@ impl ProverDispatcher {
             .as_ref()
             .and_then(|usages| usages.first().cloned());
 
-        // Step 6: Check solver integrity (if checker configured)
+        // Step 6: Check solver integrity (no checker: the gate fails)
         let solver_integrity_ok = match self.integrity_checker {
             Some(ref checker) => {
                 let reports = checker.verify_for(prover_kind).await;
