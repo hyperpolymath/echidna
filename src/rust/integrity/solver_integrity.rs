@@ -410,14 +410,15 @@ pub fn manifest_key_prover(key: &str) -> Option<crate::provers::ProverKind> {
 /// With a checker attached, a prover with no counting report fails: no
 /// binary is pinned for it (D9).
 ///
-/// Still passing, pending a further owner decision: no checker
-/// (`reports` is `None`).
+/// With no checker (`reports` is `None`) every prover fails: nothing is
+/// pinned (owner ruling 2026-11-30: wire a checker in first, then close
+/// this path).
 pub fn integrity_gate(
     reports: Option<&[SolverIntegrityReport]>,
     prover: crate::provers::ProverKind,
 ) -> bool {
     let Some(reports) = reports else {
-        return true;
+        return false;
     };
     let mut counting = reports
         .iter()
@@ -692,7 +693,7 @@ mod gate_tests {
             computed_shake3_512: None,
             computed_blake3: None,
             expected_shake3_512: None,
-            last_checked: chrono::Utc::now(),
+            last_checked: crate::clock::now(),
         }
     }
 
@@ -763,6 +764,16 @@ mod gate_tests {
         let reports = vec![report("z3", IntegrityStatus::Verified)];
         assert!(!integrity_gate(Some(&reports), ProverKind::Lean));
         assert!(!integrity_gate(Some(&[]), ProverKind::Lean));
+    }
+
+    /// Owner ruling 2026-11-30 (wire a checker in first, then close the
+    /// no-checker path): a dispatcher with no checker pins nothing, so no
+    /// prover passes the gate.
+    #[test]
+    fn no_checker_fails() {
+        for prover in [ProverKind::Z3, ProverKind::Lean, ProverKind::Mizar] {
+            assert!(!integrity_gate(None, prover), "{prover:?}");
+        }
     }
 
     #[test]

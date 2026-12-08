@@ -104,10 +104,18 @@ async fn main() -> Result<()> {
             timeout,
             executable,
             library,
+            prover_args,
             diagnose,
         } => {
             verify_command(
-                file, prover, timeout, executable, library, diagnose, &formatter,
+                file,
+                prover,
+                timeout,
+                executable,
+                library,
+                prover_args,
+                diagnose,
+                &formatter,
             )
             .await?;
         },
@@ -153,6 +161,10 @@ async fn main() -> Result<()> {
 
         Commands::Design { op } => {
             design_command(op, &formatter).await?;
+        },
+
+        Commands::Integrity { op } => {
+            integrity_command(op).await?;
         },
 
         Commands::Coprocessor { op } => {

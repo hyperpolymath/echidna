@@ -110,6 +110,13 @@ pub(crate) enum Commands {
         #[arg(long)]
         library: Vec<PathBuf>,
 
+        /// Extra argument passed to the prover as given, before the file.
+        /// Repeat it for several, e.g. `--prover-arg=--safe` or
+        /// `--prover-arg=-Q --prover-arg=theories --prover-arg=MyLib`.
+        /// Honoured by the Agda, Coq and Lean verify paths.
+        #[arg(long = "prover-arg", allow_hyphen_values = true)]
+        prover_args: Vec<String>,
+
         /// On failure, run diagnostics and explain why the proof failed
         #[arg(long)]
         diagnose: bool,
@@ -190,6 +197,12 @@ pub(crate) enum Commands {
     Design {
         #[command(subcommand)]
         op: DesignOp,
+    },
+
+    /// Pin solver binary hashes into the manifest, or check binaries against it
+    Integrity {
+        #[command(subcommand)]
+        op: IntegrityOp,
     },
 
     /// Run one coprocessor computation as a JSON contract (a hint, never a proof)

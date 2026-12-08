@@ -244,8 +244,9 @@ the manifest now fails too (test `+unlisted_prover_fails+`). The fourth path is 
 Since 2026-12-01 `+echidna server+` attaches a checker from the manifest at
 start-up and refuses to start without one (owner ruling 2026-11-30: wire a
 checker in before closing the no-checker path). Each dispatch hashes only
-the dispatching prover's binaries (`+verify_for+`). A dispatcher built with
-no checker still passes the gate, and closing that is the next step. The
+the dispatching prover's binaries (`+verify_for+`). Since 2026-12-07 a
+dispatcher built with no checker fails the gate for every prover (test
+`+no_checker_fails+`), so all three reachable fail-open paths are closed. The
 shipped manifest holds placeholders; most images run `+echidna integrity pin+`
 at build time, after installing their provers. The Wave3 or-tools and Imandra
 stages pin nothing, and four Wave3 stages (tamarin, proverif, scip, metamath)
@@ -253,7 +254,8 @@ leave a stub unpinned, so those provers fail the gate. A pin hashes the one
 file its manifest entry names: for ACL2 that is the launcher script, not the
 `+saved_acl2+` image it runs, so a changed image still passes. For Lean the
 images link the toolchain's `+lean+` into `+/app/bin+`, so the pin hashes Lean
-itself, not elan's proxy; `+lake+` is not hashed. Outside the images, under D9 a server dispatch fails the gate for every
+itself, not elan's proxy; `+lake+` is not hashed.
+Outside the images, under D9 a server dispatch fails the gate for every
 prover until its binary is pinned. The checker keeps the manifest it loaded at
 start-up: pin before starting the server, or restart it after pinning. A prover
 with no manifest entry can never pass. Not every installed prover has an
@@ -385,7 +387,8 @@ wholesale. Being engineering proofs, they carry no PWG (§8.1).
 *Audit 2026-11-09.* What the models say about the code, for R1: `+ConfidenceLattice+` matched
 the pre-2026-11-09 trust rule branch for branch and now describes the old
 rule; `+IntegrityVerification+` PI-11 (`+solver_integrity_ok+` iff
-`+Verified+`) contradicts the four fail-open paths in dispatch, and its
+`+Verified+`) contradicted the four fail-open paths in dispatch (closed by
+2026-12-07; see R1), and its
 collision-resistance classes assume injectivity on unbounded byte strings,
 which real digests cannot satisfy; PO-12 in `+ParetoMaximality+` assumes no
 two candidates share all four objective values, which real input can
