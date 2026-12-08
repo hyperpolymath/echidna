@@ -75,7 +75,8 @@ pub struct DispatchResult {
     pub proof_time_ms: u64,
     /// Number of remaining goals
     pub goals_remaining: usize,
-    /// Axiom usage report
+    /// The most dangerous axiom usage found, the first among equals (see
+    /// `reported_axiom_usage`). Trust is capped on it.
     pub axiom_report: Option<AxiomUsage>,
     /// Certificate hash (if certificate was produced)
     pub certificate_hash: Option<String>,
@@ -699,10 +700,7 @@ impl ProverDispatcher {
             })
             .unwrap_or(DangerLevel::Safe);
 
-        // Get first axiom usage for the report (if any)
-        let axiom_report = axiom_usages
-            .as_ref()
-            .and_then(|usages| usages.first().cloned());
+        let axiom_report = axiom_usages.as_deref().and_then(reported_axiom_usage);
 
         // Step 6: solver integrity was checked before proving (Step 0).
 
@@ -1039,7 +1037,7 @@ impl ProverDispatcher {
                 })
                 .unwrap_or(DangerLevel::Safe);
 
-            let axiom_report = axiom_usages.as_ref().and_then(|u| u.first().cloned());
+            let axiom_report = axiom_usages.as_deref().and_then(reported_axiom_usage);
 
             // Chapel ran the provers itself, by name from PATH, so this check
             // comes after the run and cannot hand Chapel the verified path.
@@ -1230,9 +1228,40 @@ fn build_proof_attempt(
     }
 }
 
+/// The axiom usage a [`ProofResult`] reports: the most dangerous one, the
+/// first in the file among equals.
+///
+/// The cross-checked path caps trust on this usage alone, so reporting the
+/// first usage instead would let a later `Reject` through uncapped.
+fn reported_axiom_usage(usages: &[AxiomUsage]) -> Option<AxiomUsage> {
+    usages
+        .iter()
+        .fold(None::<&AxiomUsage>, |worst, u| match worst {
+            Some(w) if w.danger_level >= u.danger_level => Some(w),
+            _ => Some(u),
+        })
+        .cloned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cross-checked path caps trust on the reported usage alone, so the
+    /// report must carry the worst one, wherever it falls in the file.
+    #[test]
+    fn the_reported_axiom_usage_is_the_worst() {
+        let usages = AxiomTracker::new().scan(
+            ProverKind::Idris2,
+            "f = assert_total (g x)\nh = believe_me ()\n",
+        );
+        assert_eq!(usages.len(), 2, "{usages:?}");
+        assert_eq!(usages[0].danger_level, DangerLevel::Warning);
+        let reported = reported_axiom_usage(&usages).expect("a usage");
+        assert_eq!(reported.danger_level, DangerLevel::Reject, "{reported:?}");
+        assert_eq!(reported.construct, "believe_me");
+        assert!(reported_axiom_usage(&[]).is_none());
+    }
 
     /// Content the backend parses to nothing is invalid input, refused
     /// before any binary runs: exported, it would be an empty file, which

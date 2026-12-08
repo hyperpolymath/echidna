@@ -164,7 +164,10 @@ pub enum ArbitrationPolicy {
 pub struct ArbitratedVerdict {
     /// Winning categorical verdict under the configured policy.
     pub verdict: Verdict,
-    /// `Some(true)` proven, `Some(false)` refuted, `None` inconclusive.
+    /// `Some(true)` proven, `Some(false)` refuted, `None` inconclusive or
+    /// contested. Any conclusive disagreement leaves it `None` under every
+    /// policy (owner ruling 2026-12-07); `verdict`, `posterior` and `belief`
+    /// keep the fused result.
     pub verified: Option<bool>,
     /// Categorical agreement summary (always portfolio-derived, even
     /// under Bayesian/DS policies, so consumers get a stable field).
@@ -452,6 +455,15 @@ impl ResultArbiter {
             }
         }
 
+        // A conclusive disagreement vetoes `verified` under every policy, as
+        // the portfolio already did. Bayesian and Dempster-Shafer fusion can
+        // rank a verdict over a dissenter, but cannot overrule it.
+        let verified = if disagreeing.is_empty() {
+            verified
+        } else {
+            None
+        };
+
         // Pareto refinement: among the agreeing attempts, prefer the
         // non-dominated one (latency-driven until axiom cost and
         // certificate size are threaded through).
@@ -613,6 +625,37 @@ mod tests {
         assert!(v.needs_review, "disagreement still flags review");
         assert!(v.posterior.is_some());
         assert!(v.conflict > 0.0, "entropy should be non-zero on a 1-vs-1");
+    }
+
+    /// A refutation vetoes `verified` under every policy (owner ruling
+    /// 2026-12-07). The fused verdict and posterior stay in the record.
+    #[test]
+    fn bayesian_fused_proof_over_a_refutation_is_not_verified() {
+        let v = arbiter(ArbitrationPolicy::Bayesian { prior_p_true: 0.5 }).arbitrate(&[
+            proved(ProverKind::Coq, 200),
+            proved(ProverKind::Lean, 200),
+            no_proof(ProverKind::Z3, 100),
+        ]);
+        assert_eq!(v.verdict, Verdict::Proven, "{v:?}");
+        assert_eq!(v.disagreeing, vec![ProverKind::Z3]);
+        assert!(v.posterior.is_some());
+        assert_eq!(v.verified, None, "a refutation must veto: {v:?}");
+        assert!(v.needs_review);
+    }
+
+    #[test]
+    fn dempster_shafer_fused_proof_over_a_refutation_is_not_verified() {
+        let v = arbiter(ArbitrationPolicy::DempsterShafer).arbitrate(&[
+            proved(ProverKind::Z3, 100),
+            proved(ProverKind::CVC5, 100),
+            proved(ProverKind::Lean, 100),
+            no_proof(ProverKind::Agda, 280_000),
+        ]);
+        assert_eq!(v.verdict, Verdict::Proven, "{v:?}");
+        assert_eq!(v.disagreeing, vec![ProverKind::Agda]);
+        assert!(v.belief.is_some());
+        assert_eq!(v.verified, None, "a refutation must veto: {v:?}");
+        assert!(v.needs_review);
     }
 
     #[test]
