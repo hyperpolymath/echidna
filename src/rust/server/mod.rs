@@ -16,6 +16,7 @@ use colored::Colorize;
 use echidna::agent::meta_controller::MetaController;
 use echidna::core::{ProofState, Tactic};
 use echidna::dispatch::ProverDispatcher;
+use echidna::integrity::solver_integrity::{default_manifest_path, IntegrityChecker};
 use echidna::verification::StatisticsTracker;
 use echidna::{ProverBackend, ProverKind};
 use reqwest::Client;
@@ -111,7 +112,7 @@ pub async fn start_server(port: u16, host: String, enable_cors: bool) -> Result<
     // loop.  The writer runs fire-and-forget; a VeriSimDB outage never blocks
     // or alters a dispatch result.
     let dispatcher = {
-        let d = ProverDispatcher::new();
+        let d = build_dispatcher(&default_manifest_path())?;
         #[cfg(feature = "verisim")]
         let d = {
             let url = std::env::var("VERISIM_URL")
@@ -344,5 +345,50 @@ impl IntoResponse for AppError {
         }));
 
         (status, body).into_response()
+    }
+}
+
+/// The dispatcher the server shares across requests, with the solver
+/// integrity checker attached from the manifest at `manifest`.
+///
+/// # Errors
+///
+/// When the manifest cannot be read or parsed. The server then refuses to
+/// start rather than run with no integrity check.
+fn build_dispatcher(manifest: &std::path::Path) -> Result<ProverDispatcher> {
+    use anyhow::Context;
+    let checker = IntegrityChecker::from_manifest_file(manifest).with_context(|| {
+        format!(
+            "solver integrity manifest {} is required: set ECHIDNA_SOLVER_MANIFEST to its \
+             path, then pin installed binaries with `echidna integrity pin`",
+            manifest.display()
+        )
+    })?;
+    info!(
+        "✓ Solver integrity manifest loaded from {}",
+        manifest.display()
+    );
+    Ok(ProverDispatcher::new().with_integrity_checker(checker))
+}
+
+#[cfg(test)]
+mod build_dispatcher_tests {
+    use super::build_dispatcher;
+    use std::path::Path;
+
+    #[test]
+    fn a_missing_manifest_stops_the_server() {
+        let err = build_dispatcher(Path::new("/nonexistent/echidna-solver-manifest.toml"))
+            .err()
+            .expect("a missing manifest must be an error");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("ECHIDNA_SOLVER_MANIFEST"), "{msg}");
+        assert!(msg.contains("echidna integrity pin"), "{msg}");
+    }
+
+    #[test]
+    fn the_shipped_manifest_loads() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/solver-manifest.toml");
+        assert!(build_dispatcher(&path).is_ok());
     }
 }

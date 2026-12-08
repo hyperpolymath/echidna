@@ -157,6 +157,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 # Deterministic export tree (real binary if the GitHub download + smoke-test
 # succeeded, a one-file stub otherwise). A directory COPY never hard-fails.
 COPY --from=tamarin-installer /opt/tamarin-export/ /opt/tamarin/
@@ -176,6 +180,19 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A missing binary
+# fails the build. The build-time stub (a short script that prints "not
+# available") is never pinned: it stays a placeholder, so the server refuses
+# tamarin, and the stub-sentinel step in container-ci.yml reports it.
+RUN set -eu; bin="$(command -v tamarin-prover)"; \
+    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
+        echo "tamarin-prover is the build-time stub: left unpinned"; \
+    else \
+        /app/bin/echidna integrity pin --solver tamarin; \
+    fi
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -269,6 +286,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 COPY --from=proverif-builder /opt/proverif-export/bin/proverif /usr/local/bin/proverif
 
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
@@ -279,6 +300,19 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A missing binary
+# fails the build. The build-time stub (a short script that prints "not
+# available") is never pinned: it stays a placeholder, so the server refuses
+# proverif, and the stub-sentinel step in container-ci.yml reports it.
+RUN set -eu; bin="$(command -v proverif)"; \
+    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
+        echo "proverif is the build-time stub: left unpinned"; \
+    else \
+        /app/bin/echidna integrity pin --solver proverif; \
+    fi
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -355,6 +389,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 
 # Copy the deterministic export tree (always exists: the real self-contained
 # bundle if the GitHub download succeeded, a one-file stub otherwise). A
@@ -374,6 +412,19 @@ RUN mkdir -p /app/proofs /app/config /app/logs && ldconfig
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A missing binary
+# fails the build. The build-time stub (a short script that prints "not
+# available") is never pinned: it stays a placeholder, so the server refuses
+# scip, and the stub-sentinel step in container-ci.yml reports it.
+RUN set -eu; bin="$(command -v scip)"; \
+    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
+        echo "scip is the build-time stub: left unpinned"; \
+    else \
+        /app/bin/echidna integrity pin --solver scip; \
+    fi
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -455,6 +506,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 
 # Copy OR-Tools libs/headers from the deterministic export tree (always
 # present — real content if the tarball downloaded, just .keep otherwise;
@@ -471,6 +526,10 @@ RUN mkdir -p /app/proofs /app/config /app/logs && ldconfig
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# No integrity pin: this image ships the OR-Tools libraries but no
+# `ortools_solve` binary, so nothing is pinned and the server refuses
+# this prover.
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -573,6 +632,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 
 # Copy Poly/ML runtime (HOL4 loads ML code via poly at runtime)
 COPY --from=polyml-builder /opt/polyml /opt/polyml
@@ -592,6 +655,12 @@ EXPOSE 8081
 EXPOSE 50051
 
 # HOL4 cold-start is slow (loads heap image); give generous start-period.
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver hol4
+
 HEALTHCHECK --interval=30s --timeout=15s --start-period=120s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
 
@@ -659,6 +728,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 
 # Copy ACL2 saved image and source tree (ACL2 loads books from its source tree)
 # Built in-place at /opt/acl2 → the saved_acl2 wrapper's baked core path and
@@ -678,6 +751,12 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver acl2
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -747,6 +826,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 
 # Copy the Twelf installation (src tree + compiled heap + wrapper scripts)
 # Built in-place at /opt/twelf → the baked absolute heap path in
@@ -766,6 +849,12 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver twelf
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -874,6 +963,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 
 # The metamath-exe CLI verifier. The Rust backend execs bare `metamath`
 # (provers/mod.rs default_executable), resolved via PATH; /usr/local/bin is
@@ -894,6 +987,19 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# Pin the solver binary installed above. The image is built from pinned
+# sources, so build time is the trusted point to record its hash; `echidna
+# server` fails the integrity gate for any unpinned binary. A missing binary
+# fails the build. The build-time stub (a short script that prints "not
+# available") is never pinned: it stays a placeholder, so the server refuses
+# metamath, and the stub-sentinel step in container-ci.yml reports it.
+RUN set -eu; bin="$(command -v metamath)"; \
+    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
+        echo "metamath is the build-time stub: left unpinned"; \
+    else \
+        /app/bin/echidna integrity pin --solver metamath; \
+    fi
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -960,6 +1066,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 COPY --from=imandra-installer /usr/local/bin/imandra /usr/local/bin/imandra
 
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
@@ -970,6 +1080,9 @@ RUN mkdir -p /app/proofs /app/config /app/logs
 EXPOSE 8000
 EXPOSE 8081
 EXPOSE 50051
+
+# No integrity pin: this image ships only the Imandra licence stub, so
+# nothing is pinned and the server refuses this prover.
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]

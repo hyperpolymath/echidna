@@ -208,6 +208,10 @@ WORKDIR /app
 
 # Copy echidna binary
 COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 
 # Copy Idris2 runtime (optional — may be empty if pack install failed)
 COPY --from=idris2-builder /opt/idris2 /opt/idris2/
@@ -230,7 +234,8 @@ COPY --from=guix-channel /channel /app/guix-channel
 # Copy docs-site assets
 COPY docs-site/.well-known /app/well-known
 
-ENV PATH="/app/bin:/opt/idris2/bin:/opt/elan/toolchains/stable/bin:/opt/julia/bin:/opt/Isabelle2025-2/bin:${PATH}"
+ENV ELAN_HOME="/opt/elan"
+ENV PATH="/app/bin:/opt/idris2/bin:/opt/elan/toolchains/stable/bin:/opt/elan/bin:/opt/julia/bin:/opt/Isabelle2025-2/bin:${PATH}"
 ENV IDRIS2_PREFIX="/opt/idris2"
 ENV JULIA_PROJECT="/app/julia"
 ENV ECHIDNA_PROVER_PATH="/opt"
@@ -248,6 +253,26 @@ EXPOSE 50051
 EXPOSE 8090
 
 # start-period=90s: Isabelle Main heap (~1-2 GB) + Julia JIT take time on cold start.
+# elan's /opt/elan/bin/lean is a proxy that runs the selected toolchain, so
+# hashing it would not pin Lean. Link the toolchain's own lean and lake into
+# /app/bin, first on PATH: the pin then hashes the Lean binary, and the
+# backend runs that same binary (and the lake beside it). Lean locates its
+# library from the resolved path of its executable, so the link runs as the
+# toolchain does.
+RUN lean_bin="$(elan which lean)" \
+    && ln -s "$lean_bin" /app/bin/lean \
+    && ln -s "$(dirname "$lean_bin")/lake" /app/bin/lake \
+    && /app/bin/lean --version
+
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver z3 --solver lean4 --solver metamath \
+        --solver isabelle \
+    && /app/bin/echidna integrity pin
+
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
     CMD curl -fs http://localhost:8090/api/health || exit 1
 
