@@ -309,6 +309,14 @@ fn getChapelVersionUsing(bridge: anytype, allocator: std.mem.Allocator) ![]const
     return allocator.dupe(u8, temporary);
 }
 
+/// A prover and the absolute path of the binary the caller verified against
+/// its integrity pin. Chapel runs exactly this path and looks no prover up
+/// on PATH.
+pub const PinnedProver = struct {
+    prover: ProverKind,
+    executable: [:0]const u8,
+};
+
 const NativeBridge = struct {
     fn version(_: @This()) ![]const u8 {
         var result: anyerror![]const u8 = undefined;
@@ -316,7 +324,7 @@ const NativeBridge = struct {
         return result;
     }
 
-    fn search(_: @This(), goal: []const u8, provers: ?[]const ProverKind, timeout_secs: u32) !ProofResult {
+    fn search(_: @This(), goal: []const u8, provers: []const PinnedProver, timeout_secs: u32) !ProofResult {
         var result: anyerror!ProofResult = undefined;
         try callOnChapelOwner(parallelProofSearchOnOwner, .{ goal, provers, timeout_secs }, &result);
         return result;
@@ -361,11 +369,12 @@ fn isProverAvailableOnOwner(prover: ProverKind) bool {
 // Main FFI Function: Parallel Proof Search
 //==============================================================================
 
-/// Call Chapel's parallel proof search across all 30 backends
+/// Call Chapel's parallel proof search over the provers the caller pinned
 ///
 /// Parameters:
 ///   - goal: Theorem statement to prove
-///   - provers: Optional list of provers to use (null = use all 30)
+///   - provers: The provers to run, each with the absolute path of its
+///     verified binary. An empty list is refused (error.NoPinnedProver).
 ///   - timeout_secs: Per-prover timeout in seconds (0 = default 300s)
 ///   - allocator: Memory allocator for result strings
 ///
@@ -374,7 +383,7 @@ fn isProverAvailableOnOwner(prover: ProverKind) bool {
 ///   Caller must call result.deinit() to free strings.
 pub fn parallelProofSearch(
     goal: []const u8,
-    provers: ?[]const ProverKind,
+    provers: []const PinnedProver,
     timeout_secs: u32,
     allocator: std.mem.Allocator,
 ) !ProofResult {
@@ -384,11 +393,13 @@ pub fn parallelProofSearch(
 fn parallelProofSearchUsing(
     bridge: anytype,
     goal: []const u8,
-    provers: ?[]const ProverKind,
+    provers: []const PinnedProver,
     timeout_secs: u32,
     allocator: std.mem.Allocator,
 ) !ProofResult {
     if (timeout_secs > std.math.maxInt(c_int)) return error.InvalidTimeout;
+    if (provers.len == 0) return error.NoPinnedProver;
+    if (provers.len > std.math.maxInt(c_int)) return error.TooManyProvers;
     var temporary = try bridge.search(goal, provers, timeout_secs);
     defer temporary.deinit(std.heap.c_allocator);
     return temporary.clone(allocator);
@@ -396,7 +407,7 @@ fn parallelProofSearchUsing(
 
 fn parallelProofSearchOnOwner(
     goal: []const u8,
-    provers: ?[]const ProverKind,
+    provers: []const PinnedProver,
     timeout_secs: u32,
 ) !ProofResult {
     const allocator = std.heap.c_allocator;
@@ -406,26 +417,22 @@ fn parallelProofSearchOnOwner(
     const goal_cstr = try allocator.dupeZ(u8, goal);
     defer allocator.free(goal_cstr);
 
-    // Prepare prover IDs array (or NULL for all provers)
-    var prover_ids: ?[]c_int = null;
-    var num_provers: c_int = 0;
-
-    if (provers) |prover_list| {
-        prover_ids = try allocator.alloc(c_int, prover_list.len);
-        errdefer allocator.free(prover_ids.?);
-
-        for (prover_list, 0..) |p, i| {
-            prover_ids.?[i] = @intFromEnum(p);
-        }
-        num_provers = @intCast(prover_list.len);
+    // Parallel arrays: prover_ids[i] runs as executables[i].
+    const prover_ids = try allocator.alloc(c_int, provers.len);
+    defer allocator.free(prover_ids);
+    const executables = try allocator.alloc([*c]const u8, provers.len);
+    defer allocator.free(executables);
+    for (provers, 0..) |p, i| {
+        prover_ids[i] = @intFromEnum(p.prover);
+        executables[i] = p.executable.ptr;
     }
-    defer if (prover_ids) |ids| allocator.free(ids);
 
     // Call Chapel FFI
     var c_result = chapel.chapel_parallel_search(
         goal_cstr.ptr,
-        if (prover_ids) |ids| ids.ptr else null,
-        num_provers,
+        prover_ids.ptr,
+        executables.ptr,
+        @intCast(provers.len),
         @intCast(timeout_secs),
     );
 
@@ -451,68 +458,64 @@ pub const CProofResultForRust = extern struct {
     error_message: ?[*:0]const u8,
 };
 
-/// Export for Rust: Parallel proof search
+/// A failed result for a request refused before any prover runs.
+fn refusedForRust(exit_code: c_int, message: []const u8) CProofResultForRust {
+    return .{
+        .success = 0,
+        .prover_id = -1,
+        .time_seconds = 0.0,
+        .exit_code = exit_code,
+        .tactic_count = 0,
+        .category = -1,
+        .prover_name = null,
+        .error_message = std.heap.c_allocator.dupeZ(u8, message) catch null,
+    };
+}
+
+/// Export for Rust: Parallel proof search over pinned provers.
+///
+/// `prover_ids[i]` runs as `executables[i]`, an absolute path the caller
+/// verified against its integrity pin. No prover, a null array, an id outside
+/// 0..29, or an executable that is null or not absolute refuses the whole
+/// request before the runtime is touched: no prover runs.
 /// Rust must free the result using echidna_free_proof_result()
 export fn echidna_prove_parallel(
     goal_cstr: [*:0]const u8,
     prover_ids: ?[*]const c_int,
+    executables: ?[*]const ?[*:0]const u8,
     num_provers: c_int,
     timeout_secs: c_int,
 ) CProofResultForRust {
     const allocator = std.heap.c_allocator;
-    if (timeout_secs < 0) {
-        return .{
-            .success = 0,
-            .prover_id = -1,
-            .time_seconds = 0.0,
-            .exit_code = -2,
-            .tactic_count = 0,
-            .category = -1,
-            .prover_name = null,
-            .error_message = allocator.dupeZ(u8, "Invalid negative timeout") catch null,
-        };
+    if (timeout_secs < 0) return refusedForRust(-2, "Invalid negative timeout");
+    if (prover_ids == null or executables == null or num_provers <= 0) {
+        return refusedForRust(-2, "No pinned prover supplied");
     }
 
     const goal = std.mem.span(goal_cstr);
 
-    // Convert prover IDs to slice
-    var prover_list: ?[]ProverKind = null;
-    if (prover_ids != null and num_provers > 0) {
-        prover_list = allocator.alloc(ProverKind, @intCast(num_provers)) catch {
-            return .{
-                .success = 0,
-                .prover_id = -1,
-                .time_seconds = 0.0,
-                .exit_code = -1,
-                .tactic_count = 0,
-                .category = -1,
-                .prover_name = null,
-                .error_message = allocator.dupeZ(u8, "Memory allocation failed") catch null,
-            };
-        };
+    const prover_list = allocator.alloc(PinnedProver, @intCast(num_provers)) catch
+        return refusedForRust(-1, "Memory allocation failed");
+    defer allocator.free(prover_list);
 
-        const ids_slice = prover_ids.?[0..@intCast(num_provers)];
-        for (ids_slice, 0..) |id, i| {
-            prover_list.?[i] = @enumFromInt(id);
+    const ids_slice = prover_ids.?[0..@intCast(num_provers)];
+    const exe_slice = executables.?[0..@intCast(num_provers)];
+    for (ids_slice, exe_slice, 0..) |id, exe, i| {
+        const prover = std.meta.intToEnum(ProverKind, id) catch
+            return refusedForRust(-2, "Prover id out of range");
+        const path = exe orelse return refusedForRust(-2, "Null executable path");
+        const span = std.mem.span(path);
+        if (span.len == 0 or span[0] != '/') {
+            return refusedForRust(-2, "Executable path is not absolute");
         }
+        prover_list[i] = .{ .prover = prover, .executable = span };
     }
-    defer if (prover_list) |list| allocator.free(list);
 
     const timeout: u32 = @intCast(timeout_secs);
 
     // Call Chapel via Zig bridge
-    var result = parallelProofSearch(goal, prover_list, timeout, allocator) catch {
-        return .{
-            .success = 0,
-            .prover_id = -1,
-            .time_seconds = 0.0,
-            .exit_code = -1,
-            .tactic_count = 0,
-            .category = -1,
-            .prover_name = null,
-            .error_message = allocator.dupeZ(u8, "Proof search failed") catch null,
-        };
-    };
+    var result = parallelProofSearch(goal, prover_list, timeout, allocator) catch
+        return refusedForRust(-1, "Proof search failed");
 
     // Convert to C-compatible result
     const c_result = CProofResultForRust{
@@ -728,7 +731,7 @@ const TransferFixture = struct {
         return std.heap.c_allocator.dupe(u8, "recorded owner version");
     }
 
-    fn search(self: *@This(), goal: []const u8, provers: ?[]const ProverKind, timeout_secs: u32) !ProofResult {
+    fn search(self: *@This(), goal: []const u8, provers: []const PinnedProver, timeout_secs: u32) !ProofResult {
         _ = goal;
         self.submissions += 1;
         var result: anyerror!ProofResult = undefined;
@@ -736,9 +739,9 @@ const TransferFixture = struct {
         return result;
     }
 
-    fn produceResult(self: *@This(), provers: ?[]const ProverKind, timeout_secs: u32) !ProofResult {
+    fn produceResult(self: *@This(), provers: []const PinnedProver, timeout_secs: u32) !ProofResult {
         self.producer_thread = std.Thread.getCurrentId();
-        self.requested_provers = if (provers) |ids| ids.len else 0;
+        self.requested_provers = provers.len;
         self.requested_timeout = timeout_secs;
         const allocator = std.heap.c_allocator;
         var result = ProofResult{
@@ -758,6 +761,48 @@ const TransferFixture = struct {
     }
 };
 
+const fixture_pins = [_]PinnedProver{.{ .prover = .Z3, .executable = "/fixture/bin/z3" }};
+
+test "an empty pinned list is refused before the owner sees a request" {
+    var fixture = TransferFixture{};
+    defer fixture.owner.shutdown() catch unreachable;
+    try std.testing.expectError(
+        error.NoPinnedProver,
+        parallelProofSearchUsing(&fixture, "True", &.{}, 1, std.testing.allocator),
+    );
+    try std.testing.expectEqual(@as(usize, 0), fixture.submissions);
+}
+
+test "C requests without a valid pinned prover are refused before the runtime" {
+    const z3_id = [_]c_int{@intFromEnum(ProverKind.Z3)};
+    const bad_ids = [_]c_int{ -1, ProverKind.count };
+    const absolute = [_]?[*:0]const u8{"/usr/bin/z3"};
+    const Case = struct {
+        ids: ?[*]const c_int,
+        exes: ?[*]const ?[*:0]const u8,
+        n: c_int,
+        message: []const u8,
+    };
+    const cases = [_]Case{
+        .{ .ids = null, .exes = &absolute, .n = 1, .message = "No pinned prover supplied" },
+        .{ .ids = &z3_id, .exes = null, .n = 1, .message = "No pinned prover supplied" },
+        .{ .ids = &z3_id, .exes = &absolute, .n = 0, .message = "No pinned prover supplied" },
+        .{ .ids = bad_ids[0..1], .exes = &absolute, .n = 1, .message = "Prover id out of range" },
+        .{ .ids = bad_ids[1..2], .exes = &absolute, .n = 1, .message = "Prover id out of range" },
+        .{ .ids = &z3_id, .exes = &[_]?[*:0]const u8{null}, .n = 1, .message = "Null executable path" },
+        .{ .ids = &z3_id, .exes = &[_]?[*:0]const u8{"z3"}, .n = 1, .message = "Executable path is not absolute" },
+        .{ .ids = &z3_id, .exes = &[_]?[*:0]const u8{""}, .n = 1, .message = "Executable path is not absolute" },
+    };
+    for (cases) |case| {
+        var result = echidna_prove_parallel("True", case.ids, case.exes, case.n, 1);
+        defer echidna_free_proof_result(&result);
+        try std.testing.expectEqual(@as(c_int, 0), result.success);
+        try std.testing.expectEqual(@as(c_int, -2), result.exit_code);
+        try std.testing.expectEqualStrings(case.message, std.mem.span(result.error_message.?));
+    }
+    if (options.chapel_stubs) try std.testing.expect(chapel_owner.worker == null);
+}
+
 test "owner results are cloned and freed using only caller-thread allocator callbacks" {
     var fixture = TransferFixture{};
     defer fixture.owner.shutdown() catch unreachable;
@@ -770,7 +815,7 @@ test "owner results are cloned and freed using only caller-thread allocator call
         try std.testing.expectEqualStrings("recorded owner version", version);
     }
     {
-        var result = try parallelProofSearchUsing(&fixture, "True", &.{.Z3}, 1, allocator);
+        var result = try parallelProofSearchUsing(&fixture, "True", &fixture_pins, 1, allocator);
         defer result.deinit(allocator);
         try std.testing.expect(!result.success);
         try std.testing.expectEqualStrings("fixture prover", result.prover_name.?);
@@ -795,7 +840,7 @@ test "caller-side first and partial copy failures release every supplied allocat
         var caller_allocator = CallerAllocator.init(fail_after);
         try std.testing.expectError(
             error.OutOfMemory,
-            parallelProofSearchUsing(&fixture, "True", &.{.Z3}, 1, caller_allocator.allocator()),
+            parallelProofSearchUsing(&fixture, "True", &fixture_pins, 1, caller_allocator.allocator()),
         );
         try std.testing.expect(fixture.producer_thread != caller_allocator.thread_id);
         try std.testing.expect(!caller_allocator.wrong_thread);
@@ -819,14 +864,14 @@ test "Zig timeout overflow is refused before owner admission and zero retains de
     const maximum: u32 = std.math.maxInt(c_int);
     try std.testing.expectError(
         error.InvalidTimeout,
-        parallelProofSearchUsing(&fixture, "True", &.{.Z3}, maximum + 1, allocator),
+        parallelProofSearchUsing(&fixture, "True", &fixture_pins, maximum + 1, allocator),
     );
     try std.testing.expectEqual(@as(usize, 0), fixture.submissions);
     try std.testing.expectEqual(@as(usize, 0), fixture.owner.runtime.initialized);
     try std.testing.expectEqual(@as(usize, 0), caller_allocator.callbacks);
 
     for ([_]u32{ 0, maximum }) |timeout_secs| {
-        var result = try parallelProofSearchUsing(&fixture, "True", &.{.Z3}, timeout_secs, allocator);
+        var result = try parallelProofSearchUsing(&fixture, "True", &fixture_pins, timeout_secs, allocator);
         result.deinit(allocator);
         try std.testing.expectEqual(timeout_secs, fixture.requested_timeout);
     }
@@ -835,14 +880,16 @@ test "Zig timeout overflow is refused before owner admission and zero retains de
 
 test "negative C timeouts are rejected instead of selecting the native default" {
     for ([_]c_int{ -1, std.math.minInt(c_int) }) |timeout_secs| {
-        var result = echidna_prove_parallel("True", null, 0, timeout_secs);
+        var result = echidna_prove_parallel("True", null, null, 0, timeout_secs);
         defer echidna_free_proof_result(&result);
         try std.testing.expectEqual(@as(c_int, 0), result.success);
         try std.testing.expectEqual(@as(c_int, -2), result.exit_code);
         try std.testing.expectEqualStrings("Invalid negative timeout", std.mem.span(result.error_message.?));
     }
     if (options.chapel_stubs) {
-        var default_result = echidna_prove_parallel("True", null, 0, 0);
+        const ids = [_]c_int{@intFromEnum(ProverKind.Z3)};
+        const exes = [_]?[*:0]const u8{"/usr/bin/z3"};
+        var default_result = echidna_prove_parallel("True", &ids, &exes, 1, 0);
         defer echidna_free_proof_result(&default_result);
         try std.testing.expectEqual(@as(c_int, 0), default_result.success);
         try std.testing.expectEqual(@as(c_int, -1), default_result.exit_code);

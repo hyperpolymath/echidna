@@ -112,6 +112,9 @@ for prover in "${PROVERS[@]}"; do
     continue
   fi
 
+  # `verify` passes only for a binary pinned in the solver manifest
+  # ($ECHIDNA_SOLVER_MANIFEST, default config/solver-manifest.toml; pin with
+  # `echidna integrity pin`). An unpinned prover is reported as failed.
   if "$BIN" verify --prover "$prover" "$sample_file" >/dev/null 2>&1; then
     passed+=("$prover")
   else

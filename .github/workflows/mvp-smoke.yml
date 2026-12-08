@@ -43,7 +43,12 @@ jobs:
           toolchain: stable
 
       - name: Cache Cargo
-        uses: swatinem/rust-cache@v2.9.3
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install just
         uses: taiki-e/install-action@v2.90.8

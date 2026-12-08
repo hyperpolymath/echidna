@@ -7,7 +7,6 @@
 
 use anyhow::Result;
 use colored::Colorize;
-use echidna::core::ProofState;
 use serde::Serialize;
 use std::fmt::Display;
 use std::str::FromStr;
@@ -168,86 +167,6 @@ impl OutputFormatter {
                 })?;
             },
         }
-        Ok(())
-    }
-
-    /// Output a proof state
-    pub fn output_proof_state(&self, state: &ProofState) -> Result<()> {
-        match self.format {
-            OutputFormat::Text => {
-                self.output_proof_state_text(state)?;
-            },
-            OutputFormat::Json => {
-                self.output_json(state)?;
-            },
-        }
-        Ok(())
-    }
-
-    /// Output proof state in text format
-    fn output_proof_state_text(&self, state: &ProofState) -> Result<()> {
-        println!();
-        println!("{}", "Proof State".cyan().bold());
-        println!("{}", "===========".cyan());
-        println!();
-
-        // Goals
-        if state.goals.is_empty() {
-            println!("{}", "✓ No goals remaining (QED)".green().bold());
-        } else {
-            println!("{} ({}):", "Goals".yellow().bold(), state.goals.len());
-            for (i, goal) in state.goals.iter().enumerate() {
-                println!("\n  Goal {}: {}", i + 1, goal.id.bright_blue());
-
-                // Hypotheses
-                if !goal.hypotheses.is_empty() {
-                    println!("  Hypotheses:");
-                    for hyp in &goal.hypotheses {
-                        println!("    {}: {}", hyp.name.cyan(), hyp.ty);
-                    }
-                }
-
-                // Target
-                println!("  {}", "Target:".yellow());
-                println!("    {}", goal.target);
-            }
-        }
-
-        println!();
-
-        // Context
-        if !state.context.theorems.is_empty() {
-            println!(
-                "{} ({}):",
-                "Available Theorems".magenta().bold(),
-                state.context.theorems.len()
-            );
-            for theorem in state.context.theorems.iter().take(10) {
-                print!("  - {}", theorem.name.bright_magenta());
-                if !theorem.aspects.is_empty() {
-                    print!(" [{}]", theorem.aspects.join(", ").dimmed());
-                }
-                println!();
-            }
-            if state.context.theorems.len() > 10 {
-                println!("  ... and {} more", state.context.theorems.len() - 10);
-            }
-            println!();
-        }
-
-        // Proof script
-        if !state.proof_script.is_empty() {
-            println!(
-                "{} ({} steps):",
-                "Proof Script".green().bold(),
-                state.proof_script.len()
-            );
-            for (i, tactic) in state.proof_script.iter().enumerate() {
-                println!("  {}. {:?}", i + 1, tactic);
-            }
-            println!();
-        }
-
         Ok(())
     }
 

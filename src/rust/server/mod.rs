@@ -257,19 +257,6 @@ pub async fn start_server(port: u16, host: String, enable_cors: bool) -> Result<
 
 // ========== Helper Functions ==========
 
-/// Return true if the parsed ProofState contains no meaningful structure.
-/// Used to detect the parse+export round-trip bug: a prover backend's
-/// `parse_string` returns an empty state on unrecognised input, then
-/// `verify_proof` regenerates an empty file which the real backend binary
-/// then accepts vacuously (false positive).
-fn is_empty_state(state: &echidna::core::ProofState) -> bool {
-    state.goals.is_empty()
-        && state.context.theorems.is_empty()
-        && state.context.axioms.is_empty()
-        && state.context.definitions.is_empty()
-        && state.context.variables.is_empty()
-}
-
 /// Parse prover kind from string
 fn parse_prover_kind(s: &str) -> Result<ProverKind, AppError> {
     match s.to_lowercase().as_str() {
