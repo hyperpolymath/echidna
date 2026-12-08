@@ -162,6 +162,47 @@ jobs:
             echo "Lean:"; lean --version
           '
 
+      # A real proof against the solver binaries the image pinned at build
+      # time (DEBT D9). The fixture is mounted read-only; the dispatcher must
+      # verify the pinned z3 and count the proof.
+      - name: Prove end to end against the pinned image
+        run: |
+          set -euo pipefail
+          if out=$(podman run --rm \
+            -v "$PWD/tests/fixtures/pinned-image-valid.smt2:/work/goal.smt2:ro,Z" \
+            echidna:ci-test prove /work/goal.smt2 --prover z3 --output json); then
+            rc=0
+          else
+            rc=$?
+          fi
+          echo "$out"
+          echo "exit code: $rc"
+          echo "$out" | jq -e '.status == "verified" and .trust.level >= 2'
+          test "$rc" -eq 0
+
+      # The same proof with a different executable at the pinned z3 path. It
+      # answers `unsat`, so the backend proves the goal, but the binary is not
+      # the pinned one: the dispatcher must refuse to count it. The script
+      # reads its stdin first, or the write races into a broken pipe.
+      - name: A tampered solver is refused
+        run: |
+          set -euo pipefail
+          fake="$RUNNER_TEMP/fake-z3"
+          printf '%s\n' '#!/bin/sh' 'cat > /dev/null' 'echo unsat' > "$fake"
+          chmod 755 "$fake"
+          if out=$(podman run --rm \
+            -v "$PWD/tests/fixtures/pinned-image-valid.smt2:/work/goal.smt2:ro,Z" \
+            -v "$fake:/app/bin/z3:ro,Z" \
+            echidna:ci-test prove /work/goal.smt2 --prover z3 --output json); then
+            rc=0
+          else
+            rc=$?
+          fi
+          echo "$out"
+          echo "exit code: $rc"
+          echo "$out" | jq -e '.status == "unknown" and .trust.level == 1'
+          test "$rc" -ne 0
+
       - name: Clean up
         if: always()
         run: podman rmi echidna:ci-test 2>/dev/null || true

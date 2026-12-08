@@ -3,11 +3,18 @@
 
 //! Interactive REPL for theorem proving
 //!
-//! Provides a read-eval-print loop for interactive proof development
+//! Provides a read-eval-print loop for interactive proof development.
+//!
+//! The backend runs the binary the solver manifest pins when the integrity
+//! gate passes; otherwise the REPL warns, on start, that its results come
+//! from an unverified binary. Closing the goals here is the backend's
+//! answer only: `:verify` runs the proof through the dispatcher, which
+//! applies the gate and the trust level, and reports whether it counts.
 
 use anyhow::{Context, Result};
 use colored::Colorize;
 use echidna::core::{ProofState, Tactic, TacticResult};
+use echidna::dispatch::{DispatchResult, IntegrityCheck, ProofSource, ProverDispatcher};
 use echidna::{ProverBackend, ProverConfig, ProverKind};
 use rustyline::error::ReadlineError;
 use rustyline::DefaultEditor;
@@ -19,18 +26,34 @@ pub struct ReplState {
     proof_state: Option<ProofState>,
     history: Vec<String>,
     current_file: Option<PathBuf>,
+    /// The dispatcher `:verify` runs the proof through.
+    dispatcher: ProverDispatcher,
+    /// The configuration `:verify` dispatches with. Its executable is
+    /// empty, so the dispatcher runs the binary the manifest pins.
+    verify_config: ProverConfig,
 }
 
 impl ReplState {
-    pub fn new(prover: Box<dyn ProverBackend>) -> Self {
+    pub fn new(
+        prover: Box<dyn ProverBackend>,
+        dispatcher: ProverDispatcher,
+        verify_config: ProverConfig,
+    ) -> Self {
         Self {
             prover,
             proof_state: None,
             history: Vec::new(),
             current_file: None,
+            dispatcher,
+            verify_config,
         }
     }
 }
+
+/// The message printed when the goals close: the backend's answer, which
+/// `:verify` still has to check.
+const GOALS_CLOSED: &str = "Goals closed (QED). Not yet checked: run :verify to check the proof \
+                            through the dispatcher.";
 
 /// Start the interactive REPL
 pub async fn start_repl(
@@ -50,16 +73,37 @@ pub async fn start_repl(
     };
 
     // Create configuration
-    let config = ProverConfig {
+    let verify_config = ProverConfig {
+        neural_enabled: neural,
+        executable: PathBuf::new(),
+        ..ProverConfig::default()
+    };
+    let dispatcher = crate::cli::cli_dispatcher(verify_config.timeout);
+
+    // The interactive backend runs the pinned binary when the gate passes.
+    // When it does not, it runs the default binary and says so.
+    let mut config = ProverConfig {
         neural_enabled: neural,
         ..ProverConfig::default()
     };
+    match dispatcher.check_integrity(kind).await {
+        IntegrityCheck::Binary(path) => config.executable = path,
+        IntegrityCheck::InProcess => {},
+        IntegrityCheck::Failed(reason) => eprintln!(
+            "{}",
+            format!(
+                "⚠ Solver integrity not verified: {reason}. Tactic results come from an \
+                 unverified binary; :verify reports the trust level."
+            )
+            .yellow()
+        ),
+    }
 
     // Create prover
     let prover = echidna::provers::ProverFactory::create(kind, config)
         .context("Failed to create prover backend")?;
 
-    let mut repl_state = ReplState::new(prover);
+    let mut repl_state = ReplState::new(prover, dispatcher, verify_config);
 
     // Load initial file if provided
     if let Some(path) = file {
@@ -158,6 +202,7 @@ fn print_welcome(prover: ProverKind) {
     println!("  :search <pattern>  - Search theorems");
     println!("  :switch <prover>   - Switch to different prover");
     println!("  :export            - Export current proof");
+    println!("  :verify            - Check the proof through the dispatcher (trust level)");
     println!("  :help              - Show this help");
     println!("  :quit              - Exit REPL");
     println!();
@@ -270,6 +315,10 @@ async fn handle_meta_command(state: &mut ReplState, input: &str) -> Result<bool>
             export_proof(state).await?;
         },
 
+        "verify" | "v" => {
+            verify_proof(state).await?;
+        },
+
         _ => {
             eprintln!("{}", format!("Unknown command: {}", command).red());
             println!("Type :help for available commands");
@@ -302,7 +351,7 @@ fn show_proof_state(state: &ReplState) -> Result<()> {
 
         if proof_state.is_complete() {
             println!();
-            println!("{}", "✓ Proof complete! (QED)".green().bold());
+            println!("{}", GOALS_CLOSED.green());
         } else {
             println!();
             println!("Goals: {}", proof_state.goals.len());
@@ -441,7 +490,7 @@ async fn handle_tactic(state: &mut ReplState, tactic_str: &str) -> Result<()> {
 
             if state.proof_state.as_ref().unwrap().is_complete() {
                 println!();
-                println!("{}", "🎉 Proof complete! (QED)".green().bold());
+                println!("{}", GOALS_CLOSED.green());
             } else {
                 let goals = state.proof_state.as_ref().unwrap().goals.len();
                 println!("{}", format!("Goals remaining: {}", goals).cyan());
@@ -454,7 +503,7 @@ async fn handle_tactic(state: &mut ReplState, tactic_str: &str) -> Result<()> {
 
         TacticResult::QED => {
             println!();
-            println!("{}", "🎉 Proof complete! (QED)".green().bold());
+            println!("{}", GOALS_CLOSED.green());
             state.proof_state.as_mut().unwrap().goals.clear();
         },
     }
@@ -562,5 +611,66 @@ async fn export_proof(state: &ReplState) -> Result<()> {
         println!("{}", "No proof loaded. Use :load <file>".yellow());
     }
 
+    Ok(())
+}
+
+/// What `:verify` checks: the loaded file itself while no tactic has been
+/// applied, and otherwise the proof the backend exports.
+enum VerifyTarget {
+    File(PathBuf),
+    Exported(String),
+}
+
+/// Choose what `:verify` checks for the current state, or `None` when no
+/// proof is loaded.
+async fn verify_target(state: &ReplState) -> Result<Option<VerifyTarget>> {
+    let Some(proof_state) = &state.proof_state else {
+        return Ok(None);
+    };
+    if let (Some(path), true) = (&state.current_file, state.history.is_empty()) {
+        return Ok(Some(VerifyTarget::File(path.clone())));
+    }
+    let exported = state.prover.export(proof_state).await?;
+    Ok(Some(VerifyTarget::Exported(exported)))
+}
+
+/// Run the current proof through the dispatcher, so the integrity gate and
+/// the trust level apply, and return its result.
+async fn dispatch_current(state: &ReplState) -> Result<Option<(VerifyTarget, DispatchResult)>> {
+    let Some(target) = verify_target(state).await? else {
+        return Ok(None);
+    };
+    let source = match &target {
+        VerifyTarget::File(path) => ProofSource::File(path),
+        VerifyTarget::Exported(text) => ProofSource::Content(text),
+    };
+    let result = state
+        .dispatcher
+        .verify_with_config(state.prover.kind(), source, state.verify_config.clone())
+        .await
+        .context("Failed to verify proof")?;
+    Ok(Some((target, result)))
+}
+
+/// `:verify`: check the proof through the dispatcher and print whether it
+/// counts, its trust level and the dispatcher's message.
+async fn verify_proof(state: &ReplState) -> Result<()> {
+    let Some((target, result)) = dispatch_current(state).await? else {
+        println!("{}", "No proof loaded. Use :load <file>".yellow());
+        return Ok(());
+    };
+    println!();
+    match &target {
+        VerifyTarget::File(path) => println!("Checked: {}", path.display()),
+        VerifyTarget::Exported(_) => println!("Checked: the exported proof"),
+    }
+    if result.verified {
+        println!("{}", "✓ Proof verified".green().bold());
+    } else {
+        println!("{}", "✗ Proof not verified".red().bold());
+    }
+    println!("Trust: {}", result.trust_level);
+    println!("{}", result.message);
+    println!();
     Ok(())
 }

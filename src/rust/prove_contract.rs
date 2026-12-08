@@ -2,10 +2,12 @@
 
 //! Producer side of the `echidna.prove.result/1` contract.
 //!
-//! `echidna prove <file> --output json` runs one backend check and prints
-//! one [`ProveResult`] as JCS-canonical I-JSON on stdout. The type and its
-//! serialiser live in `echidna-core` ([`echidna_core::prove_result`]) so
-//! consumers share them; this module turns a backend run into that value.
+//! `echidna prove <file> --output json` runs one check through the
+//! dispatcher, so the solver integrity gate and the trust level apply as
+//! for every other route, and prints one [`ProveResult`] as JCS-canonical
+//! I-JSON on stdout. The type and its serialiser live in `echidna-core`
+//! ([`echidna_core::prove_result`]) so consumers share them; this module
+//! turns a dispatcher run into that value.
 //!
 //! See `docs/PROVE-RESULT-CONTRACT.adoc` for the contract and the status
 //! mapping.
@@ -15,7 +17,8 @@ use std::time::Instant;
 
 pub use echidna_core::prove_result::{ProveResult, ProveStatus, ProveTrust, SCHEMA};
 
-use crate::provers::{ProverBackend, ProverKind, ProverOutcome};
+use crate::dispatch::{DispatchResult, ProofSource, ProverDispatcher};
+use crate::provers::{ProverConfig, ProverKind, ProverOutcome};
 use crate::verification::axiom_tracker::AxiomTracker;
 
 /// The version string this build writes into `echidna_version`.
@@ -36,7 +39,9 @@ pub fn axioms_in(kind: ProverKind, content: &str) -> Vec<String> {
 /// Build the result for a backend run that produced `outcome`.
 ///
 /// `confidence` stays `null`: a single-prover check verifies no proof
-/// certificate, so there is no receipt-backed figure to report.
+/// certificate, so there is no receipt-backed figure to report. `level` is
+/// `null` too: this is the backend's verdict alone, which no dispatcher
+/// has judged. [`result_from_dispatch`] is the judged form.
 pub fn result_from_outcome(
     kind: ProverKind,
     goal: &str,
@@ -53,9 +58,35 @@ pub fn result_from_outcome(
         ProveTrust {
             confidence: None,
             axioms,
+            level: None,
         },
         ECHIDNA_VERSION,
     )
+}
+
+/// Build the result for a dispatcher run.
+///
+/// The status is `verified` only when the backend proved the goal and the
+/// dispatcher counted it as verified. A goal the backend proved that the
+/// dispatcher did not count (the trust level is below its minimum, for
+/// example because the solver binary is not pinned) is `unknown`, and the
+/// message is the dispatcher's, which says why. Otherwise the status and
+/// message come from the backend's outcome. `trust.level` is the
+/// dispatcher's trust level in every case.
+pub fn result_from_dispatch(
+    kind: ProverKind,
+    goal: &str,
+    dispatch: &DispatchResult,
+    duration_ms: u64,
+    axioms: Vec<String>,
+) -> ProveResult {
+    let mut result = result_from_outcome(kind, goal, &dispatch.outcome, duration_ms, axioms);
+    if dispatch.outcome.is_proved() && !dispatch.verified {
+        result.status = ProveStatus::Unknown;
+        result.message = dispatch.message.clone();
+    }
+    result.trust.level = Some(dispatch.trust_level.value());
+    result
 }
 
 /// Build the `error` result for a run that failed before the backend check
@@ -79,20 +110,21 @@ pub fn result_from_error(
     )
 }
 
-/// Parse `file` with `backend`, run its rich check, and build the result.
+/// Run `file` through `dispatcher` with the caller's `config` and build
+/// the result.
 ///
 /// Never fails: every failure becomes an `error` result. `duration_ms`
-/// covers parsing plus the backend check.
-pub async fn run(kind: ProverKind, backend: &dyn ProverBackend, file: &Path) -> ProveResult {
-    run_detailed(kind, backend, file).await.0
-}
-
-/// Like [`run`], and also return the backend's [`ProverOutcome`] when the
-/// check itself ran (for `--diagnose`).
-pub async fn run_detailed(
+/// covers reading, parsing and the check. Also returns the backend's
+/// [`ProverOutcome`] when the dispatcher ran (for `--diagnose`).
+///
+/// `config.executable` empty runs the binary the manifest pins; set, it
+/// runs that binary, which counts as verified only when it matches the
+/// pin ([`ProverDispatcher::verify_with_config`]).
+pub async fn run_dispatched(
+    dispatcher: &ProverDispatcher,
     kind: ProverKind,
-    backend: &dyn ProverBackend,
     file: &Path,
+    config: ProverConfig,
 ) -> (ProveResult, Option<ProverOutcome>) {
     let goal = file.display().to_string();
     let start = Instant::now();
@@ -102,33 +134,126 @@ pub async fn run_detailed(
         Ok(c) => c,
         Err(e) => return (result_from_error(Some(kind), &goal, &e, elapsed()), None),
     };
-    let state = match backend.parse_file(file.to_path_buf()).await {
-        Ok(s) => s,
-        Err(e) => {
-            let e = e.context("Failed to parse proof file");
-            return (result_from_error(Some(kind), &goal, &e, elapsed()), None);
-        },
-    };
-    let outcome = match backend.check(&state).await {
-        Ok(o) => o,
+    let dispatch = match dispatcher
+        .verify_with_config(kind, ProofSource::File(file), config)
+        .await
+    {
+        Ok(d) => d,
         Err(e) => {
             let e = e.context("Failed to verify proof");
             return (result_from_error(Some(kind), &goal, &e, elapsed()), None);
         },
     };
-    let result = result_from_outcome(kind, &goal, &outcome, elapsed(), axioms_in(kind, &content));
-    (result, Some(outcome))
+    let result = result_from_dispatch(kind, &goal, &dispatch, elapsed(), axioms_in(kind, &content));
+    (result, Some(dispatch.outcome))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use crate::verification::confidence::TrustLevel;
+
     /// Expected JCS line for a given status and message, with fixed fields.
     fn golden(status: &str, prover: &str, message: &str, axioms: &str) -> String {
+        golden_at(status, prover, message, axioms, "null")
+    }
+
+    /// [`golden`] with a given `trust.level`.
+    fn golden_at(status: &str, prover: &str, message: &str, axioms: &str, level: &str) -> String {
         format!(
-            r#"{{"duration_ms":7,"echidna_version":"{ECHIDNA_VERSION}","goal":"g.lean","message":"{message}","prover":"{prover}","schema":"echidna.prove.result/1","status":"{status}","trust":{{"axioms":[{axioms}],"confidence":null}}}}"#
+            r#"{{"duration_ms":7,"echidna_version":"{ECHIDNA_VERSION}","goal":"g.lean","message":"{message}","prover":"{prover}","schema":"echidna.prove.result/1","status":"{status}","trust":{{"axioms":[{axioms}],"confidence":null,"level":{level}}}}}"#
         )
+    }
+
+    /// A dispatcher result with the given verdict, level and outcome.
+    fn dispatched(verified: bool, level: TrustLevel, outcome: ProverOutcome) -> DispatchResult {
+        DispatchResult {
+            verified,
+            trust_level: level,
+            provers_used: vec!["Lean".into()],
+            proof_time_ms: 7,
+            goals_remaining: 0,
+            axiom_report: None,
+            certificate_hash: None,
+            message: "Proof verified but trust level Level 1 does not meet minimum Level 2 \
+                      (solver integrity not verified: no pin)"
+                .into(),
+            cross_checked: false,
+            outcome,
+            diagnostics: None,
+            needs_review: false,
+            arbitration: None,
+        }
+    }
+
+    /// The dispatcher's judgement decides `verified`: a proof the backend
+    /// found but the dispatcher did not count is `unknown`, with the
+    /// dispatcher's reason; the level is reported in every case.
+    #[test]
+    fn golden_output_for_dispatcher_runs() {
+        let proved = || ProverOutcome::Proved { elapsed_ms: 7 };
+        let counted = result_from_dispatch(
+            ProverKind::Lean,
+            "g.lean",
+            &dispatched(true, TrustLevel::Level2, proved()),
+            7,
+            vec![],
+        );
+        assert_eq!(
+            counted.to_jcs().unwrap(),
+            golden_at("verified", "Lean", "PROVED in 7ms", "", "2")
+        );
+        let capped = result_from_dispatch(
+            ProverKind::Lean,
+            "g.lean",
+            &dispatched(false, TrustLevel::Level1, proved()),
+            7,
+            vec![],
+        );
+        assert_eq!(capped.status, ProveStatus::Unknown);
+        assert_eq!(
+            capped.to_jcs().unwrap(),
+            golden_at(
+                "unknown",
+                "Lean",
+                "Proof verified but trust level Level 1 does not meet minimum Level 2 \
+                 (solver integrity not verified: no pin)",
+                "",
+                "1"
+            )
+        );
+        let refuted = result_from_dispatch(
+            ProverKind::Lean,
+            "g.lean",
+            &dispatched(
+                false,
+                TrustLevel::Level1,
+                ProverOutcome::NoProofFound {
+                    elapsed_ms: 7,
+                    reason: None,
+                },
+            ),
+            7,
+            vec![],
+        );
+        assert_eq!(
+            refuted.to_jcs().unwrap(),
+            golden_at("failed", "Lean", "NO_PROOF_FOUND in 7ms", "", "1")
+        );
+        // A `verified` flag without a proof is not trusted: the outcome rules.
+        let inconsistent = result_from_dispatch(
+            ProverKind::Lean,
+            "g.lean",
+            &dispatched(
+                true,
+                TrustLevel::Level2,
+                ProverOutcome::Timeout { limit_secs: 3 },
+            ),
+            7,
+            vec![],
+        );
+        assert_eq!(inconsistent.status, ProveStatus::Timeout);
     }
 
     /// Golden JCS bytes for every contract status, via the outcome path.

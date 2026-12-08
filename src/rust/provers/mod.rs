@@ -302,6 +302,15 @@ pub trait ProverBackend: Send + Sync {
     /// Get prover kind
     fn kind(&self) -> ProverKind;
 
+    /// Whether this backend runs an external binary to check a proof.
+    /// Dispatch gates such a backend on the pin of that binary. A backend
+    /// that checks in echidna's own process says `false`, and dispatch gates
+    /// it on the pin of the running echidna binary instead (owner ruling
+    /// 2026-12-07).
+    fn runs_external_binary(&self) -> bool {
+        true
+    }
+
     /// Get prover version
     async fn version(&self) -> anyhow::Result<String>;
 
@@ -383,6 +392,13 @@ pub trait ProverBackend: Send + Sync {
 pub struct ProverFactory;
 
 impl ProverFactory {
+    /// Whether the backend `create` builds for `kind` runs an external
+    /// binary (`ProverBackend::runs_external_binary`). A kind with no
+    /// backend counts as external, so it is gated on its own pin.
+    pub fn runs_external_binary(kind: ProverKind) -> bool {
+        Self::create(kind, ProverConfig::default()).map_or(true, |b| b.runs_external_binary())
+    }
+
     pub fn create(
         kind: ProverKind,
         config: ProverConfig,
@@ -713,5 +729,41 @@ impl ProverFactory {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod in_process_tests {
+    use super::*;
+
+    /// TypedWasm and the type checkers routed to it run in echidna's own
+    /// process; every other backend runs a binary. Dispatch gates the first
+    /// group on echidna's own pin and the second on the prover's.
+    #[test]
+    fn only_the_typed_wasm_engine_runs_in_process() {
+        // `ProverKind::all()` leaves out the type-checker kinds, so two of
+        // them are checked by name.
+        let mut in_process = Vec::new();
+        for kind in ProverKind::all().into_iter().chain([
+            ProverKind::TropicalTypeChecker,
+            ProverKind::NominalTypeChecker,
+        ]) {
+            if !ProverFactory::runs_external_binary(kind) {
+                in_process.push(kind);
+            }
+        }
+        assert!(in_process.contains(&ProverKind::TypedWasm));
+        assert!(in_process.contains(&ProverKind::TropicalTypeChecker));
+        assert!(in_process.contains(&ProverKind::NominalTypeChecker));
+        for kind in &in_process {
+            let backend = ProverFactory::create(*kind, ProverConfig::default()).unwrap();
+            assert_eq!(backend.kind(), *kind);
+            assert!(
+                *kind == ProverKind::TypedWasm || format!("{kind:?}").ends_with("TypeChecker"),
+                "{kind:?} declares no external binary"
+            );
+        }
+        assert!(ProverFactory::runs_external_binary(ProverKind::Z3));
+        assert!(ProverFactory::runs_external_binary(ProverKind::TypeLL));
     }
 }

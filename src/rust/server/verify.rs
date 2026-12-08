@@ -7,6 +7,7 @@ use super::{AppError, AppState};
 use anyhow::Result;
 use axum::extract::State;
 use axum::Json;
+use echidna::dispatch::IntegrityCheck;
 use echidna::ProverKind;
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
@@ -193,7 +194,10 @@ pub(super) async fn verify_raw_handler(
     // The raw route keeps its input unchanged but runs only a verified
     // binary: the path the integrity checker hashed (owner ruling
     // 2026-12-07). The arms above match each prover's default executable.
-    let Some(program) = app_state.dispatcher.check_integrity(req.prover).await else {
+    // An in-process backend has no binary to run raw, so only a verified
+    // external binary passes here.
+    let IntegrityCheck::Binary(program) = app_state.dispatcher.check_integrity(req.prover).await
+    else {
         return Ok(Json(VerifyRawResponse {
             valid: false,
             exit_code: -1,
