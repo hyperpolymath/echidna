@@ -64,7 +64,7 @@ fn proving_a_missing_file_exits_nonzero() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("Failed to parse proof file"),
+        stderr.contains("Failed to read proof file"),
         "expected the missing-file error, got:\n{stderr}"
     );
 }
