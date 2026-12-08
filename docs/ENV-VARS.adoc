@@ -71,8 +71,9 @@ environment override for this one.
 and `+echidna integrity check+` |The solver binary manifest. An empty value
 means the default. `+echidna server+` refuses to start when it cannot read
 it. The images set it to `+/app/config/solver-manifest.toml+` and pin it at
-build time, except the Wave3 or-tools and Imandra stages, which pin nothing,
-and a Wave3 stage whose installer left a stub, which leaves the stub unpinned.
+build time, except the Wave3 or-tools and Imandra stages, which pin only
+echidna itself, and a Wave3 stage whose installer left a stub, which leaves
+the stub unpinned.
 See `+docs/PROOF-STATUS.adoc+` for what a pin covers. The server reads the manifest once, at start-up: restart it after
 pinning. `+echidna integrity pin+` replaces placeholder hashes
 with the SHAKE3-512 of the binaries found now; it refuses to change a real

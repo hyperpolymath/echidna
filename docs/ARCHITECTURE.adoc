@@ -22,9 +22,9 @@ not a guarantee that every proof path uses it. The `+echidna prove+` CLI
 calls the selected backend directly and does not independently check a
 certificate. This overview therefore makes no blanket claim of independent
 Alethe or TSTP proof reproduction. Solver *identity* is checked on one path only. `+echidna server+` attaches
-an integrity checker at start-up, so `+/api/verify+`, `+/api/verify_raw+`, `+/api/verify_parallel+` (and, under
-`+verisim+`, `+/api/prove+`) fail the gate for any binary whose hash is not
-pinned. The images pin at build time. `+/api/prove+` without `+verisim+`, the
+an integrity checker at start-up, so `+/api/verify+`, `+/api/verify_raw+`, `+/api/verify_parallel+` and
+`+/api/prove+` fail the gate for any binary whose hash is not
+pinned. The images pin at build time. The
 REPL and the CLI do not go through the dispatcher, so on those paths binaries
 are still _assumed_ rather than verified. See the Integrity step below and
 link:DEBT.adoc[`+DEBT+`] D9. Do not read this list as a guarantee that
@@ -117,7 +117,7 @@ link:handover/TODO.adoc[`+handover/TODO.adoc+`] for current state):
 against `+config/solver-manifest.toml+`. *Status, 2026-12-01*: `+echidna server+` loads the manifest at start-up
 (`+$ECHIDNA_SOLVER_MANIFEST+`, else `+config/solver-manifest.toml+`) and refuses
 to start without it. It attaches the checker to the shared dispatcher used by
-`+/api/verify_parallel+` and, under `+verisim+`, `+/api/prove+`. Each dispatch
+`+/api/verify_parallel+` and `+/api/prove+`. Each dispatch
 hashes only the dispatching prover's binaries (`+IntegrityChecker::verify_for+`).
 The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9);
 a dispatcher with no checker fails it for every prover. The check runs
@@ -125,19 +125,26 @@ before the backend starts, and the backend runs the exact binary that was
 hashed (`+verified_executable+`); the Chapel parallel path still checks after
 the run.
 `+/api/verify+` goes through the dispatcher and `+/api/verify_raw+` runs only
-the verified binary. `+/api/prove+` without `+verisim+`, the REPL and the CLI
+the verified binary, and `+/api/prove+` goes through the dispatcher in every
+build. The REPL and the CLI
 do not go through the dispatcher, so no integrity step runs for them.
 The shipped manifest holds
 `+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`. Most images run `+echidna integrity pin+`
 at build time after installing their provers, with these exceptions: the
-Wave3 or-tools and Imandra stages pin nothing, and the tamarin, proverif, scip
+Wave3 or-tools and Imandra stages pin no solver, and the tamarin, proverif, scip
 and metamath stages do not pin a stub that their installer left in place of a
-failed install. An unpinned binary, a stub included, fails the gate. A pin
-hashes one file per manifest entry, so a launcher pins only the launcher: in
-the Wave3 ACL2 stage that is the `+/usr/local/bin/acl2+` script, not the
-`+saved_acl2+` image it runs. The images link the Lean toolchain's own
-`+lean+` into `+/app/bin+`, so the pin hashes Lean and not elan's proxy;
-`+lake+` is not hashed. The checker keeps the manifest it
+failed install. An unpinned binary, a stub included, fails the gate. Every
+image also pins echidna itself (manifest key `+echidna+`): a backend that runs
+no external binary (TypedWasm and the type checkers routed to it) passes the
+gate only when the running echidna binary matches that pin. A pin
+hashes the file its manifest entry names together with the `+components+` the
+entry lists, and a change to any of them fails the gate: ACL2's launcher with
+`+saved_acl2+`, its core image and SBCL; Lean with the `+lake+` beside it;
+Mizar's `+mizf+` with the four programs it runs; HOL Light's `+ocaml+` with
+`+hol.ml+`. The files those programs load in turn (Lean's libraries, ACL2's
+books, the sources `+hol.ml+` loads) are not hashed. The images link the Lean
+toolchain's own `+lean+` and `+lake+` into `+/app/bin+`, so the pin hashes
+Lean and not elan's proxy. The checker keeps the manifest it
 loaded at start-up, so pin before starting the server, or restart it after
 pinning. Background:
 link:reports/2026-11-01-routing-and-rule-engine-recon.adoc[`+docs/reports/2026-11-01-routing-and-rule-engine-recon.adoc+`]
