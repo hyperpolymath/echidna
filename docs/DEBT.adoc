@@ -446,9 +446,10 @@ currently engaged" instead of claiming a step that does not run.
 path: `+Uninitialized+`, a prover missing from the manifest and a dispatcher
 with no checker all fail it. `+echidna server+` attaches a checker from the
 manifest and refuses to start without one, and each container image pins its
-solver binaries at build time (`+echidna integrity pin --solver ...+`). Still
-open: `+/api/verify+`, the REPL and the CLI do not go through the dispatcher,
-so no integrity step runs for them; and no CI job yet runs a pinned image
+solver binaries at build time (`+echidna integrity pin --solver ...+`). `+/api/verify+` goes through the dispatcher and `+/api/verify_raw+` runs only
+the verified binary (2026-12-07). Still open: `+/api/prove+` without
+`+verisim+`, the REPL and the CLI do not go through the dispatcher, so no
+integrity step runs for them; and no CI job yet runs a pinned image
 end to end. The earlier "with no checker attached, `+solver_integrity_ok+` is
 `+true+`" no longer holds.
 
@@ -469,7 +470,8 @@ refinement connecting it to those branches. Closing D9 requires an explicit
 runtime policy, correct wiring, non-placeholder manifests and execution tests;
 the model theorem alone does not enforce that policy.
 
-Open: route `+/api/verify+`, the REPL and the CLI through the gated dispatcher,
+Open: route `+/api/prove+` (without `+verisim+`), the REPL and the CLI through
+the gated dispatcher,
 and add an execution test on a pinned image. (The earlier choice, to wire the
 step or delete it from the pipeline description, was ruled on 2026-11-30:
 wire it.)

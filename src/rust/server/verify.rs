@@ -3,16 +3,20 @@
 
 //! Verification routes: `/api/verify`, `/api/verify_parallel`, `/api/verify_raw` and the SMT passthrough helpers.
 
-use super::{is_empty_state, AppError, AppState};
+use super::{AppError, AppState};
 use anyhow::Result;
 use axum::extract::State;
 use axum::Json;
-use echidna::{ProverConfig, ProverKind};
+use echidna::ProverKind;
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
 
-/// Verify proof endpoint
+/// Verify proof endpoint. Runs the dispatcher's trust pipeline (integrity
+/// gate, axiom tracking, trust level), so `valid` is the dispatcher's
+/// verdict (owner ruling 2026-12-07). Raw SMT-LIB queries for Z3/CVC5 go to
+/// the gated raw route instead.
 pub(super) async fn verify_handler(
+    State(app_state): State<AppState>,
     Json(req): Json<VerifyRequest>,
 ) -> Result<Json<VerifyResponse>, AppError> {
     info!("Verify request for prover: {:?}", req.prover);
@@ -20,7 +24,7 @@ pub(super) async fn verify_handler(
     // SMT query mode: when users send raw SMT-LIB with (check-sat) to Z3/CVC5,
     // run passthrough evaluation instead of proof-obligation negation semantics.
     if should_passthrough_smt_eval(&req) {
-        let Json(raw) = verify_raw_handler(Json(req.clone())).await?;
+        let Json(raw) = verify_raw_handler(State(app_state), Json(req.clone())).await?;
         let smt_status = extract_smt_status(&raw.stdout);
 
         // A completed SMT query is not necessarily a discharged obligation.
@@ -35,65 +39,26 @@ pub(super) async fn verify_handler(
             tactics_used: 0,
             mode: Some("smt-query".to_string()),
             smt_status,
+            trust_level: None,
         }));
     }
 
-    // Create prover
-    let config = ProverConfig::default();
-    let prover = echidna::provers::ProverFactory::create(req.prover, config)
-        .map_err(|e| AppError::InternalError(e.to_string()))?;
-
-    // Parse proof — parse errors surface as INVALID_INPUT in the outcome.
-    // We intentionally don't forward the raw error message to the response
-    // body (it may leak internal paths or prover internals).
-    let state = match prover.parse_string(&req.content).await {
-        Ok(s) => s,
-        Err(_) => {
-            return Ok(Json(VerifyResponse {
-                valid: false,
-                outcome: "INVALID_INPUT".to_string(),
-                goals_remaining: 0,
-                tactics_used: 0,
-                mode: None,
-                smt_status: None,
-            }));
-        },
-    };
-
-    // Fail-fast on empty parse results (see prove_handler comment).
-    if is_empty_state(&state) && !req.content.trim().is_empty() {
-        return Ok(Json(VerifyResponse {
-            valid: false,
-            outcome: "INVALID_INPUT".to_string(),
-            goals_remaining: 0,
-            tactics_used: 0,
-            mode: None,
-            smt_status: None,
-        }));
-    }
-
-    // NOTE: a richer `.check()` call returning a `ProverOutcome` taxonomy
-    // lived here until 2026-04-17 but the typed-outcome module was never
-    // committed (see z3.rs note). Reverted to `verify_proof()` so the HTTP
-    // API is no worse than it was before the dropped refactor; the outcome
-    // string is a two-valued approximation of the planned taxonomy.
-    // Tracked in AI-WORK-todo.md phase-2 followups.
-    let valid = prover
-        .verify_proof(&state)
+    // Parse errors come back as INVALID_INPUT in `outcome`. The dispatcher's
+    // message is not forwarded: it may carry internal paths or prover output.
+    let result = app_state
+        .dispatcher
+        .verify_proof(req.prover, &req.content)
         .await
         .map_err(|e| AppError::VerificationError(e.to_string()))?;
 
     Ok(Json(VerifyResponse {
-        valid,
-        outcome: if valid {
-            "PROVED".to_string()
-        } else {
-            "NO_PROOF_FOUND".to_string()
-        },
-        goals_remaining: if valid { 0 } else { state.goals.len() },
-        tactics_used: state.proof_script.len(),
+        valid: result.verified,
+        outcome: result.outcome.status_str().to_string(),
+        goals_remaining: result.goals_remaining,
+        tactics_used: 0,
         mode: None,
         smt_status: None,
+        trust_level: Some(result.trust_level as u8),
     }))
 }
 
@@ -142,8 +107,9 @@ pub(super) async fn verify_parallel_handler(
 /// information is lost between the wire and the prover binary.
 /// Currently supports: z3, cvc5, coq, lean, agda, idris2, vampire,
 /// eprover. Other provers fall through to the legacy verify_handler path.
-#[instrument(skip(req))]
+#[instrument(skip(app_state, req))]
 pub(super) async fn verify_raw_handler(
+    State(app_state): State<AppState>,
     Json(req): Json<VerifyRequest>,
 ) -> Result<Json<VerifyRawResponse>, AppError> {
     use tokio::process::Command;
@@ -161,44 +127,38 @@ pub(super) async fn verify_raw_handler(
     }
 
     type Interpret = fn(i32, &str, &str) -> (bool, String);
-    let (ext, program, args, interpret): (&str, &str, Vec<String>, Interpret) = match req.prover {
-        echidna::provers::ProverKind::Z3 => (
-            "smt2",
-            "z3",
-            vec!["-smt2".to_string()],
-            |rc, stdout, _stderr| {
+    let (ext, args, interpret): (&str, Vec<String>, Interpret) = match req.prover {
+        echidna::provers::ProverKind::Z3 => {
+            ("smt2", vec!["-smt2".to_string()], |rc, stdout, _stderr| {
                 let produced = stdout.contains("sat")
                     || stdout.contains("unsat")
                     || stdout.contains("unknown");
                 (rc == 0 && produced, format!("exit={} smt-output", rc))
-            },
-        ),
-        echidna::provers::ProverKind::CVC5 => ("smt2", "cvc5", vec![], |rc, stdout, _stderr| {
+            })
+        },
+        echidna::provers::ProverKind::CVC5 => ("smt2", vec![], |rc, stdout, _stderr| {
             let produced =
                 stdout.contains("sat") || stdout.contains("unsat") || stdout.contains("unknown");
             (rc == 0 && produced, format!("exit={} smt-output", rc))
         }),
-        echidna::provers::ProverKind::Coq => (
-            "v",
-            "coqc",
-            vec!["-q".to_string()],
-            |rc, _stdout, _stderr| (rc == 0, format!("exit={}", rc)),
-        ),
-        echidna::provers::ProverKind::Lean => ("lean", "lean", vec![], |rc, _stdout, _stderr| {
+        echidna::provers::ProverKind::Coq => {
+            ("v", vec!["-q".to_string()], |rc, _stdout, _stderr| {
+                (rc == 0, format!("exit={}", rc))
+            })
+        },
+        echidna::provers::ProverKind::Lean => ("lean", vec![], |rc, _stdout, _stderr| {
             (rc == 0, format!("exit={}", rc))
         }),
-        echidna::provers::ProverKind::Agda => ("agda", "agda", vec![], |rc, _stdout, _stderr| {
+        echidna::provers::ProverKind::Agda => ("agda", vec![], |rc, _stdout, _stderr| {
             (rc == 0, format!("exit={}", rc))
         }),
         echidna::provers::ProverKind::Idris2 => (
             "idr",
-            "idris2",
             vec!["--check".to_string()],
             |rc, _stdout, _stderr| (rc == 0, format!("exit={}", rc)),
         ),
         echidna::provers::ProverKind::Vampire => (
             "p",
-            "vampire",
             vec!["--mode".to_string(), "casc".to_string()],
             |rc, stdout, _stderr| {
                 let theorem = stdout.contains("SZS status Theorem")
@@ -208,7 +168,6 @@ pub(super) async fn verify_raw_handler(
         ),
         echidna::provers::ProverKind::EProver => (
             "p",
-            "eprover",
             vec!["--auto-schedule".to_string()],
             |rc, stdout, _stderr| {
                 let theorem = stdout.contains("SZS status Theorem")
@@ -229,6 +188,22 @@ pub(super) async fn verify_raw_handler(
                 ),
             }));
         },
+    };
+
+    // The raw route keeps its input unchanged but runs only a verified
+    // binary: the path the integrity checker hashed (owner ruling
+    // 2026-12-07). The arms above match each prover's default executable.
+    let Some(program) = app_state.dispatcher.check_integrity(req.prover).await else {
+        return Ok(Json(VerifyRawResponse {
+            valid: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+            message: format!(
+                "solver integrity check failed for {:?}: no pinned, verified binary",
+                req.prover
+            ),
+        }));
     };
 
     // Write content to a unique temp file with the right extension.
@@ -256,7 +231,7 @@ pub(super) async fn verify_raw_handler(
 
     // Run the prover. cd to tmpdir for provers that care about module
     // name = filename (agda, coq, idris2, lean).
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::new(&program);
     cmd.current_dir(&tmpdir);
     for arg in &args {
         cmd.arg(arg);
@@ -286,7 +261,7 @@ pub(super) async fn verify_raw_handler(
             exit_code: -1,
             stdout: String::new(),
             stderr: String::new(),
-            message: format!("spawn failed: {} (is the '{}' binary on PATH?)", e, program),
+            message: format!("spawn failed: {} ({})", e, program.display()),
         })),
     }
 }
@@ -432,20 +407,25 @@ pub(super) struct VerifyRequest {
 
 #[derive(Serialize)]
 pub(super) struct VerifyResponse {
+    /// The verdict: the dispatcher verified the proof, so the prover proved
+    /// it and the trust level meets the configured minimum. A `PROVED`
+    /// outcome with `valid: false` means the trust level fell short, for
+    /// example because the solver binary failed the integrity gate.
     valid: bool,
-    /// Typed outcome from the prover — one of PROVED, NO_PROOF_FOUND,
+    /// Typed outcome from the primary prover — one of PROVED, NO_PROOF_FOUND,
     /// INVALID_INPUT, UNSUPPORTED_FEATURE, TIMEOUT, INCONSISTENT_PREMISES,
     /// PROVER_ERROR, SYSTEM_ERROR.
-    ///
-    /// This is the primary result field; `valid` is a backward-compatible bool
-    /// summary derived from it (true iff outcome == PROVED).
     outcome: String,
     goals_remaining: usize,
+    /// Always 0: the dispatch pipeline does not report tactic counts.
     tactics_used: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     smt_status: Option<String>,
+    /// The dispatcher's trust level (1-5); absent in SMT query mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trust_level: Option<u8>,
 }
 
 /// Raw-content verification response. Skips `parse_string`/`export` round

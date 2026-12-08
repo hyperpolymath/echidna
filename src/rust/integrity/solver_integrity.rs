@@ -427,6 +427,29 @@ pub fn integrity_gate(
     counting.peek().is_some() && counting.all(|r| r.status == IntegrityStatus::Verified)
 }
 
+/// The binary dispatch may run for `prover`: the path of a `Verified`
+/// report whose file name is the prover's `default_executable()`, provided
+/// the gate passes. `None` when the gate fails or no verified report names
+/// that binary; dispatch then treats the prover as unverified.
+///
+/// Running exactly this path makes the hashed binary the one that runs
+/// (owner ruling 2026-12-07: check first, then run the verified path).
+pub fn verified_executable(
+    reports: Option<&[SolverIntegrityReport]>,
+    prover: crate::provers::ProverKind,
+) -> Option<PathBuf> {
+    if !integrity_gate(reports, prover) {
+        return None;
+    }
+    let wanted = prover.default_executable();
+    reports?
+        .iter()
+        .filter(|r| manifest_key_prover(&r.name) == Some(prover))
+        .filter_map(|r| r.actual_path.as_ref())
+        .find(|p| p.file_name().and_then(std::ffi::OsStr::to_str) == Some(wanted))
+        .cloned()
+}
+
 /// A manifest hash that starts with this is a placeholder: it pins nothing.
 pub const PLACEHOLDER_PREFIX: &str = "PLACEHOLDER";
 
@@ -697,6 +720,40 @@ mod gate_tests {
         }
     }
 
+    fn report_at(name: &str, status: IntegrityStatus, path: &str) -> SolverIntegrityReport {
+        SolverIntegrityReport {
+            actual_path: Some(PathBuf::from(path)),
+            ..report(name, status)
+        }
+    }
+
+    /// A verified report gives the exact path that was hashed.
+    #[test]
+    fn verified_executable_is_the_hashed_path() {
+        let reports = vec![report_at("z3", IntegrityStatus::Verified, "/opt/z3/bin/z3")];
+        assert_eq!(
+            verified_executable(Some(&reports), ProverKind::Z3),
+            Some(PathBuf::from("/opt/z3/bin/z3"))
+        );
+    }
+
+    /// No path when the gate fails, when there is no checker, or when the
+    /// verified binary is not the one the backend runs.
+    #[test]
+    fn verified_executable_needs_the_gate_and_the_run_binary() {
+        let tampered = vec![report_at("z3", IntegrityStatus::Tampered, "/usr/bin/z3")];
+        assert_eq!(verified_executable(Some(&tampered), ProverKind::Z3), None);
+        assert_eq!(verified_executable(None, ProverKind::Z3), None);
+        let other = vec![report_at(
+            "coq",
+            IntegrityStatus::Verified,
+            "/usr/bin/coqtop",
+        )];
+        assert_eq!(verified_executable(Some(&other), ProverKind::Coq), None);
+        let no_path = vec![report("z3", IntegrityStatus::Verified)];
+        assert_eq!(verified_executable(Some(&no_path), ProverKind::Z3), None);
+    }
+
     /// The shipped manifest names Lean 4 `lean4` and HOL Light `hol_light`.
     /// A tampered binary under either key must fail the gate for its prover.
     #[test]
@@ -796,6 +853,40 @@ mod gate_tests {
                 "manifest key {key:?} names no ProverKind"
             );
         }
+    }
+
+    /// Each shipped manifest entry pins the binary its backend runs: the
+    /// entry path's file name is the prover's `default_executable()`.
+    /// Otherwise the checker hashes one program and dispatch runs another.
+    #[test]
+    fn every_shipped_manifest_entry_pins_the_executed_binary() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/solver-manifest.toml");
+        let text = std::fs::read_to_string(&path).expect("read shipped manifest");
+        let manifest: SolverManifest = toml::from_str(&text).expect("parse shipped manifest");
+        let mut wrong = Vec::new();
+        for (key, entry) in &manifest.solvers {
+            let Some(prover) = manifest_key_prover(key) else {
+                continue;
+            };
+            let expected = prover.default_executable();
+            let pinned = Path::new(&entry.path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if pinned != expected {
+                wrong.push(format!("{key}: pins {pinned:?}, backend runs {expected:?}"));
+            }
+            for fallback in &entry.fallback_paths {
+                let name = Path::new(fallback)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                if name != expected {
+                    wrong.push(format!("{key}: fallback {fallback:?} is not {expected:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
 

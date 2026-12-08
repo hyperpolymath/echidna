@@ -13,11 +13,33 @@ async fn http_verification_requires_a_discharged_obligation() {
         which::which(executable)
             .unwrap_or_else(|_| panic!("required prover missing: {executable}"));
     }
+    // The server runs only pinned, verified solver binaries. Pin the three
+    // this test uses into a copy of the shipped manifest; a missing binary
+    // fails the pin, and so the test.
+    let manifest_dir = tempfile::tempdir().unwrap();
+    let manifest = manifest_dir.path().join("solver-manifest.toml");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/solver-manifest.toml"),
+        &manifest,
+    )
+    .unwrap();
+    let pin = std::process::Command::new(env!("CARGO_BIN_EXE_echidna"))
+        .args(["integrity", "pin", "--manifest"])
+        .arg(&manifest)
+        .args(["--solver", "coq", "--solver", "z3", "--solver", "cvc5"])
+        .output()
+        .unwrap();
+    assert!(
+        pin.status.success(),
+        "integrity pin failed: {}",
+        String::from_utf8_lossy(&pin.stderr)
+    );
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     drop(socket);
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_echidna"))
         .args(["server", "--host", "127.0.0.1", "--port", &port.to_string()])
+        .env("ECHIDNA_SOLVER_MANIFEST", &manifest)
         .kill_on_drop(true)
         .spawn()
         .unwrap();

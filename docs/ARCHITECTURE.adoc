@@ -22,11 +22,11 @@ not a guarantee that every proof path uses it. The `+echidna prove+` CLI
 calls the selected backend directly and does not independently check a
 certificate. This overview therefore makes no blanket claim of independent
 Alethe or TSTP proof reproduction. Solver *identity* is checked on one path only. `+echidna server+` attaches
-an integrity checker at start-up, so `+/api/verify_parallel+` (and, under
+an integrity checker at start-up, so `+/api/verify+`, `+/api/verify_raw+`, `+/api/verify_parallel+` (and, under
 `+verisim+`, `+/api/prove+`) fail the gate for any binary whose hash is not
-pinned. The images pin at build time. `+/api/verify+`, the REPL and the CLI
-do not go through the dispatcher, so on those paths binaries are still
-_assumed_ rather than verified. See the Integrity step below and
+pinned. The images pin at build time. `+/api/prove+` without `+verisim+`, the
+REPL and the CLI do not go through the dispatcher, so on those paths binaries
+are still _assumed_ rather than verified. See the Integrity step below and
 link:DEBT.adoc[`+DEBT+`] D9. Do not read this list as a guarantee that
 the binary you invoked is the binary you pinned.
 
@@ -120,9 +120,14 @@ to start without it. It attaches the checker to the shared dispatcher used by
 `+/api/verify_parallel+` and, under `+verisim+`, `+/api/prove+`. Each dispatch
 hashes only the dispatching prover's binaries (`+IntegrityChecker::verify_for+`).
 The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9);
-a dispatcher with no checker fails it for every prover.
-`+/api/verify+`, the REPL and the CLI do not go through the dispatcher, so
-no integrity step runs for them. The shipped manifest holds
+a dispatcher with no checker fails it for every prover. The check runs
+before the backend starts, and the backend runs the exact binary that was
+hashed (`+verified_executable+`); the Chapel parallel path still checks after
+the run.
+`+/api/verify+` goes through the dispatcher and `+/api/verify_raw+` runs only
+the verified binary. `+/api/prove+` without `+verisim+`, the REPL and the CLI
+do not go through the dispatcher, so no integrity step runs for them.
+The shipped manifest holds
 `+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`. Most images run `+echidna integrity pin+`
 at build time after installing their provers, with these exceptions: the
 Wave3 or-tools and Imandra stages pin nothing, and the tamarin, proverif, scip
@@ -194,8 +199,9 @@ knowing before you deploy:
 * Enabling `+verisim+` also moves `+POST /api/prove+` onto `+ProverDispatcher+`
   (`+server.rs:423+`); without it, `/api/prove` goes to the backend factory
   directly. A storage feature should not decide the verification route.
-* `/api/verify` never enters the dispatcher at all, and `/api/verify_raw`
-  executes the solver binary directly by design.
+* `/api/verify` enters the dispatcher (since 2026-12-07). `/api/verify_raw`
+  executes the solver binary directly by design, but only the binary the
+  integrity checker verified.
 
 So "which pipeline ran" depends on the surface and the feature set. If a client
 needs a machine-readable answer it can trust, use `+echidna prove <file>
