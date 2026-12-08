@@ -276,8 +276,20 @@ dispatcher also refuses a parse that produced nothing as invalid input
 (`+parsed_nothing+`, test `+an_empty_parse_is_invalid_input+`), a guard that
 lived only in the server handlers before. Since 2026-12-07 `+/api/prove+`
 goes through the dispatcher in every build (test
-`+api_prove_needs_the_pinned_binary+`). Still unchecked: the REPL and the
-CLI.
+`+api_prove_needs_the_pinned_binary+`). Since 2026-12-07 `+echidna prove+`
+and `+echidna verify+` go through the dispatcher with the caller's
+configuration (test `+cli_prove_and_verify_need_the_pinned_binary+`); a
+binary named with `+--executable+` counts as verified only when it matches
+the pin (test `+a_callers_executable_counts_only_when_it_matches_the_pin+`).
+Without a readable manifest every CLI result is Level 1, and the output says
+so. `+echidna prove --output json+` goes through the dispatcher too: a proof
+below the minimum trust level is `+unknown+`, and `+trust.level+` carries
+the level (tests `+golden_output_for_dispatcher_runs+`,
+`+unpinned_proof_prints_one_canonical_unknown_object+`). The REPL runs the
+pinned binary when the gate passes and warns on start when it does not; its
+`+:verify+` command runs the proof through the dispatcher and reports the
+trust level (test `+repl_verify_needs_the_pinned_binary+`). Closing the goals
+in the REPL is the backend's answer only, and the REPL now says so.
 Since 2026-12-07 every shipped manifest entry pins the binary its backend
 runs (test `+every_shipped_manifest_entry_pins_the_executed_binary+`).
 Before, Coq pinned `+coqtop+` but ran `+coqc+`, HOL Light pinned a
@@ -285,14 +297,30 @@ Before, Coq pinned `+coqtop+` but ran `+coqc+`, HOL Light pinned a
 ran `+mizf+` first. Mizar's `+verifier+` and HOL Light's `+hol.ml+` are now
 pinned as components; the further sources `+hol.ml+` loads are still not
 hashed.
-Since 2026-12-07 dispatch checks integrity before any backend starts and
-runs the exact binary it hashed: `+verified_executable+` returns that path,
-and the backend gets it as `+ProverConfig.executable+` (owner ruling
-2026-12-07; tests `+dispatch_runs_the_pinned_binary+`,
-`+verified_executable_is_the_hashed_path+`). The cross-check path reuses
-the primary prover's pre-run check. Still checked only after the run: the
-Chapel parallel path (`+--features chapel+`), because Chapel starts the
-provers itself from PATH.
+Since 2026-12-07 dispatch checks integrity before any backend starts. When
+the check passes, dispatch runs the exact binary it hashed:
+`+verified_executable+` returns that path, and the backend gets it as
+`+ProverConfig.executable+` (owner ruling 2026-12-07; tests
+`+dispatch_runs_the_pinned_binary+`,
+`+verified_executable_is_the_hashed_path+`). When it fails, or no checker is
+attached, the backend runs the executable found on PATH and the result is
+capped at Level1. The binary that ran is hashed again after the run (owner
+ruling 2026-12-07, re-hash after the run), so a binary swapped after the
+first hash and left in place caps the result, on the plain and the
+cross-checked path (test
+`+a_binary_swapped_during_the_run_is_not_verified+`). A swap undone before
+the second hash is not seen: the gate assumes no other user can write to a
+solver's file or folder. The cross-checked path also applies the minimum
+trust level now; before, it reported a proof as verified below the minimum. The Chapel parallel path
+(`+--features chapel+`) does the same since 2026-12-07 (owner ruling, pass
+pinned paths in): the dispatcher gates every Chapel prover first and hands
+Chapel only the verified binaries' paths, which Chapel runs as given and
+never looks up on PATH; a prover that fails the gate is left out, a winner
+the search did not pin is never attributed, and the winner's binary is hashed
+again at the path Chapel ran (tests
+`+chapel_dispatch_runs_only_pinned_binaries+`,
+`+real_search_runs_the_pinned_path_not_a_path_lookup+`, run against the real
+Chapel library).
 Since 2026-12-07 a result reports its most dangerous axiom usage, not its
 first (`+reported_axiom_usage+`, test
 `+the_reported_axiom_usage_is_the_worst+`). The cross-checked path caps
@@ -822,8 +850,11 @@ naming the dependency.
 |See link:DEBT.adoc[`+docs/DEBT.adoc+`] D9. `+echidna server+` checks the
 dispatching prover's binary against the manifest its image pinned at build time,
 on `+/api/verify+`, `+/api/verify_raw+`, `+/api/verify_parallel+` and
-`+/api/prove+`. Elsewhere (the REPL, the CLI)
-*which* binary ran is assumed, not checked. The check covers the file the
+`+/api/prove+`, and the CLI checks it on `+echidna prove+` and
+`+echidna verify+`, including `+echidna prove --output json+`, and the
+REPL's `+:verify+`. The REPL's interactive tactics run the pinned binary when
+the gate passes; when it does not, the REPL warns that they come from an
+unverified binary. The check covers the file the
 manifest entry names, which is the binary the backend runs, and the
 `+components+` the entry lists (for ACL2 the `+saved_acl2+` image and SBCL
 behind its launcher). Files those load in turn are not covered. A pinned hash

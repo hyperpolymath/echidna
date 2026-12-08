@@ -306,7 +306,18 @@ impl IntegrityChecker {
                 };
             },
         };
+        self.verify_at(name, entry, actual_path)
+    }
 
+    /// Verify a manifest entry against the binary at `actual_path`, with its
+    /// components resolved beside that binary.
+    fn verify_at(
+        &self,
+        name: &str,
+        entry: &SolverManifestEntry,
+        actual_path: PathBuf,
+    ) -> SolverIntegrityReport {
+        let now = crate::clock::now();
         let components = match Self::resolve_components(&actual_path, entry) {
             Ok(c) => c,
             Err(missing) => {
@@ -683,6 +694,24 @@ impl IntegrityChecker {
             reports.insert(report.name.clone(), report.clone());
         }
         results
+    }
+
+    /// Verify the entries that name `prover` against the binary at `exe`,
+    /// a path the caller chose, instead of the paths the entries name. A
+    /// report is `Verified` only when `exe` (with the entry's components
+    /// beside it) matches that entry's pin. Nothing is cached: the reports
+    /// describe the caller's binary, not the installed one.
+    pub fn verify_path_for(
+        &self,
+        prover: crate::provers::ProverKind,
+        exe: &Path,
+    ) -> Vec<SolverIntegrityReport> {
+        self.manifest
+            .solvers
+            .iter()
+            .filter(|(name, _)| manifest_key_prover(name) == Some(prover))
+            .map(|(name, entry)| self.verify_at(name, entry, exe.to_path_buf()))
+            .collect()
     }
 
     /// Verify the `SELF_MANIFEST_KEY` entry against the running echidna

@@ -62,9 +62,15 @@ fn proving_a_missing_file_exits_nonzero() {
         .output()
         .expect("spawn echidna");
     assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Since the CLI routes `prove` through the dispatcher (#563), an unreadable
+    // file is an `InvalidInput` result reported on stdout, not an `Err` on stderr.
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
-        stderr.contains("Failed to parse proof file"),
-        "expected the missing-file error, got:\n{stderr}"
+        output.contains("Failed to read proof file"),
+        "expected the missing-file error, got:\n{output}"
     );
 }

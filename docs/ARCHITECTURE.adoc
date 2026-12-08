@@ -24,9 +24,10 @@ certificate. This overview therefore makes no blanket claim of independent
 Alethe or TSTP proof reproduction. Solver *identity* is checked on one path only. `+echidna server+` attaches
 an integrity checker at start-up, so `+/api/verify+`, `+/api/verify_raw+`, `+/api/verify_parallel+` and
 `+/api/prove+` fail the gate for any binary whose hash is not
-pinned. The images pin at build time. The
-REPL and the CLI do not go through the dispatcher, so on those paths binaries
-are still _assumed_ rather than verified. See the Integrity step below and
+pinned. The images pin at build time. `+echidna prove+` (human and
+`+--output json+`), `+echidna verify+` and the REPL's `+:verify+` go through
+the dispatcher too. The REPL's interactive tactics run the pinned binary when
+the gate passes, and warn that the binary is unverified when it does not. See the Integrity step below and
 link:DEBT.adoc[`+DEBT+`] D9. Do not read this list as a guarantee that
 the binary you invoked is the binary you pinned.
 
@@ -121,13 +122,24 @@ to start without it. It attaches the checker to the shared dispatcher used by
 hashes only the dispatching prover's binaries (`+IntegrityChecker::verify_for+`).
 The gate (`+integrity_gate+`) accepts `+Verified+` only (owner decision D9);
 a dispatcher with no checker fails it for every prover. The check runs
-before the backend starts, and the backend runs the exact binary that was
-hashed (`+verified_executable+`); the Chapel parallel path still checks after
-the run.
+before the backend starts. When it passes, the backend runs the exact
+binary that was hashed (`+verified_executable+`), and that binary is hashed
+again after the run; a binary that changed in between caps the result.
+When it fails, or no checker is attached, the backend runs the executable
+found on PATH and the result is capped at Level1. The Chapel parallel path gets the same
+verified paths: Chapel runs only provers that passed the gate, at the path
+that was hashed, and the winner is hashed again after the run.
 `+/api/verify+` goes through the dispatcher and `+/api/verify_raw+` runs only
 the verified binary, and `+/api/prove+` goes through the dispatcher in every
-build. The REPL and the CLI
-do not go through the dispatcher, so no integrity step runs for them.
+build. `+echidna prove+` and `+echidna verify+` go through the dispatcher
+with the caller's prover configuration (`+verify_with_config+`); a binary
+named with `+--executable+` runs, but counts as verified only when it
+matches the prover's pin, and the output says why when it does not. With
+`+--output json+`, a proof below the minimum trust level is `+unknown+` and
+`+trust.level+` carries the level. The REPL checks integrity on start:
+its backend runs the pinned binary when the gate passes, and it warns when
+the gate fails. Its `+:verify+` command runs the proof through the
+dispatcher and reports the trust level.
 The shipped manifest holds
 `+PLACEHOLDER_COMPUTE_ON_FIRST_RUN+`. Most images run `+echidna integrity pin+`
 at build time after installing their provers, with these exceptions: the

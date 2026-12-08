@@ -18,10 +18,9 @@ use tracing::{info, warn};
 use crate::diagnostics::{
     CircuitBreakerStateSnapshot, DegradationMode, HealthStatus, ProverHealth,
 };
-#[cfg(feature = "chapel")]
-use crate::integrity::solver_integrity::integrity_gate;
 use crate::integrity::solver_integrity::{
-    self_integrity_gate, verified_executable, IntegrityChecker,
+    self_integrity_gate, verified_executable, IntegrityChecker, IntegrityStatus,
+    SolverIntegrityReport,
 };
 use crate::llm::LlmAdvisor;
 use crate::provers::outcome::{classify_anyhow_error, ProverOutcome};
@@ -33,7 +32,7 @@ use crate::verification::result_arbiter::{
 };
 
 #[cfg(feature = "chapel")]
-use crate::proof_search::{ChapelParallelSearch, ProofSearchStrategy};
+use crate::proof_search::{ChapelParallelSearch, ProofSearchStrategy, CHAPEL_PROVERS};
 
 /// The solver-integrity result for one prover, computed before any backend
 /// starts.
@@ -46,16 +45,58 @@ pub enum IntegrityCheck {
     /// echidna binary matched its pin (owner ruling 2026-12-07).
     InProcess,
     /// Not verified: no checker, a failed gate, or no verified binary the
-    /// backend runs. The result is capped as unverified.
-    Failed,
+    /// backend runs. The result is capped as unverified, and the string
+    /// says why.
+    Failed(String),
 }
 
 impl IntegrityCheck {
     /// Whether the prover passed the gate.
     pub fn passed(&self) -> bool {
-        !matches!(self, IntegrityCheck::Failed)
+        !matches!(self, IntegrityCheck::Failed(_))
     }
 }
+
+/// Where the proof to dispatch comes from.
+#[derive(Debug, Clone, Copy)]
+pub enum ProofSource<'a> {
+    /// Proof text, parsed with the backend's `parse_string`.
+    Content(&'a str),
+    /// A proof file, parsed with the backend's `parse_file` (so a backend
+    /// that resolves imports or a project from the file's place can).
+    File(&'a std::path::Path),
+}
+
+/// Why `prover` failed the gate, from the reports the checker made.
+fn gate_failure(prover: ProverKind, reports: &[SolverIntegrityReport]) -> String {
+    if reports.is_empty() {
+        return format!("no manifest entry pins a binary for {prover:?}");
+    }
+    let mut parts: Vec<String> = reports
+        .iter()
+        .map(|r| {
+            let at = r
+                .actual_path
+                .as_ref()
+                .map(|p| format!(" at {}", p.display()))
+                .unwrap_or_default();
+            let what = match r.status {
+                IntegrityStatus::Verified => "verified, but not the binary the backend runs",
+                IntegrityStatus::Tampered => "does not match its pin",
+                IntegrityStatus::Missing => "not found",
+                IntegrityStatus::Uninitialized => "not pinned (placeholder hash)",
+                IntegrityStatus::Unchecked => "not checked",
+            };
+            format!("{}{at}: {what}", r.name)
+        })
+        .collect();
+    parts.sort();
+    parts.join("; ")
+}
+
+/// Why every prover fails the gate when the dispatcher has no checker.
+const NO_MANIFEST_REASON: &str =
+    "no solver manifest is loaded, so no binary is pinned (see ECHIDNA_SOLVER_MANIFEST)";
 
 /// Per-prover record inside `RunDiagnostics`.  Captures what a single
 /// backend returned during a dispatch run — used by the sanity suite and
@@ -580,8 +621,77 @@ impl ProverDispatcher {
         obligation_class: Option<&str>,
     ) -> Result<DispatchResult> {
         let integrity = self.check_integrity(prover_kind).await;
-        self.dispatch_checked(prover_kind, content, obligation_class, integrity)
+        self.dispatch_checked(
+            prover_kind,
+            ProofSource::Content(content),
+            obligation_class,
+            integrity,
+            self.base_config(),
+        )
+        .await
+    }
+
+    /// The prover configuration the dispatcher uses when the caller gives
+    /// none: defaults, with the dispatch timeout.
+    fn base_config(&self) -> ProverConfig {
+        ProverConfig {
+            timeout: self.config.timeout,
+            ..Default::default()
+        }
+    }
+
+    /// Dispatch with the caller's prover configuration (library paths,
+    /// project root, sandbox, timeout, ...), as the CLI does. The gate runs
+    /// first, as for `verify_proof`.
+    ///
+    /// With `base.executable` empty the dispatcher runs the verified binary.
+    /// With it set, that binary runs, and it counts as verified only when it
+    /// (and the entry's components beside it) matches the prover's pin;
+    /// otherwise the result is capped and the message says why (owner
+    /// ruling 2026-12-07). A backend that runs in echidna's own process
+    /// ignores the executable and is gated on echidna's own pin.
+    pub async fn verify_with_config(
+        &self,
+        prover_kind: ProverKind,
+        source: ProofSource<'_>,
+        base: ProverConfig,
+    ) -> Result<DispatchResult> {
+        let integrity = if base.executable.as_os_str().is_empty()
+            || !ProverFactory::runs_external_binary(prover_kind)
+        {
+            self.check_integrity(prover_kind).await
+        } else {
+            self.check_named_executable(prover_kind, &base.executable)
+        };
+        self.dispatch_checked(prover_kind, source, None, integrity, base)
             .await
+    }
+
+    /// The gate for a binary the caller named rather than the one the
+    /// manifest locates.
+    fn check_named_executable(
+        &self,
+        prover_kind: ProverKind,
+        exe: &std::path::Path,
+    ) -> IntegrityCheck {
+        let Some(checker) = self.integrity_checker.as_ref() else {
+            return IntegrityCheck::Failed(NO_MANIFEST_REASON.to_string());
+        };
+        let reports = checker.verify_path_for(prover_kind, exe);
+        if reports
+            .iter()
+            .any(|r| r.status == IntegrityStatus::Verified)
+        {
+            IntegrityCheck::Binary(exe.to_path_buf())
+        } else if reports.is_empty() {
+            IntegrityCheck::Failed(gate_failure(prover_kind, &reports))
+        } else {
+            IntegrityCheck::Failed(format!(
+                "{} does not match the pin for {prover_kind:?} ({})",
+                exe.display(),
+                gate_failure(prover_kind, &reports)
+            ))
+        }
     }
 
     /// Step 0, run before any backend starts. A prover whose backend runs
@@ -591,35 +701,62 @@ impl ProverDispatcher {
     /// the manifest's `echidna` entry. Without a checker every prover fails.
     pub async fn check_integrity(&self, prover_kind: ProverKind) -> IntegrityCheck {
         let Some(checker) = self.integrity_checker.as_ref() else {
-            return IntegrityCheck::Failed;
+            return IntegrityCheck::Failed(NO_MANIFEST_REASON.to_string());
         };
         if !ProverFactory::runs_external_binary(prover_kind) {
             let reports = checker.verify_self().await;
             return if self_integrity_gate(Some(&reports)) {
                 IntegrityCheck::InProcess
+            } else if reports.is_empty() {
+                IntegrityCheck::Failed(format!(
+                    "{prover_kind:?} runs in echidna's own process, and no manifest entry \
+                     `echidna` pins echidna"
+                ))
             } else {
-                IntegrityCheck::Failed
+                IntegrityCheck::Failed(format!(
+                    "{prover_kind:?} runs in echidna's own process: {}",
+                    gate_failure(prover_kind, &reports)
+                ))
             };
         }
         let reports = checker.verify_for(prover_kind).await;
-        verified_executable(Some(&reports), prover_kind)
-            .map_or(IntegrityCheck::Failed, IntegrityCheck::Binary)
+        match verified_executable(Some(&reports), prover_kind) {
+            Some(path) => IntegrityCheck::Binary(path),
+            None => IntegrityCheck::Failed(gate_failure(prover_kind, &reports)),
+        }
     }
 
     /// The dispatch body, given the integrity result computed before
-    /// proving. With a verified path the backend runs exactly that binary;
-    /// an in-process backend runs no binary; a failed check runs
-    /// `default_executable()` from PATH and the result is capped as
-    /// unverified.
+    /// proving. With a verified path the backend runs exactly that binary,
+    /// and that binary is hashed again after the run; an in-process backend
+    /// runs no binary; a failed check runs `default_executable()` from PATH
+    /// and the result is capped as unverified.
     async fn dispatch_checked(
         &self,
         prover_kind: ProverKind,
-        content: &str,
+        source: ProofSource<'_>,
+        obligation_class: Option<&str>,
+        integrity: IntegrityCheck,
+        base: ProverConfig,
+    ) -> Result<DispatchResult> {
+        self.dispatch_checked_inner(prover_kind, source, obligation_class, integrity, base)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// `dispatch_checked`, also returning whether solver integrity held both
+    /// before and after the run, for callers that compute trust again (the
+    /// cross-checked path).
+    async fn dispatch_checked_inner(
+        &self,
+        prover_kind: ProverKind,
+        source: ProofSource<'_>,
         #[cfg_attr(not(feature = "verisim"), allow(unused_variables))] obligation_class: Option<
             &str,
         >,
         integrity: IntegrityCheck,
-    ) -> Result<DispatchResult> {
+        base: ProverConfig,
+    ) -> Result<(DispatchResult, bool)> {
         let start = Instant::now();
 
         // Reject a known poisoned health state before starting a backend.
@@ -630,15 +767,16 @@ impl ProverDispatcher {
         // Step 1: Create the prover, pointed at the verified binary when
         // there is one.
         let solver_integrity_ok = integrity.passed();
-        let executable = match integrity {
-            IntegrityCheck::Binary(path) => path,
-            IntegrityCheck::InProcess | IntegrityCheck::Failed => PathBuf::new(),
+        let rehash_path = match &integrity {
+            IntegrityCheck::Binary(path) => Some(path.clone()),
+            _ => None,
         };
-        let prover_config = ProverConfig {
-            timeout: self.config.timeout,
-            executable,
-            ..Default::default()
+        let (executable, integrity_failure) = match integrity {
+            IntegrityCheck::Binary(path) => (path, None),
+            IntegrityCheck::InProcess => (base.executable.clone(), None),
+            IntegrityCheck::Failed(reason) => (base.executable.clone(), Some(reason)),
         };
+        let prover_config = ProverConfig { executable, ..base };
 
         let prover = ProverFactory::create(prover_kind, prover_config)
             .context("Failed to create prover backend")?;
@@ -652,7 +790,15 @@ impl ProverDispatcher {
         let prover_started = Instant::now();
         // A parse that yields nothing is invalid input too: exported, it is an
         // empty file, which some backends accept as proved.
-        let parsed = match prover.parse_string(content).await {
+        let (content, parse_result) = match source {
+            ProofSource::Content(text) => (text.to_string(), prover.parse_string(text).await),
+            ProofSource::File(path) => match crate::provers::bounded_read_proof_file(path).await {
+                Ok(text) => (text, prover.parse_file(path.to_path_buf()).await),
+                Err(e) => (String::new(), Err(e.context("Failed to read proof file"))),
+            },
+        };
+        let content = content.as_str();
+        let parsed = match parse_result {
             Ok(s) if parsed_nothing(&s) && !content.trim().is_empty() => Err((
                 ProverOutcome::InvalidInput {
                     reason: EMPTY_PARSE_REASON.to_string(),
@@ -692,21 +838,24 @@ impl ProverDispatcher {
                     elapsed_ms,
                     obligation_class,
                 );
-                return Ok(DispatchResult {
-                    verified: false,
-                    trust_level: TrustLevel::Level1,
-                    provers_used: vec![format!("{:?}", prover_kind)],
-                    proof_time_ms: elapsed_ms,
-                    goals_remaining: 0,
-                    axiom_report: None,
-                    certificate_hash: None,
-                    message: format!("Parse failure: {}", reason),
-                    cross_checked: false,
-                    outcome,
-                    diagnostics,
-                    needs_review: false,
-                    arbitration: None,
-                });
+                return Ok((
+                    DispatchResult {
+                        verified: false,
+                        trust_level: TrustLevel::Level1,
+                        provers_used: vec![format!("{:?}", prover_kind)],
+                        proof_time_ms: elapsed_ms,
+                        goals_remaining: 0,
+                        axiom_report: None,
+                        certificate_hash: None,
+                        message: format!("Parse failure: {}", reason),
+                        cross_checked: false,
+                        outcome,
+                        diagnostics,
+                        needs_review: false,
+                        arbitration: None,
+                    },
+                    solver_integrity_ok,
+                ));
             },
         };
 
@@ -744,6 +893,25 @@ impl ProverDispatcher {
         let axiom_report = axiom_usages.as_deref().and_then(reported_axiom_usage);
 
         // Step 6: solver integrity was checked before proving (Step 0).
+        // Hash the binary that ran again (owner ruling 2026-12-07): a binary
+        // swapped after the first hash and left in place fails here. A swap
+        // undone before this hash is not seen; trust in the solver's folder
+        // is an assumption (docs/PROOF-STATUS.adoc).
+        let (solver_integrity_ok, integrity_failure) = match rehash_path {
+            Some(path) if solver_integrity_ok => {
+                match self.check_named_executable(prover_kind, &path) {
+                    IntegrityCheck::Failed(reason) => (
+                        false,
+                        Some(format!(
+                            "{} changed while the prover ran: {reason}",
+                            path.display()
+                        )),
+                    ),
+                    _ => (true, integrity_failure),
+                }
+            },
+            _ => (solver_integrity_ok, integrity_failure),
+        };
 
         // Step 7: Compute trust level
         let trust_factors = TrustFactors {
@@ -774,6 +942,10 @@ impl ProverDispatcher {
         } else {
             format!("Proof verified with {}", trust_level)
         };
+        let message = match integrity_failure {
+            Some(reason) => format!("{message} (solver integrity not verified: {reason})"),
+            None => message,
+        };
 
         let diagnostics = if self.config.diagnostics {
             Some(RunDiagnostics {
@@ -798,21 +970,24 @@ impl ProverDispatcher {
             obligation_class,
         );
 
-        Ok(DispatchResult {
-            verified: verified && meets_minimum,
-            trust_level,
-            provers_used: vec![format!("{:?}", prover_kind)],
-            proof_time_ms: elapsed,
-            goals_remaining: state.goals.len(),
-            axiom_report,
-            certificate_hash: None,
-            message,
-            cross_checked: false,
-            outcome,
-            diagnostics,
-            needs_review: false,
-            arbitration: None,
-        })
+        Ok((
+            DispatchResult {
+                verified: verified && meets_minimum,
+                trust_level,
+                provers_used: vec![format!("{:?}", prover_kind)],
+                proof_time_ms: elapsed,
+                goals_remaining: state.goals.len(),
+                axiom_report,
+                certificate_hash: None,
+                message,
+                cross_checked: false,
+                outcome,
+                diagnostics,
+                needs_review: false,
+                arbitration: None,
+            },
+            solver_integrity_ok,
+        ))
     }
 
     /// Fire a `record_proof_attempt` to VeriSimDB without blocking dispatch.
@@ -852,12 +1027,17 @@ impl ProverDispatcher {
     ) -> Result<DispatchResult> {
         let start = Instant::now();
 
-        // Run primary prover. Its integrity is checked once, before it runs,
-        // and that result is reused below.
+        // Run primary prover. Its integrity is checked before and after it
+        // runs, and that result is reused below.
         let primary_integrity = self.check_integrity(primary_prover).await;
-        let solver_integrity_ok = primary_integrity.passed();
-        let mut primary_result = self
-            .dispatch_checked(primary_prover, content, None, primary_integrity)
+        let (mut primary_result, solver_integrity_ok) = self
+            .dispatch_checked_inner(
+                primary_prover,
+                ProofSource::Content(content),
+                None,
+                primary_integrity,
+                self.base_config(),
+            )
             .await?;
 
         if additional_provers.is_empty() {
@@ -970,8 +1150,13 @@ impl ProverDispatcher {
         // cross-checkers no longer vetoes agreement (it is no-information),
         // but a conclusive disagreement always does. Consumers wanting the
         // fused multi-prover verdict read `arbitration`.
-        primary_result.verified =
-            matches!(arbitration.verified, Some(true)) && primary_result.outcome.is_proved();
+        // The minimum trust level applies here as on the plain path: a result
+        // whose trust falls below it (an unverified solver, say) is not
+        // verified, whatever the provers agreed.
+        let meets_minimum = trust_level >= self.config.min_trust_level;
+        primary_result.verified = matches!(arbitration.verified, Some(true))
+            && primary_result.outcome.is_proved()
+            && meets_minimum;
         primary_result.needs_review = arbitration.needs_review;
 
         if cross_checked {
@@ -983,6 +1168,11 @@ impl ProverDispatcher {
             } else if arbitration.suspect_premises {
                 "Premises flagged inconsistent by a cross-checker — result withheld for review"
                     .to_string()
+            } else if !meets_minimum {
+                format!(
+                    "Proof cross-checked by {} prover(s), but trust level {} does not meet minimum {}",
+                    confirming_count, trust_level, self.config.min_trust_level
+                )
             } else {
                 format!(
                     "Proof cross-checked by {} prover(s) with {}",
@@ -998,15 +1188,23 @@ impl ProverDispatcher {
     /// Dispatch a proof through Chapel's parallel prover search (L2 Wave 1).
     ///
     /// With `--features chapel` **and** the Chapel runtime available, fans out
-    /// to up to 30 prover backends in parallel via the Zig FFI bridge and
-    /// returns the first successful result through the standard trust pipeline
-    /// (axiom tracking, integrity check, trust-level scoring).
+    /// in parallel via the Zig FFI bridge to the Chapel provers whose binary
+    /// passes the integrity gate, and returns the first successful result
+    /// through the standard trust pipeline (axiom tracking, integrity check,
+    /// trust-level scoring).
+    ///
+    /// The gate runs before the search (owner ruling 2026-12-07, pass pinned
+    /// paths in): Chapel gets each verified binary's path and runs exactly
+    /// that path, never one it finds on PATH, and a prover that fails the gate
+    /// is left out. After the run the winner's binary is hashed again at the
+    /// path Chapel ran; a mismatch caps the result as unverified.
     ///
     /// Falls back to sequential `verify_proof` (with `select_prover` heuristic)
     /// when:
     /// - the `chapel` Cargo feature is not compiled in, or
     /// - `ChapelParallelSearch::new()` reports the runtime unavailable, or
-    /// - the parallel search returns a non-verified result (so the caller
+    /// - no Chapel prover passes the integrity gate, or
+    /// - the parallel search returns no winner it pinned (so the caller
     ///   still gets a real pipeline answer rather than a bare failure).
     ///
     /// The trust level for a Chapel-parallel win is computed as a single
@@ -1035,6 +1233,21 @@ impl ProverDispatcher {
                 return self.verify_proof(fallback_kind, content).await;
             }
 
+            // Gate first: only a prover whose binary matches its pin runs,
+            // and Chapel runs it at the verified path.
+            let mut pinned = Vec::new();
+            for kind in CHAPEL_PROVERS {
+                if let IntegrityCheck::Binary(path) = self.check_integrity(kind).await {
+                    pinned.push((kind, path));
+                }
+            }
+            if pinned.is_empty() {
+                info!("No Chapel prover passed the integrity gate; sequential fallback");
+                let fallback_kind = Self::select_prover(content, None);
+                return self.verify_proof(fallback_kind, content).await;
+            }
+            let chapel = chapel.with_pinned(pinned.clone());
+
             let start = Instant::now();
             let timeout = std::time::Duration::from_secs(self.config.timeout);
 
@@ -1056,11 +1269,19 @@ impl ProverDispatcher {
                 return self.verify_proof(fallback_kind, content).await;
             }
 
-            let winning_kind: ProverKind = parallel
-                .prover_name
-                .as_deref()
-                .and_then(|n| n.parse().ok())
-                .unwrap_or_else(|| Self::select_prover(content, None));
+            // The winner must be a prover this search pinned. A winner the
+            // bridge cannot name as one is never attributed to a guess.
+            let Some((winning_kind, winning_path)) = parallel
+                .prover_kind
+                .and_then(|kind| pinned.iter().find(|(k, _)| *k == kind).cloned())
+            else {
+                warn!(
+                    "Chapel reported a winner it did not pin ({:?}); sequential fallback",
+                    parallel.prover_name
+                );
+                let fallback_kind = Self::select_prover(content, None);
+                return self.verify_proof(fallback_kind, content).await;
+            };
 
             let axiom_usages = if self.config.track_axioms {
                 Some(AxiomTracker::new().scan(winning_kind, content))
@@ -1080,16 +1301,11 @@ impl ProverDispatcher {
 
             let axiom_report = axiom_usages.as_deref().and_then(reported_axiom_usage);
 
-            // Chapel ran the provers itself, by name from PATH, so this check
-            // comes after the run and cannot hand Chapel the verified path.
-            // Open gap: see PROOF-STATUS R1.
-            let solver_integrity_ok = match self.integrity_checker {
-                Some(ref checker) => {
-                    let reports = checker.verify_for(winning_kind).await;
-                    integrity_gate(Some(&reports), winning_kind)
-                },
-                None => integrity_gate(None, winning_kind),
-            };
+            // Hash the winner again at the path Chapel ran: a binary swapped
+            // after the gate and before or during the run fails here.
+            let solver_integrity_ok = self
+                .check_named_executable(winning_kind, &winning_path)
+                .passed();
 
             let trust_factors = TrustFactors {
                 prover: winning_kind,
@@ -1371,6 +1587,187 @@ mod tests {
         Ok(())
     }
 
+    /// Owner ruling 2026-12-07 (re-hash after the run): the gate hashes the
+    /// binary before it runs and again after. A binary swapped between the
+    /// two hashes, here by the fake itself, the way another user with write
+    /// access to its folder could, leaves the result capped at Level1, on
+    /// the plain and the cross-checked path alike.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_binary_swapped_during_the_run_is_not_verified() -> Result<()> {
+        use crate::integrity::solver_integrity::{SolverManifest, SolverManifestEntry};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let z3 = dir.path().join("z3");
+        // The fake reads its input, replaces its own file by rename (the
+        // shell keeps reading the old one), and answers `unsat`.
+        let script = "#!/bin/sh\ncat > /dev/null\n\
+                      cp \"$0\" \"$0.new\" && echo '# swapped' >> \"$0.new\" && mv \"$0.new\" \"$0\"\n\
+                      echo unsat\n";
+        let manifest = |hash: String| SolverManifest {
+            solvers: std::collections::HashMap::from([(
+                "z3".to_string(),
+                SolverManifestEntry {
+                    version: "test".to_string(),
+                    shake3_512: hash,
+                    path: z3.display().to_string(),
+                    fallback_paths: vec![],
+                    components: vec![],
+                },
+            )]),
+        };
+        let content = "(declare-const x Int)\n(assert (> x x))\n(check-sat)\n";
+
+        for cross_checked in [false, true] {
+            std::fs::write(&z3, script)?;
+            std::fs::set_permissions(&z3, std::fs::Permissions::from_mode(0o755))?;
+            let pinned = IntegrityChecker::compute_shake3_512(&z3)?;
+            let dispatcher = ProverDispatcher::new()
+                .with_integrity_checker(IntegrityChecker::new(manifest(pinned.clone())));
+            let result = if cross_checked {
+                dispatcher
+                    .verify_proof_cross_checked(ProverKind::Z3, content, &[ProverKind::Z3])
+                    .await?
+            } else {
+                dispatcher.verify_proof(ProverKind::Z3, content).await?
+            };
+            assert_ne!(
+                IntegrityChecker::compute_shake3_512(&z3)?,
+                pinned,
+                "the fake did not swap itself: {result:?}"
+            );
+            assert!(
+                !result.verified,
+                "cross_checked={cross_checked}: {result:?}"
+            );
+            assert_eq!(
+                result.trust_level,
+                TrustLevel::Level1,
+                "cross_checked={cross_checked}: {result:?}"
+            );
+            if !cross_checked {
+                assert!(
+                    result.message.contains("changed while the prover ran"),
+                    "{result:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A fake `z3` that records it ran in `marker` and answers `unsat`.
+    #[cfg(unix)]
+    fn fake_z3(dir: &std::path::Path, name: &str, marker: &std::path::Path) -> Result<PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let sub = dir.join(name);
+        std::fs::create_dir_all(&sub)?;
+        let z3 = sub.join("z3");
+        std::fs::write(
+            &z3,
+            format!(
+                "#!/bin/sh\ncat > /dev/null\necho ran > '{}'\necho unsat\n",
+                marker.display()
+            ),
+        )?;
+        std::fs::set_permissions(&z3, std::fs::Permissions::from_mode(0o755))?;
+        Ok(z3)
+    }
+
+    /// Owner rulings 2026-12-07 (route the CLI through the dispatcher;
+    /// accept `--executable` only if its hash matches): a caller's file and
+    /// configuration go through the gate. A caller-chosen binary runs, but
+    /// counts as verified only when it matches the prover's pin; otherwise
+    /// the result is capped at Level1 and the message says why.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_callers_executable_counts_only_when_it_matches_the_pin() -> Result<()> {
+        use crate::integrity::solver_integrity::{SolverManifest, SolverManifestEntry};
+
+        let dir = tempfile::tempdir()?;
+        let marker = dir.path().join("ran");
+        let pinned = fake_z3(dir.path(), "pinned", &marker)?;
+        let manifest = SolverManifest {
+            solvers: std::collections::HashMap::from([(
+                "z3".to_string(),
+                SolverManifestEntry {
+                    version: "test".to_string(),
+                    shake3_512: IntegrityChecker::compute_shake3_512(&pinned)?,
+                    path: pinned.display().to_string(),
+                    fallback_paths: vec![],
+                    components: vec![],
+                },
+            )]),
+        };
+        let dispatcher =
+            ProverDispatcher::new().with_integrity_checker(IntegrityChecker::new(manifest));
+        let proof = dir.path().join("p.smt2");
+        std::fs::write(
+            &proof,
+            "(declare-const x Int)\n(assert (> x x))\n(check-sat)\n",
+        )?;
+        let base = |exe: &std::path::Path| ProverConfig {
+            timeout: 30,
+            executable: exe.to_path_buf(),
+            ..ProverConfig::default()
+        };
+
+        // The same bytes at another path match the pin.
+        let copy = fake_z3(dir.path(), "copy", &marker)?;
+        let result = dispatcher
+            .verify_with_config(ProverKind::Z3, ProofSource::File(&proof), base(&copy))
+            .await?;
+        assert!(marker.exists(), "{result:?}");
+        assert!(result.verified, "{result:?}");
+        assert!(result.trust_level > TrustLevel::Level1, "{result:?}");
+
+        // Other bytes run, but are not verified, and the message says why.
+        std::fs::remove_file(&marker)?;
+        let other = fake_z3(dir.path(), "other", &dir.path().join("other-ran"))?;
+        let result = dispatcher
+            .verify_with_config(ProverKind::Z3, ProofSource::File(&proof), base(&other))
+            .await?;
+        assert!(dir.path().join("other-ran").exists(), "{result:?}");
+        assert!(!result.verified, "{result:?}");
+        assert_eq!(result.trust_level, TrustLevel::Level1, "{result:?}");
+        assert!(
+            result.message.contains("does not match the pin"),
+            "{result:?}"
+        );
+
+        // With no executable named, the pinned binary runs.
+        let result = dispatcher
+            .verify_with_config(
+                ProverKind::Z3,
+                ProofSource::File(&proof),
+                ProverConfig {
+                    timeout: 30,
+                    ..ProverConfig::default()
+                },
+            )
+            .await?;
+        assert!(marker.exists(), "{result:?}");
+        assert!(result.trust_level > TrustLevel::Level1, "{result:?}");
+        Ok(())
+    }
+
+    /// Without a checker every result is capped, and the message says so.
+    #[tokio::test]
+    async fn without_a_manifest_the_message_says_why() -> Result<()> {
+        let dispatcher = ProverDispatcher::new();
+        let content = "region P { x: f32 } [4]\nregion.get P[0] .x\n";
+        let result = dispatcher
+            .verify_with_config(
+                ProverKind::TypedWasm,
+                ProofSource::Content(content),
+                ProverConfig::default(),
+            )
+            .await?;
+        assert_eq!(result.trust_level, TrustLevel::Level1, "{result:?}");
+        assert!(result.message.contains("no solver manifest"), "{result:?}");
+        Ok(())
+    }
+
     /// Owner ruling 2026-12-07 (gate on echidna itself): a backend that runs
     /// no external binary passes the gate only when the running echidna
     /// binary matches the manifest's `echidna` entry. That entry does not
@@ -1414,19 +1811,19 @@ mod tests {
             pinned.check_integrity(ProverKind::TypedWasm).await,
             IntegrityCheck::InProcess
         );
-        assert_eq!(
+        assert!(matches!(
             pinned.check_integrity(ProverKind::Z3).await,
-            IntegrityCheck::Failed
-        );
+            IntegrityCheck::Failed(_)
+        ));
         let result = pinned.verify_proof(ProverKind::TypedWasm, content).await?;
         assert!(result.verified, "{result:?}");
         assert!(result.trust_level > TrustLevel::Level1, "{result:?}");
 
         let unpinned = dispatcher("PLACEHOLDER_COMPUTE_ON_FIRST_RUN".to_string());
-        assert_eq!(
+        assert!(matches!(
             unpinned.check_integrity(ProverKind::TypedWasm).await,
-            IntegrityCheck::Failed
-        );
+            IntegrityCheck::Failed(_)
+        ));
         let result = unpinned
             .verify_proof(ProverKind::TypedWasm, content)
             .await?;
@@ -1759,5 +2156,119 @@ mod tests {
             result.is_ok(),
             "dispatch must complete even with unreachable VeriSim writer"
         );
+    }
+
+    /// Owner ruling 2026-12-07 (pass pinned paths in): the Chapel route runs
+    /// only binaries that passed the integrity gate, at the verified path,
+    /// never a `z3` it finds on PATH; a tampered binary is left out and the
+    /// result does not count. Runs in a child process, which gets a PATH
+    /// holding only a decoy `z3` before the Chapel runtime starts.
+    #[cfg(all(feature = "chapel", echidna_chapel_real, target_os = "linux"))]
+    #[tokio::test]
+    async fn chapel_dispatch_runs_only_pinned_binaries() -> Result<()> {
+        use crate::integrity::solver_integrity::{SolverManifest, SolverManifestEntry};
+        use std::os::unix::fs::PermissionsExt;
+
+        const CHILD: &str = "ECHIDNA_CHAPEL_DISPATCH_CHILD";
+        const DIR: &str = "ECHIDNA_CHAPEL_DISPATCH_DIR";
+        let content = "(declare-const x Int)\n(assert (> x x))\n(check-sat)\n";
+        // A fake z3 that records it ran in `<dir>/<mark>`. It drains its
+        // stdin first, as Z3 does (the sequential backend writes to it).
+        let fake = |dir: &std::path::Path, mark: &str| -> Result<PathBuf> {
+            std::fs::create_dir_all(dir)?;
+            let z3 = dir.join("z3");
+            std::fs::write(
+                &z3,
+                format!(
+                    "#!/bin/sh\n/bin/cat > /dev/null\necho ran > '{}'\necho unsat\n",
+                    dir.join(mark).display()
+                ),
+            )?;
+            std::fs::set_permissions(&z3, std::fs::Permissions::from_mode(0o755))?;
+            Ok(z3)
+        };
+
+        if let Some(root) = std::env::var_os(CHILD).and(std::env::var_os(DIR)) {
+            let root = PathBuf::from(root);
+            let pinned = fake(&root.join("pinned"), "ran")?;
+            let decoy_mark = root.join("on-path").join("ran");
+            let manifest = |hash: String| SolverManifest {
+                solvers: std::collections::HashMap::from([(
+                    "z3".to_string(),
+                    SolverManifestEntry {
+                        version: "test".to_string(),
+                        shake3_512: hash,
+                        path: pinned.display().to_string(),
+                        fallback_paths: vec![],
+                        components: vec![],
+                    },
+                )]),
+            };
+
+            // Pinned: Chapel runs the verified path, and the result counts.
+            let hash = IntegrityChecker::compute_shake3_512(&pinned)?;
+            let dispatcher = ProverDispatcher::new()
+                .with_integrity_checker(IntegrityChecker::new(manifest(hash.clone())));
+            let result = dispatcher.verify_proof_parallel(content).await?;
+            assert!(
+                pinned.with_file_name("ran").exists(),
+                "the pinned z3 did not run: {result:?}"
+            );
+            assert!(
+                !decoy_mark.exists(),
+                "Chapel ran the z3 on PATH: {result:?}"
+            );
+            assert!(
+                result
+                    .message
+                    .starts_with("Chapel parallel proof verified by Z3"),
+                "the Chapel route did not decide: {result:?}"
+            );
+            assert_eq!(result.provers_used, vec!["Z3".to_string()], "{result:?}");
+            assert!(
+                result.verified && result.trust_level > TrustLevel::Level1,
+                "{result:?}"
+            );
+            std::fs::remove_file(pinned.with_file_name("ran"))?;
+
+            // Tampered after pinning: Chapel leaves it out, and the
+            // sequential fallback does not count either.
+            let tampered = fake(&root.join("pinned"), "tampered")?;
+            assert_ne!(IntegrityChecker::compute_shake3_512(&tampered)?, hash);
+            let result = dispatcher.verify_proof_parallel(content).await?;
+            assert!(
+                !tampered.with_file_name("tampered").exists(),
+                "the tampered z3 ran: {result:?}"
+            );
+            assert!(!result.verified, "{result:?}");
+            assert_eq!(result.trust_level, TrustLevel::Level1, "{result:?}");
+            println!("ECHIDNA_CHAPEL_DISPATCH_PROBE_COMPLETED");
+            return Ok(());
+        }
+
+        let root = tempfile::tempdir()?;
+        let decoy = fake(&root.path().join("on-path"), "ran")?;
+        // A working `which` beside the decoy, so a PATH lookup would find
+        // the decoy (the pre-2026-12-07 Chapel route did exactly that).
+        std::os::unix::fs::symlink(which::which("which")?, decoy.with_file_name("which"))?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "dispatch::tests::chapel_dispatch_runs_only_pinned_binaries",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(DIR, root.path())
+            .env("PATH", decoy.parent().unwrap())
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("ECHIDNA_CHAPEL_DISPATCH_PROBE_COMPLETED"),
+            "child failed ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
     }
 }

@@ -5,10 +5,8 @@
 
 use super::*;
 use crate::output::OutputFormatter;
-use anyhow::{Context, Result};
-use echidna::{
-    diagnostics::proof_failure::diagnose_from_outcome, provers::ProverBackend, ProverKind,
-};
+use anyhow::Result;
+use echidna::{diagnostics::proof_failure::diagnose_from_outcome, ProverKind};
 use std::path::PathBuf;
 use tracing::info;
 
@@ -29,7 +27,7 @@ pub(crate) async fn prove_command(
     info!("Starting proof for: {}", file.display());
 
     let kind = detect_prover(prover_kind, &file)?;
-    let config = create_config(
+    let config = dispatch_config(
         kind,
         timeout,
         neural,
@@ -38,48 +36,22 @@ pub(crate) async fn prove_command(
         project_root,
         &sandbox,
     )?;
-    let prover = echidna::provers::ProverFactory::create(kind, config)
-        .context("Failed to create prover backend")?;
-
-    let pb = create_progress_bar("Parsing proof file...");
-    let state = prover
-        .parse_file(file.clone())
-        .await
-        .context("Failed to parse proof file")?;
-
-    pb.set_message("Verifying proof...");
-    let result = prover
-        .verify_proof(&state)
-        .await
-        .context("Failed to verify proof")?;
-    pb.finish_and_clear();
-
-    if result {
-        formatter.success(&format!(
-            "✓ Proof verified successfully for {}",
-            file.display()
-        ))?;
-        formatter.output_proof_state(&state)?;
-    } else {
-        formatter.error(&format!(
-            "✗ Proof verification failed for {}",
-            file.display()
-        ))?;
-        formatter.output_proof_state(&state)?;
-        if diagnose {
-            emit_diagnostic(kind, &*prover, &state, formatter).await;
-        }
-        std::process::exit(1);
-    }
-
-    Ok(())
+    let labels = RunLabels {
+        progress: "Proving...",
+        ok: &format!("Proof verified for {}", file.display()),
+        failed: &format!("Proof not verified for {}", file.display()),
+    };
+    dispatch_and_report(kind, &file, timeout, config, labels, diagnose, formatter).await
 }
 
 /// `echidna prove --output json`: print one `echidna.prove.result/1` object.
 ///
-/// Every failure, including a missing backend or unreadable file, becomes an
-/// `error` result rather than a non-JSON message. Exits 0 when the status is
-/// `verified` and 1 otherwise. With `--diagnose`, the diagnostic report for a
+/// The check runs through the dispatcher, as `prove` does, so the solver
+/// integrity gate and the trust level apply: a goal the prover proved that
+/// falls below the minimum trust level is `unknown`, and `trust.level`
+/// carries the level. Every failure, including a missing backend or
+/// unreadable file, becomes an `error` result rather than a non-JSON
+/// message. Exits 0 when the status is `verified` and 1 otherwise. With `--diagnose`, the diagnostic report for a
 /// non-verified run goes to stderr.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prove_json_command(
@@ -107,7 +79,7 @@ pub(crate) async fn prove_json_command(
             emit_prove_result(&r);
         },
     };
-    let backend = match create_config(
+    let config = match dispatch_config(
         kind,
         timeout,
         neural,
@@ -115,19 +87,16 @@ pub(crate) async fn prove_json_command(
         library,
         project_root,
         &sandbox,
-    )
-    .and_then(|config| {
-        echidna::provers::ProverFactory::create(kind, config)
-            .context("Failed to create prover backend")
-    }) {
-        Ok(b) => b,
+    ) {
+        Ok(config) => config,
         Err(e) => {
             let r = prove_contract::result_from_error(Some(kind), &goal, &e, since(start));
             emit_prove_result(&r);
         },
     };
 
-    let (result, outcome) = prove_contract::run_detailed(kind, &*backend, &file).await;
+    let (result, outcome) =
+        prove_contract::run_dispatched(&cli_dispatcher(timeout), kind, &file, config).await;
     if let (true, Some(outcome)) = (diagnose && result.status != ProveStatus::Verified, outcome) {
         eprintln!("--- Proof Failure Diagnostic ---");
         eprintln!("{}", diagnose_from_outcome(kind, &outcome).display());
@@ -155,25 +124,13 @@ pub(crate) fn emit_prove_result(result: &echidna::prove_contract::ProveResult) -
     });
 }
 
-/// Run `check()` on the prover and display a structured diagnostic report.
-///
-/// Called after a failed `verify_proof()` when `--diagnose` is active.
-/// Uses the richer `ProverOutcome` returned by `check()` to produce an
-/// actionable report via `diagnose_from_outcome`.
-pub(crate) async fn emit_diagnostic(
+/// Display the structured diagnostic report for a dispatch outcome.
+pub(crate) fn emit_outcome_diagnostic(
     kind: ProverKind,
-    prover: &dyn ProverBackend,
-    state: &echidna::core::ProofState,
+    outcome: &echidna::provers::ProverOutcome,
     formatter: &OutputFormatter,
 ) {
-    let outcome = match prover.check(state).await {
-        Ok(o) => o,
-        Err(e) => {
-            let _ = formatter.error(&format!("[diagnose] could not run check(): {}", e));
-            return;
-        },
-    };
-    let report = diagnose_from_outcome(kind, &outcome);
+    let report = diagnose_from_outcome(kind, outcome);
     let _ = formatter.info("\n--- Proof Failure Diagnostic ---");
     let _ = formatter.info(&report.display());
 }
