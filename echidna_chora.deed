@@ -66,6 +66,14 @@
                    :since "2026-03-16"
                    :note "trust-hardened neurosymbolic theorem prover; proving core of the hyperpolymath estate")))
 
+  (proof-scope :corpora ("proofs/"
+                         "training_data/"
+                         "tests/corpus_fixtures/"
+                         "tests/live_goals/"
+                         "tests/chapel_fixtures/"
+                         "examples/")
+               :reason "Material that exercises the provers echidna drives, outside PROOF-POLICY 3. Obligations are meta-checker/, verification/ and src/abi/, listed in docs/PROOF-STATUS.adoc; tests/abi/ holds controls for the ABI gate and is not a corpus.")
+
   (ecosystem :project "echidna"
              :ecosystem "hyperpolymath"
              :position-type "component"
