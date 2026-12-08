@@ -88,9 +88,24 @@ headless, isolated, pinned run). Always write the `+PWG-+` prefix.
 |`+3+`
 |`+false+`
 |*Agda*: source, `+proven+`, `+AGDA-VERIFIED+`, hosted run
-https://github.com/hyperpolymath/echidna/actions/runs/42551607796[42551607796]
-on `+2ab7574+`. *Rocq*: `+open+`, `+BRIDGE-PENDING+`, no receipt. *Lean*:
-`+open+`, `+BRIDGE-PENDING+`, no receipt. Owes both recheck legs (§8.4.1).
+https://github.com/hyperpolymath/echidna/actions/runs/48011213527[48011213527]
+on `+e311f585+`, recorded in the §8.5.1 receipt. *Rocq*: `+open+`,
+`+BRIDGE-PENDING+`, no receipt. *Lean*: `+open+`, `+BRIDGE-PENDING+`, no
+receipt. Owes both recheck legs (§8.4.1).
+
+|Proof composition, `+meta-checker/src/Echidna/Composition.agda+` (R6)
+|`+3+`
+|`+false+`
+|*Agda*: source, `+proven+`, `+AGDA-VERIFIED+`, the same run and receipt.
+*Rocq*: `+open+`, `+BRIDGE-PENDING+`, no receipt. *Lean*: `+open+`,
+`+BRIDGE-PENDING+`, no receipt. Owes both recheck legs (§8.4.1).
+
+|Speculative parallel search, `+meta-checker/src/Echidna/ParallelSoundness.agda+` (R13)
+|`+3+`
+|`+false+`
+|*Agda*: source, `+proven+`, `+AGDA-VERIFIED+`, the same run and receipt.
+*Rocq*: `+open+`, `+BRIDGE-PENDING+`, no receipt. *Lean*: `+open+`,
+`+BRIDGE-PENDING+`, no receipt. Owes both recheck legs (§8.4.1).
 |===
 
 Grades are derived from receipts, never asserted, and are never flattened into
@@ -98,8 +113,8 @@ a percentage. See R5 and R6.
 
 === Census of theory theorems (`+PROOF-POLICY+` §8.5)
 
-Denominator: the fifteen theory theorems, ten in `+Receipt.agda+` (R11) and five in
-`+Composition.agda+` (R6). In `+Receipt.agda+` The file has 18 top-level
+Denominator: the twenty-four theory theorems, ten in `+Receipt.agda+` (R11), five in
+`+Composition.agda+` (R6) and nine in `+ParallelSoundness.agda+` (R13). In `+Receipt.agda+` The file has 18 top-level
 proof declarations; three are inhabitation witnesses
 (`+warrant-elsewhere+`, `+receipt-in-sharpened-frame+`,
 `+one-passing-sample+`) and five are projections, aliases or pairings of
@@ -107,54 +122,85 @@ other results (`+postulates-name-an-axiom+`, `+discharge-postulates+`,
 `+proven-in-sharpened-frame+`, `+coarse-yet-sharpened+`,
 `+warrant-and-receipt+`). Those eight are not graded. `+Composition.agda+`'s five are
 `+cut+`, `+explosion+`, `+compose-realised+`, `+detector-cannot-miss+` and
-`+detector-must-flag+`.
+`+detector-must-flag+`. `+ParallelSoundness.agda+`'s nine are its two layer-A
+results and its seven race-protocol results; `+race-agrees+` and
+`+race-agrees-sound+` are the two directions of one property. Its lemmas and
+its executable examples are not graded.
 
-[width="100%",cols="34%,12%,12%,14%,14%,14%",options="header"]
+Each theorem has a claim id with one prefix per module: `+RCP-+` for
+`+Receipt.agda+`, `+CMP-+` for `+Composition.agda+` and `+PAR-+` for
+`+ParallelSoundness.agda+` (owner ruling 2026-12-07).
+An id names one property and stays with it when ledger rows are renumbered;
+Mathesis cites it as `+hyperpolymath/echidna#<id>+`. Ids are never reused.
+
+[width="100%",cols="9%,31%,11%,11%,14%,12%,12%",options="header"]
 |===
-|Theorem |§5 token |PWG |`+foundation_diverse+` |Rocq leg |Lean leg
+|Id |Theorem |§5 token |PWG |`+foundation_diverse+` |Rocq leg |Lean leg
 
-|`+receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+warrant-not-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+warrant-not-receipt+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-receipt-anywhere+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+receipt′-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+frame-receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+false-sample-rejected+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-free-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-unconditional-postulate-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+no-test-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
-|`+cut+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+explosion+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+compose-realised+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+detector-cannot-miss+` |`+argued+` |ungraded |no |`+open+` |`+open+`
-|`+detector-must-flag+` |`+argued+` |ungraded |no |`+open+` |`+open+`
+|RCP-1 |`+receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-2 |`+warrant-not-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-3 |`+warrant-not-receipt+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-4 |`+no-receipt-anywhere+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-5 |`+receipt′-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-6 |`+frame-receipt-factive+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-7 |`+false-sample-rejected+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-8 |`+no-free-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-9 |`+no-unconditional-postulate-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|RCP-10 |`+no-test-promotion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|CMP-1 |`+cut+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|CMP-2 |`+explosion+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|CMP-3 |`+compose-realised+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|CMP-4 |`+detector-cannot-miss+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|CMP-5 |`+detector-must-flag+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|PAR-1 |`+speculative-sound+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|PAR-2 |`+speculative-complete+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|PAR-3 |`+race-sound+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|PAR-4 |`+winner-stable+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|PAR-5 |`+preempted-inert+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|PAR-6 |`+cancel-after-win+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|PAR-7 |`+race-complete+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|PAR-8 |`+winner-is-first+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
+|PAR-9 |`+race-agrees+`, `+race-agrees-sound+` |`+proven+` |`+PWG-3+` |no |`+open+` |`+open+`
 |===
 
-Census: `+PWG-1+` 0/15, `+PWG-2ii+` 0/15, `+PWG-2i+` 0/15, `+PWG-3+` 10/15,
-ungraded 5/15. The five `+Composition.agda+` theorems stay `+argued+` and
-ungraded until a source-bound receipt covers that module (R6); the cone
-receipt below has `+Receipt.agda+` as its entrypoint only. No result carries `+foundation_diverse+`.
+Census: `+PWG-1+` 0/24, `+PWG-2ii+` 0/24, `+PWG-2i+` 0/24, `+PWG-3+` 24/24,
+ungraded 0/24. No result carries `+foundation_diverse+`. The ceiling is
+`+PWG-3+` while R5's Rocq and Lean legs are `+open+`.
 
-`+PWG-3+` is derived from the receipt
-link:reports/2026-11-09-agda-cone-receipt.json[`+2026-11-09-agda-cone-receipt.json+`]
-(§8.2, §8.4), written by `+scripts/ci/agda-cone-receipt.sh+`:
+==== The §8.5.1 receipt
 
-* Commit `+4c3ea688+`, with no uncommitted change under `+meta-checker/+`.
-  The `+meta-checker/+` sources are identical to `+2ab7574+`.
-* Agda 2.7.0.1, executable SHA-256 `+6de41437…+` (the repository pin), and
-  `+agda-stdlib+` 2.1, archive SHA-256 `+72ca3ea2…+`.
-* Flags `+--safe --without-K --cubical-compatible+`, entrypoint
-  `+src/Echidna/Receipt.agda+`, which the kernel accepted.
-* An import cone of 211 modules, each with its SHA-256: 1 first-party, 202
-  from the standard library and 8 from Agda's built-in library.
-* A comment-aware scan of the cone that is clean. Its only postulates are
-  `+Agda.Primitive+`'s universe-level primitives, which belong to the
-  Agda kernel's trust base.
+link:../verification/receipts/agda_praxis.deed[`+verification/receipts/agda_praxis.deed+`]
+is the `+PROOF-POLICY+` §8.5.1 receipt for all twenty-four claims above, and
+every grade in the table is derived from it. Nothing in it is typed:
+`+scripts/grade-receipt.sh+` generates it with the shared standards generator
+(`+scripts/proof-receipt.sh+`, pinned by commit and digest) from the run
+ledger
+link:../verification/receipts/agda_runs.ledger[`+agda_runs.ledger+`], and the
+pinned standards reader derives each grade from the legs. The Agda leg's
+roots are `+Receipt.agda+`, `+Composition.agda+` and `+ParallelSoundness.agda+`;
+its inputs are their home cone and the library descriptor, and its import is
+the `+agda-stdlib+` cone at the commit in `+meta-checker/agda-stdlib.pin+`,
+which CI checks against the pinned archive's sources.
 
-The `+agda-meta-checker+` job writes the same receipt on every run that
-touches these sources. Any change to a cone file invalidates the grade until
-a fresh receipt is recorded. The ceiling is `+PWG-3+` while R5's Rocq and
-Lean legs are `+open+`.
+* The ledger's one row is the `+agda-meta-checker+` run
+  https://github.com/hyperpolymath/echidna/actions/runs/48011213527[48011213527]
+  on `+main+` at `+e311f585+`: Agda 2.7.0.1 from the pinned release archive,
+  `+--safe --without-K --cubical-compatible+`, entrypoint `+MetaChecker.agda+`,
+  which reported "11 source modules, 11 with fresh interfaces". The receipt's
+  `+:source-commit+` is `+e311f585+`.
+* Every `+agda-meta-checker+` run checks the receipt against the ledger
+  (`+--check+`). A run on `+main+` also prints its ledger row to the job
+  summary; CI never writes to the repository. A row is added by
+  `+bash scripts/grade-receipt.sh --record ROWS+` in a pull request.
+* A change to any file in a leg's inputs or import cone makes the recorded
+  row stale, and `+--check+` then refuses the receipt until a fresh run is
+  recorded. A regression drops the grade.
+* History: until this row, RCP-1 to RCP-10 rested on the JSON cone receipt
+  link:reports/2026-11-09-agda-cone-receipt.json[`+2026-11-09-agda-cone-receipt.json+`]
+  (commit `+4c3ea688+`, entrypoint `+Receipt.agda+` only), and the CMP and
+  PAR claims were `+argued+`. That report stays as a dated record and grades
+  nothing. CI still runs `+scripts/ci/agda-cone-receipt.sh+` for its
+  comment-aware postulate scan.
 
 == Obligations
 
@@ -222,8 +268,9 @@ Before, Coq pinned `+coqtop+` but ran `+coqc+`, HOL Light pinned a
 `+hol_light+` binary but ran `+ocaml+`, and Mizar pinned `+verifier+` but
 ran `+mizf+` first. Still unhashed: the HOL Light sources `+ocaml+` loads,
 and Mizar's `+verifier+`, run from beside `+mizf+`.
-Row stays `+open+` until a Creusot or Verus run on shipped code yields a receipt
-with a commit hash.
+Row stays `+open+` until a Creusot run *and* a Verus run on shipped code each
+yield a receipt with a commit hash. Both are the default Rust toolset (§1.2); one
+leg can be dropped only by a recorded §4 exception, not by the other passing.
 
 *Trust kernel (2026-11-09).* `+compute_trust_level+` exists once, in
 `+crates/echidna-core-creusot+`; `+src/rust/verification/confidence.rs+`
@@ -329,19 +376,20 @@ re-title them; do not count them as evidence.
 |R3. Lean 4 legs: E4-L4 `+ConfidenceLattice.lean+`, E10
 `+ParetoMaximality.lean+` / `+ParetoStrongMaximality.lean+`, E11
 `+IntegrityVerification.lean+`, E13 `+PortfolioCompleteness.lean+`
-|`+open+` (the Lean build passes; the verifier placement is unresolved)
+|`+open+` (the Lean build passes; owner ruling 2026-11-16 splits it by property)
 |*Corrected 2026-11-09.* The 2026-05-18 record (all five failing) is stale.
 https://github.com/hyperpolymath/echidna/actions/runs/42624461538/job/129184535185[Lean 4 (verification)]
 builds all five with `+lake build+` on the pinned `+lean-toolchain+` (4.13.0),
 success, on commit `+a2a8643+` (tree identical to `+main+` `+2ab7574+`). A
 2026-11-09 audit run of `+#print axioms+` over 77 of the 79 theorems found only
 `+propext+`, `+Quot.sound+` and `+Classical.choice+` — no `+sorryAx+`.
-|*Placement is still open.* These statements are about ECHIDNA's own types
-(confidence lattice, Pareto order, integrity, portfolio), so §1 assigns them
-to Idris 2 (or Creusot/Verus on the Rust), not Lean. Calling them "§4
+|*Placement decided 2026-11-16 (split by property).* These statements are about
+ECHIDNA's own types (confidence lattice, Pareto order, integrity, portfolio), so
+§1 does not assign them to Lean. Calling them "§4
 exceptions" is not enough: no §4 exception record (reason, alternative
-considered) exists beside them. Owner call: write the §4 records, or move the
-statements to Idris 2. Being engineering proofs, they carry no PWG (§8.1).
+considered) exists beside them. Owner ruling 2026-11-16: each statement is
+placed by property (see the classification paragraph under R4), not moved
+wholesale. Being engineering proofs, they carry no PWG (§8.1).
 *Audit 2026-11-09.* What the models say about the code, for R1: `+ConfidenceLattice+` matched
 the pre-2026-11-09 trust rule branch for branch and now describes the old
 rule; `+IntegrityVerification+` PI-11 (`+solver_integrity_ok+` iff
@@ -384,7 +432,7 @@ here.
 
 |R4. Agda meta-checker: trust-level order, axiom safety, portfolio, dispatch,
 axiom-tracker completeness, integrity, clamp bounds, receipt/warrant (9 modules)
-|`+proven+`
+|`+proven+` (the modules other than `+Integrity+` and `+ClampTrust+`, which R9 and R10 carry as `+open+`)
 |First-party Agda in `+meta-checker/src/+`, type-checked with the §2.1
 canonical invocation.
 *Current receipt (exact commit):* the scheduled Agda Meta-Checker run
@@ -432,10 +480,13 @@ invalidate its use for that changed source until a fresh check is recorded.
 **Since that receipt,** `+MetaChecker.agda+` changed: it now also imports
 `+Composition+` (R6), so the checked closure is ten modules. The nine modules
 this row covers are unchanged and keep their recorded digests, so the row
-stands for them; the entrypoint's new digest, and R6, are covered only once
-the `+agda-meta-checker+` job, which now prints a source-bound receipt
-(toolchain, flags, library descriptors and every source's SHA-256), has run
-on `+main+`.
+stands for them. The `+agda-meta-checker+` run
+https://github.com/hyperpolymath/echidna/actions/runs/48011213527[48011213527]
+on `+main+` at `+e311f585+` printed a source-bound receipt (toolchain, flags,
+library descriptors and every source's SHA-256) for the whole closure, now
+eleven modules with `+ParallelSoundness+` (R13). That run is the row of the
+§8.5.1 receipt above, which covers R6, R11 and R13; the engineering modules in
+the closure are not graded.
 
 **Correction to the old receipt:** `+916b769+` predates `+Integrity+`,
 `+ClampTrust+` and `+Receipt+`, and its entrypoint omitted
@@ -453,8 +504,29 @@ statement that holds for an arbitrary logic or order, such as E9 composition
 Creusot/Pearlite and Verus (R1). They are not restated in Idris 2: the strict
 §1 ruling that #477 applies retires Idris restatements of Rust behaviour
 (it removes `+TrustKernelMonotonicity.idr+`). Each Agda module retires once its
-Rust contracts carry a receipt. Until then these rows keep their `+proven+`
-token as statements about a model. They carry no PWG.
+Rust contracts carry a receipt. Until then R4 keeps its `+proven+` token, as
+statements about a model, for its modules other than `+Integrity+` and
+`+ClampTrust+`; R9 and R10 carry those two as `+open+`. That token attests
+only that the Agda kernel accepted these statements about a model; it is not
+evidence about the Rust. The design review below shows several of them prove
+less than their names say. Which statements carry forward, and to which home,
+is the per-statement placement; a statement placed `+retire+` counts for nothing
+beyond this Agda check. They carry no PWG.
+
+**Placement by property (owner ruling 2026-11-16).** An earlier ruling moved
+R3, R9 and R10 to Idris 2, which contradicted the paragraph above (Codex on
+#514). The owner resolved it: each statement goes where its property lives.
+A property of one shipped Rust function or type is proved on the Rust with
+Creusot/Pearlite and Verus. A fact about an interface, ABI or wire encoding
+goes to Idris 2. A statement that holds for any implementation stays Agda
+theory. A statement that proves nothing about the system (true by definition,
+an instance of `+cong+`, or a model of behaviour the Rust lacks) retires, with
+its successor named. This applies to R3, R4's engineering modules, R9, R10 and
+the Idris 2 verification corpus. The per-statement placement is
+`link:PROOF-PLACEMENT.adoc[PROOF-PLACEMENT]`: 233 rows, each one statement or a
+named group, each in one area; 92 go to the Rust, 4 to Idris 2 and 31 stay
+Agda theory, and 106 retire. It is a
+placement read from source, not a receipt, and it changes no token here.
 
 **Design review of the statements (2026-11-09, at `+2ab7574+`, before #477
 replaced the trust kernel and retired `+TrustKernelMonotonicity.idr+`):** the kernel accepting a proof
@@ -485,7 +557,7 @@ by changing a token.
   `+clamp-idempotent+`.
 
 |R9. E11 solver-integrity soundness
-|`+proven+`
+|`+open+` (the Agda module checks; owner ruling 2026-11-16 splits it by property)
 |`+meta-checker/src/Echidna/Integrity.agda+`, inside the R4 receipt. States the
 obligation that had no Agda record: verification requires an initialised
 manifest; verification means the recorded digest was matched; a binary with
@@ -511,16 +583,19 @@ comparison, not a machine-checked discrepancy or refinement proof. The Rust
 implementation leg remains open under R1's Creusot obligation.
 
 |R10. ClampTrustBounds
-|`+proven+`
+|`+open+` (the Agda module checks; owner ruling 2026-11-16 splits it by property)
 |`+meta-checker/src/Echidna/ClampTrust.agda+`, inside the R4 receipt. Restates
 the four obligations of `+verification/proofs/idris2/ClampTrustBounds.idr+`
 (bounds, monotonicity, fixed points, and — added — idempotence, i.e. that the
 clamp lands on a real level rather than between two) over the trust-level type
 the gate actually checks.
 |This row establishes finite-order algebra in the Agda model. It does not
-validate the Idris2 file or its correspondence to runtime code. Existing
-Idris2 interface and engineering checks remain active under §1; their
-receipt status is R2. Monotonicity here is by step lemma plus transitivity,
+validate the Idris2 file or its correspondence to runtime code. The Idris 2
+file states bounds, monotonicity and fixed points of a `+Nat -> TrustLevel+`
+clamp, which the Rust does not have (R2 audit), so those statements are not
+evidence for the Rust `+clamp_trust+` and do not count under R2. Under the
+2026-11-16 split they retire, with the Rust `+clamp_trust+` contract below as
+their successor. Monotonicity here is by step lemma plus transitivity,
 rather than the Idris2 file's decision table.
 **Model and code differ:** the Rust has
 `+echidna_core_creusot::clamp_trust(level, min_level, max_level)+`
@@ -574,8 +649,8 @@ library, no Mathlib) and Rocq where transport fails. Each leg records its
 route, §5 token, §2.2 state and receipt in the PWG table.
 
 |R6. E9 "proof composition soundness"
-|`+argued+` until the `+agda-meta-checker+` job prints a source-bound receipt
-for this module on `+main+`
+|`+proven+`, `+PWG-3+` (CMP-1 to CMP-5), from the §8.5.1 receipt of run
+48011213527 on `+main+` at `+e311f585+`
 |`+meta-checker/src/Echidna/Composition.agda+`, imported by
 `+MetaChecker.agda+` and so inside the `+agda-meta-checker+` closure (pinned
 Agda 2.7.0.1, canonical flags).
@@ -590,10 +665,29 @@ check is load-bearing), `+compose-realised+`, and `+detector-must-flag+`
 for every inconsistent composition; without decidability only
 `+detector-cannot-miss+`, a double negation, holds). Type-checked locally
 under the canonical flags (Agda 2.6.3, not the pinned toolchain, so not a
-receipt). No
+receipt); since 2026-12-08 the pinned run 48011213527 is its receipt. No
 Rust code composes proofs, so no implementation is claimed. The two corpus
 files stay in `+proofs/agda/+` as fixtures, with headers saying what they
 show. Rocq/Lean rechecks (§2): not started.
+
+|R13. Speculative parallel proof search: aggregation and race protocol
+|`+proven+`, `+PWG-3+` (PAR-1 to PAR-9), from the §8.5.1 receipt of run
+48011213527 on `+main+` at `+e311f585+`
+|`+meta-checker/src/Echidna/ParallelSoundness.agda+`, imported by
+`+MetaChecker.agda+` and so inside the `+agda-meta-checker+` closure (pinned
+Agda 2.7.0.1, agda-stdlib 2.1, canonical flags). Theory, by owner ruling
+2026-12-07: a model of the speculative search protocol over every schedule,
+not a proof about the Chapel code. Layer A proves the any-true aggregation
+sound and complete; layer B proves, for every schedule and any winner index,
+that the winner really succeeded, never changes, is the first successful
+prover to reach the CAS, and exists whenever a success finishes, and that a
+preempted prover is inert.
+|Moved 2026-12-07 from `+proofs/agda/+`, where it was a fixture checked by
+`+just proofs-agda+` on apt Agda 2.6.3 and stdlib 1.7.3, with no row and no
+receipt. It checks unchanged under the pinned toolchain. What it assumes about
+Chapel is the standing assumption *Chapel's atomics and `+coforall+`* below;
+that the model matches `+parallelProofSearchSpeculativeTelemetry+` is
+argued, not proved. Rocq/Lean rechecks (§2): not started.
 
 |===
 
@@ -632,7 +726,7 @@ missing until 2026-11-09. All three are `+open+`.
 |===
 |Leg |Tool and digest |How CI installs it |Why not Guix or the container |State
 
-|R4, R11 (Agda)
+|R4, R6, R11, R13 (Agda)
 |Agda 2.7.0.1, archive SHA-256
 `+975b515a14877ab6bce5bfc641e16c4a3ee52ca5d7f846577dee80aa2145db8a+`; agda-stdlib 2.1, archive SHA-256 `+72ca3ea25094efa0439e106f0d949330414232ec4cc5c3c3316e7e70dd06d431+`
 |`+scripts/ci/setup-agda.sh+` downloads both GitHub release archives, checks
@@ -677,7 +771,7 @@ material for a multi-prover system and are outside this policy.`"
 So the sixteen `+proofs/<prover>/+` directories and `+training_data/+` carry no
 row. They exercise parsers and backends. Listing them is deliberate: an absent
 row should read as *out of policy*, not *forgotten*. The same holds for
-`+archive/logtalk/+` (dead, quarantined) and for `+echidna-playground/+`.
+`+echidna-playground/+`.
 
 R6 used to cite a corpus artefact as covering a real obligation. It now cites
 `+meta-checker/src/Echidna/Composition.agda+`, and both corpus files say in
@@ -711,6 +805,17 @@ with, not that it is correct.
 is invisible to the proof result. Fine for a learning loop, and precisely why
 it must never become a dependency of one.
 
+|Chapel's atomics and `+coforall+`
+|`+argued+`
+|R13 models the speculative search protocol, so it assumes what the model
+leaves out (the *Assumed boundary* in `+ParallelSoundness.agda+`'s header).
+Chapel's atomics are sequentially consistent, its default memory order, so
+the CAS and the cancel write are linearisable and every run is some schedule
+the model covers. `+tryProver+` returns `+success = false+` once it observes
+the cancel token and otherwise reports its outcome. `+coforall+` joins every
+task before the winner is read. Whether a reported success means the proof
+really checks is the dispatcher's job, not R13's.
+
 |===
 
 == What this file does not do
@@ -720,11 +825,17 @@ mean "ECHIDNA is verified" — it would mean one named obligation was discharged
 by one named tool with its boundary written down. Nothing here vouches for a
 prover backend's own soundness.
 
-The `+proven+` rows — R2, R4, R9, R10, R11 — each name the kernel, the
-receipt and the limit that qualify them (R2 the receipt-time escape-hatch
-audit, R4 the `+UnsupportedIndexedMatch+` caveat, R9 the digest-level scope).
-R3 stays `+open+`: its Lean build passes, but Lean is not the verifier §1
-assigns to those statements until the placement is decided. Only theory theorems are graded (§8.1): R11 is at
+The `+proven+` rows — R2, R4 (less `+Integrity+` and `+ClampTrust+`), R6, R11, R13 — each name the kernel, the receipt and the
+limit that qualify them (R2 the receipt-time escape-hatch audit, and the fresh
+receipt that `+NatLte+` totality still needs; R4 the
+`+UnsupportedIndexedMatch+` caveat). R9 and R10 are engineering properties of
+ECHIDNA's own types. Owner ruling 2026-11-16 places each of their statements by
+property (see the classification paragraph under R4), so their Agda checks do
+not carry `+proven+`. A row closes when each surviving statement has a receipt
+in its home; a statement placed `+retire+` closes through its recorded
+retirement and its named successor, never through a receipt.
+R3 stays `+open+`: its Lean build passes, but Lean is not a verifier §1
+assigns to those statements; the 2026-11-16 split gives each its home. Only theory theorems are graded (§8.1): R6, R11 and R13 are at
 `+PWG-3+`; the engineering rows carry no PWG. Every *independent* leg is still
 `+open+`: R5 has never been attempted, which is why nothing here is above
 `+PWG-3+`. Proven in one kernel is exactly what `+PWG-3+` means, and neither fact
