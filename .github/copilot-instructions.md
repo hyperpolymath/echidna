@@ -9,9 +9,9 @@ Copyright (c) Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>
 
 ## Before Writing Code
 
-- Read `.machine_readable/descriptiles/` (STATE, META, ECOSYSTEM) for canonical
-  file locations. echidna has not yet migrated these into a `*_chora.deed`.
-- State files (.a2ml) live in `.machine_readable/` ONLY, never the root.
+- Read the repo deed `echidna_chora.deed` first. The `.a2ml` files still under
+  `.machine_readable/` are legacy, kept until their content moves to the deed:
+  read them, but never create, extend or restore an `.a2ml` file.
 
 ## License
 
@@ -85,5 +85,5 @@ The retired STATE/META/ECOSYSTEM/AGENTIC/CLADE `.a2ml` files must not be
 recreated anywhere; their content is in the repo deed (`*_chora.deed`) and
 `docs/status/ROADMAP.adoc`.
 
-Never create NEUROSYM.a2ml or PLAYBOOK.a2ml in the repo root.
-They belong in `.machine_readable/` only.
+A2ML is retired estate-wide: never create an `.a2ml` file anywhere,
+NEUROSYM and PLAYBOOK included. New repo facts go into the deed.

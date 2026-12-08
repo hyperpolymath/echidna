@@ -949,6 +949,7 @@ impl ProverBackend for CoqBackend {
         // beyond trivial syntax).
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let output = Command::new(self.coqc())
+                .args(&self.config.args)
                 .arg(path)
                 .output()
                 .await
@@ -962,6 +963,7 @@ impl ProverBackend for CoqBackend {
                 .await
                 .context("Failed to write temp file")?;
             let output = Command::new(self.coqc())
+                .args(&self.config.args)
                 .arg(&temp_file)
                 .output()
                 .await
@@ -979,6 +981,7 @@ impl ProverBackend for CoqBackend {
             .context("Failed to write temp file")?;
 
         let output = Command::new(self.coqc())
+            .args(&self.config.args)
             .arg(&temp_file)
             .output()
             .await
