@@ -108,6 +108,7 @@ open import Echidna.Integrity public
 open import Echidna.ClampTrust public
 open import Echidna.AxiomTrackerCompleteness public
 open import Echidna.Composition public
+open import Echidna.ParallelSoundness public
 
 ------------------------------------------------------------------------
 -- Summary: Key safety invariants proven

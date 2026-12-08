@@ -131,7 +131,8 @@ new schema identifier (`echidna.prove.result/2`).
 
 * Implemented: `src/rust/prove_contract.rs` (`run_dispatched`,
   `result_from_dispatch`), `src/rust/cli/prove.rs`
-  (`prove_json_command`), `crates/echidna-core/src/prove_result.rs`.
+  (`prove_json_command`, `emit_prove_result`),
+  `crates/echidna-core/src/prove_result.rs`.
 * Tested: golden JCS bytes for every status (`echidna-core` and
   `prove_contract` unit tests); planted non-canonical payloads are
   rejected; a level outside 1..5 is refused and an absent level parses

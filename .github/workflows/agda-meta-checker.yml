@@ -17,6 +17,10 @@ on:
       - 'scripts/ci/check-receipt-controls.sh'
       - 'scripts/ci/agda-cone-receipt.sh'
       - 'scripts/ci/test-agda-cone-receipt.sh'
+      - 'scripts/ci/fetch-receipt-tools.sh'
+      - 'scripts/grade-receipt.sh'
+      - 'verification/receipts/**'
+      - 'docs/PROOF-STATUS.adoc'
       - '.github/workflows/agda-meta-checker.yml'
   # No paths-filter on pull_request: this is a REQUIRED status check, so it must
   # report on every PR (a path-filtered required check deadlocks PRs that don't
@@ -48,6 +52,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          # The receipt's git checks (PROOF-POLICY §8.5.3) read origin/main and
+          # its history.
+          fetch-depth: 0
 
       # Required-check shim: only the meta-checker/ tree needs the real proof
       # check. Non-PR events (push, workflow_dispatch) always run it.
@@ -57,7 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          PATTERN='^(meta-checker/|scripts/ci/(setup-agda|check-agda|check-receipt-controls|agda-cone-receipt|test-agda-cone-receipt)\.sh$|\.github/workflows/agda-meta-checker\.yml$)'
+          PATTERN='^(meta-checker/|verification/receipts/|docs/PROOF-STATUS\.adoc$|scripts/grade-receipt\.sh$|scripts/ci/(setup-agda|check-agda|check-receipt-controls|agda-cone-receipt|test-agda-cone-receipt|fetch-receipt-tools)\.sh$|\.github/workflows/agda-meta-checker\.yml$)'
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             FILES=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
                       --paginate --jq '.[].filename')
@@ -86,7 +93,9 @@ jobs:
 
       - name: Type-check meta-checker (PROOF-POLICY §2.1 canonical invocation)
         if: steps.detect.outputs.relevant == 'true'
-        run: bash scripts/ci/check-agda.sh
+        run: |
+          set -euo pipefail
+          bash scripts/ci/check-agda.sh | tee "$RUNNER_TEMP/check-agda.log"
 
       # PROOF-POLICY §8.2/§8.4: the receipt a PWG-3 grade is derived from. It
       # records the toolchain, the flags, the import cone of the theory
@@ -108,5 +117,49 @@ jobs:
             echo
             echo '```json'
             cat "$receipt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # PROOF-POLICY §8.5.1: the praxis-deed receipt the grades of the theory
+      # claims (RCP, CMP, PAR in docs/PROOF-STATUS.adoc) are derived from. It
+      # is generated from the run ledger by the shared standards generator,
+      # which scripts/grade-receipt.sh sources after checking the digest of
+      # each standards file. The tools are fetched by digest, with no action.
+      - name: Fetch the receipt tools (pinned standards files, bun, agda-stdlib clone)
+        if: steps.detect.outputs.relevant == 'true'
+        run: bash scripts/ci/fetch-receipt-tools.sh "$RUNNER_TEMP/receipt-tools"
+
+      - name: Check the §8.5.1 receipt against the ledger (pinned reader)
+        if: steps.detect.outputs.relevant == 'true'
+        run: bash scripts/grade-receipt.sh --check
+
+      # The ledger row of this run. On main only: a receipt names a commit on
+      # the default branch (§8.5.3). --emit-run checks the row with the ledger
+      # and reads the receipt it gives with the pinned reader and its negative
+      # control. The row goes to the job summary; `bash scripts/grade-receipt.sh
+      # --record ROWS` adds it to the ledger and rewrites the receipt, in a pull
+      # request that --check and review accept. CI does not write to the
+      # repository.
+      - name: Ledger row of this run (main only)
+        if: ${{ success() && steps.detect.outputs.relevant == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/check-agda.log"
+          checker=$(sed -n 's/^receipt: \(Agda version [^;]*\); commit .*/\1/p' "$log")
+          reported=$(grep -E '^[0-9]+ source modules, [0-9]+ with fresh interfaces$' "$log")
+          [ -n "$checker" ] && [ -n "$reported" ] || { echo "::error::check-agda.sh wrote no receipt lines"; exit 1; }
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          rows="$RUNNER_TEMP/ledger-rows"
+          bash scripts/grade-receipt.sh --run-row agda --run "$run" --commit "$GITHUB_SHA" \
+            --checker "$checker (pinned release archive)" --reported "$reported" --axioms none > "$rows"
+          bash scripts/grade-receipt.sh --emit-run "$rows" --out "$RUNNER_TEMP/receipt/agda_praxis.deed"
+          {
+            echo "### Ledger row of this run"
+            echo
+            echo "Record it in a pull request: put these lines in a file ROWS, then run"
+            echo "\`bash scripts/grade-receipt.sh --record ROWS\`."
+            echo
+            echo '```'
+            cat "$rows"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
