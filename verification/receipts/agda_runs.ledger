@@ -7,3 +7,4 @@
 # Append-only: a new run is a new row (grade-receipt.sh --record), and a row the
 # default branch holds is never changed or dropped. The agda-meta-checker job
 # prints the row of each passing run on main in its summary.
+agda|https://github.com/hyperpolymath/echidna/actions/runs/48011213527/attempts/1|e311f585492d07c300e77e1dbd8bd17fe0ef8d4a|Agda version 2.7.0.1 (pinned release archive)|bash scripts/ci/check-agda.sh: agda --no-default-libraries --library-file LIBRARIES --safe --without-K --cubical-compatible src/Echidna/MetaChecker.agda, in meta-checker|01695b94587731dc1ac151408acd094486926784d369f7cee30ec3ffd8df9b74|11 source modules, 11 with fresh interfaces|current|||agda/agda-stdlib@97bc55e47367c562b3032bf104f2a00b19716f88=cf34b323baa8a77773a7b6e4716c7b5431c7c2d305d0e6defae047bc8d2e4a49|0c1f64c3c7f0a26cbc92595168858485a9883f6196d287497dcc805faf5c58eb
