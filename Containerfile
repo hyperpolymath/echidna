@@ -100,6 +100,10 @@ RUN apk add --no-cache \
 WORKDIR /app
 
 COPY --from=rust-builder /out/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 COPY --from=prover-installer /opt/z3/bin/z3 /app/bin/z3
 COPY --from=prover-installer /opt/elan /opt/elan
 
@@ -110,6 +114,25 @@ ENV ECHIDNA_PROVER_PATH="/opt"
 RUN mkdir -p /app/proofs /app/config /app/logs
 
 EXPOSE 8081
+
+# elan's /opt/elan/bin/lean is a proxy that runs the selected toolchain, so
+# hashing it would not pin Lean. Link the toolchain's own lean and lake into
+# /app/bin, first on PATH: the pin then hashes the Lean binary, and the
+# backend runs that same binary (and the lake beside it). Lean locates its
+# library from the resolved path of its executable, so the link runs as the
+# toolchain does.
+RUN lean_bin="$(elan which lean)" \
+    && ln -s "$lean_bin" /app/bin/lean \
+    && ln -s "$(dirname "$lean_bin")/lake" /app/bin/lake \
+    && /app/bin/lean --version
+
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver z3 --solver lean4 \
+    && /app/bin/echidna integrity pin
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]

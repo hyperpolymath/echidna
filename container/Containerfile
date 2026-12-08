@@ -58,6 +58,10 @@ RUN addgroup -S appuser && adduser -S appuser -G appuser
 WORKDIR /app
 
 COPY --from=builder /build/target/release/echidna /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 
 COPY container/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
@@ -74,6 +78,14 @@ ENV APP_LOG_FORMAT=json
 ENV APP_DATA_DIR=/data
 
 VOLUME ["/data"]
+
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver z3 \
+    && /app/bin/echidna integrity pin
 
 USER appuser
 

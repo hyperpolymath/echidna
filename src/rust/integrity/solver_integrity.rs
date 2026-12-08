@@ -67,7 +67,8 @@ pub struct SolverIntegrityReport {
     /// Expected hash from manifest
     pub expected_shake3_512: Option<String>,
     /// Timestamp of last check
-    pub last_checked: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_checked: time::OffsetDateTime,
 }
 
 /// Integrity checker for solver binaries
@@ -214,7 +215,7 @@ impl IntegrityChecker {
         name: &str,
         entry: &SolverManifestEntry,
     ) -> SolverIntegrityReport {
-        let now = chrono::Utc::now();
+        let now = crate::clock::now();
 
         // Find the binary
         let actual_path = match Self::find_solver_binary(entry) {
@@ -552,6 +553,30 @@ pub fn apply_pins(text: &str, pins: &std::collections::BTreeMap<String, String>)
     }
     Ok(doc.to_string())
 }
+
+impl IntegrityChecker {
+    /// Verify only the manifest entries whose key names `prover` (through
+    /// `manifest_key_prover`), and cache their reports. This is what the
+    /// dispatch gate needs: hashing every listed binary on each dispatch
+    /// costs a full read of each one. The result is empty when no entry
+    /// names the prover, which the gate treats as a failure (D9).
+    pub async fn verify_for(
+        &self,
+        prover: crate::provers::ProverKind,
+    ) -> Vec<SolverIntegrityReport> {
+        let mut results = Vec::new();
+        for (name, entry) in &self.manifest.solvers {
+            if manifest_key_prover(name) == Some(prover) {
+                results.push(self.verify_solver(name, entry).await);
+            }
+        }
+        let mut reports = self.reports.write().await;
+        for report in &results {
+            reports.insert(report.name.clone(), report.clone());
+        }
+        results
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,7 +692,7 @@ mod gate_tests {
             computed_shake3_512: None,
             computed_blake3: None,
             expected_shake3_512: None,
-            last_checked: chrono::Utc::now(),
+            last_checked: crate::clock::now(),
         }
     }
 
@@ -906,5 +931,50 @@ mod pin_tests {
         let mut pins = std::collections::BTreeMap::new();
         pins.insert("cvc5".to_string(), "abcd".to_string());
         assert!(apply_pins(text, &pins).is_err());
+    }
+}
+
+#[cfg(test)]
+mod verify_for_tests {
+    use super::*;
+    use crate::provers::ProverKind;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    /// Per dispatch only the dispatching prover's binaries are hashed:
+    /// verify_for returns reports for the entries that name that prover and
+    /// for no other.
+    #[tokio::test]
+    async fn verify_for_checks_only_the_named_prover() {
+        let mut bin = NamedTempFile::new().unwrap();
+        bin.write_all(b"z3 binary").unwrap();
+        let hash = IntegrityChecker::compute_shake3_512(bin.path()).unwrap();
+        let entry = |path: &str, hash: &str| SolverManifestEntry {
+            version: "1".into(),
+            shake3_512: hash.into(),
+            path: path.into(),
+            fallback_paths: vec![],
+        };
+        let checker = IntegrityChecker::new(SolverManifest {
+            solvers: [
+                (
+                    "z3".to_string(),
+                    entry(&bin.path().display().to_string(), &hash),
+                ),
+                ("cvc5".to_string(), entry("/nonexistent/echidna-cvc5", "00")),
+            ]
+            .into_iter()
+            .collect(),
+        });
+
+        let z3 = checker.verify_for(ProverKind::Z3).await;
+        assert_eq!(z3.len(), 1);
+        assert_eq!(z3[0].name, "z3");
+        assert_eq!(z3[0].status, IntegrityStatus::Verified);
+        assert!(integrity_gate(Some(&z3), ProverKind::Z3));
+
+        let lean = checker.verify_for(ProverKind::Lean).await;
+        assert!(lean.is_empty());
+        assert!(!integrity_gate(Some(&lean), ProverKind::Lean));
     }
 }
