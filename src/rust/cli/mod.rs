@@ -6,8 +6,10 @@
 //! dispatches to these.
 
 mod args;
+mod coprocessor;
 mod corpus;
 mod design;
+mod integrity;
 mod lexicon;
 mod prove;
 mod provers;
@@ -17,8 +19,10 @@ mod util;
 mod verify;
 
 pub(crate) use args::*;
+pub(crate) use coprocessor::*;
 pub(crate) use corpus::*;
 pub(crate) use design::*;
+pub(crate) use integrity::*;
 pub(crate) use lexicon::*;
 pub(crate) use prove::*;
 pub(crate) use provers::*;

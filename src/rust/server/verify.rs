@@ -3,10 +3,10 @@
 
 //! Verification routes: `/api/verify`, `/api/verify_parallel`, `/api/verify_raw` and the SMT passthrough helpers.
 
-use super::{is_empty_state, AppError};
+use super::{is_empty_state, AppError, AppState};
 use anyhow::Result;
+use axum::extract::State;
 use axum::Json;
-use echidna::dispatch::ProverDispatcher;
 use echidna::{ProverConfig, ProverKind};
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
@@ -105,6 +105,7 @@ pub(super) async fn verify_handler(
 /// Falls back to sequential `select_prover` heuristic when Chapel is
 /// unavailable. Callers that want a specific prover should use `/api/verify`.
 pub(super) async fn verify_parallel_handler(
+    State(app_state): State<AppState>,
     Json(req): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let content = req
@@ -114,8 +115,8 @@ pub(super) async fn verify_parallel_handler(
 
     info!("verify_parallel request ({} bytes)", content.len());
 
-    let dispatcher = ProverDispatcher::new();
-    let result = dispatcher
+    let result = app_state
+        .dispatcher
         .verify_proof_parallel(content)
         .await
         .map_err(|e| AppError::VerificationError(e.to_string()))?;

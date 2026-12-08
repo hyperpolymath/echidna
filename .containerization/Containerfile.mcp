@@ -136,14 +136,40 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=rust-builder  /build/target/release/echidna     /app/bin/echidna
+# Solver integrity manifest: `echidna server` refuses to start without it.
+# Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
+COPY config/solver-manifest.toml /app/config/solver-manifest.toml
+ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 COPY --from=rust-builder  /build/target/release/echidna-mcp /app/bin/echidna-mcp
 COPY --from=lean-installer /root/.elan                      /opt/elan
 COPY --from=isabelle-installer /opt/Isabelle2025-2          /opt/Isabelle2025-2
 COPY --from=isabelle-installer /root/.isabelle              /root/.isabelle
 COPY --from=fstar-installer /opt/fstar                      /opt/fstar
 
-ENV PATH="/app/bin:/opt/elan/toolchains/stable/bin:/opt/Isabelle2025-2/bin:/opt/fstar/bin:${PATH}"
+ENV ELAN_HOME="/opt/elan"
+ENV PATH="/app/bin:/opt/elan/toolchains/stable/bin:/opt/elan/bin:/opt/Isabelle2025-2/bin:/opt/fstar/bin:${PATH}"
 ENV ECHIDNA_BIN="/app/bin/echidna"
 
 # Stdio transport — no ports. The client connects via podman run -i.
+
+# elan's /opt/elan/bin/lean is a proxy that runs the selected toolchain, so
+# hashing it would not pin Lean. Link the toolchain's own lean and lake into
+# /app/bin, first on PATH: the pin then hashes the Lean binary, and the
+# backend runs that same binary (and the lake beside it). Lean locates its
+# library from the resolved path of its executable, so the link runs as the
+# toolchain does.
+RUN lean_bin="$(elan which lean)" \
+    && ln -s "$lean_bin" /app/bin/lean \
+    && ln -s "$(dirname "$lean_bin")/lake" /app/bin/lake \
+    && /app/bin/lean --version
+
+# Pin the solver binaries installed above. The image is built from pinned
+# sources, so build time is the trusted point to record their hashes;
+# `echidna server` fails the integrity gate for any unpinned binary.
+# A named solver that is not found fails the build; the second run pins
+# any other manifest binary that happens to be present.
+RUN /app/bin/echidna integrity pin --solver z3 --solver cvc5 --solver coq \
+        --solver agda --solver metamath --solver spass --solver isabelle --solver lean4 \
+    && /app/bin/echidna integrity pin
+
 ENTRYPOINT ["/app/bin/echidna-mcp"]

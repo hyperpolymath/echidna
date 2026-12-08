@@ -7,7 +7,6 @@
 //! axiom scan -> confidence scoring.
 
 use anyhow::{anyhow, Context, Result};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "verisim")]
 use std::collections::HashMap;
@@ -19,7 +18,7 @@ use tracing::{info, warn};
 use crate::diagnostics::{
     CircuitBreakerStateSnapshot, DegradationMode, HealthStatus, ProverHealth,
 };
-use crate::integrity::solver_integrity::{IntegrityChecker, IntegrityStatus};
+use crate::integrity::solver_integrity::{integrity_gate, IntegrityChecker};
 use crate::llm::LlmAdvisor;
 use crate::provers::outcome::{classify_anyhow_error, ProverOutcome};
 use crate::provers::{ProverConfig, ProverFactory, ProverKind};
@@ -435,7 +434,7 @@ impl ProverDispatcher {
         match outcome {
             ProverOutcome::Proved { .. } => {
                 entry.consecutive_failures = 0;
-                entry.last_successful_proof = Some(Utc::now());
+                entry.last_successful_proof = Some(crate::clock::now());
                 entry.is_available = true;
                 entry.success_rate = (entry.success_rate * 0.9) + (1.0 * 0.1);
             },
@@ -644,20 +643,13 @@ impl ProverDispatcher {
             .as_ref()
             .and_then(|usages| usages.first().cloned());
 
-        // Step 6: Check solver integrity (if checker configured)
-        let solver_integrity_ok = if let Some(ref checker) = self.integrity_checker {
-            let reports = checker.verify_all().await.unwrap_or_default();
-            let prover_name = format!("{:?}", prover_kind).to_lowercase();
-            reports
-                .iter()
-                .find(|r| r.name.to_lowercase() == prover_name)
-                .map(|r| {
-                    r.status == IntegrityStatus::Verified
-                        || r.status == IntegrityStatus::Uninitialized
-                })
-                .unwrap_or(true) // If prover not in manifest, assume ok
-        } else {
-            true // No checker configured, assume ok
+        // Step 6: Check solver integrity (no checker: the gate fails)
+        let solver_integrity_ok = match self.integrity_checker {
+            Some(ref checker) => {
+                let reports = checker.verify_for(prover_kind).await;
+                integrity_gate(Some(&reports), prover_kind)
+            },
+            None => integrity_gate(None, prover_kind),
         };
 
         // Step 7: Compute trust level
@@ -855,19 +847,12 @@ impl ProverDispatcher {
             .unwrap_or(DangerLevel::Safe);
 
         // Check solver integrity for cross-checked path
-        let solver_integrity_ok = if let Some(ref checker) = self.integrity_checker {
-            let reports = checker.verify_all().await.unwrap_or_default();
-            let prover_name = format!("{:?}", primary_prover).to_lowercase();
-            reports
-                .iter()
-                .find(|r| r.name.to_lowercase() == prover_name)
-                .map(|r| {
-                    r.status == IntegrityStatus::Verified
-                        || r.status == IntegrityStatus::Uninitialized
-                })
-                .unwrap_or(true)
-        } else {
-            true
+        let solver_integrity_ok = match self.integrity_checker {
+            Some(ref checker) => {
+                let reports = checker.verify_for(primary_prover).await;
+                integrity_gate(Some(&reports), primary_prover)
+            },
+            None => integrity_gate(None, primary_prover),
         };
 
         let trust_factors = TrustFactors {
@@ -1006,19 +991,12 @@ impl ProverDispatcher {
 
             let axiom_report = axiom_usages.as_ref().and_then(|u| u.first().cloned());
 
-            let solver_integrity_ok = if let Some(ref checker) = self.integrity_checker {
-                let reports = checker.verify_all().await.unwrap_or_default();
-                let prover_name = format!("{:?}", winning_kind).to_lowercase();
-                reports
-                    .iter()
-                    .find(|r| r.name.to_lowercase() == prover_name)
-                    .map(|r| {
-                        r.status == IntegrityStatus::Verified
-                            || r.status == IntegrityStatus::Uninitialized
-                    })
-                    .unwrap_or(true)
-            } else {
-                true
+            let solver_integrity_ok = match self.integrity_checker {
+                Some(ref checker) => {
+                    let reports = checker.verify_for(winning_kind).await;
+                    integrity_gate(Some(&reports), winning_kind)
+                },
+                None => integrity_gate(None, winning_kind),
             };
 
             let trust_factors = TrustFactors {
@@ -1158,7 +1136,7 @@ fn build_proof_attempt(
 ) -> crate::verisim_bridge::ProofAttempt {
     use crate::verisim_bridge::{prover_kind_to_str, ProofAttempt};
 
-    let now = chrono::Utc::now();
+    let now = crate::clock::now();
     let obligation_id = goal
         .map(|g| crate::proof_encoding::goal_identity("dispatch", g))
         .unwrap_or_else(|| "unknown".to_string());
@@ -1177,7 +1155,7 @@ fn build_proof_attempt(
     } else {
         0.0
     };
-    let started_at = now - chrono::Duration::milliseconds(duration_ms as i64);
+    let started_at = now - time::Duration::milliseconds(duration_ms as i64);
 
     ProofAttempt {
         attempt_id: crate::ids::new_record_id().to_string(),
@@ -1192,8 +1170,8 @@ fn build_proof_attempt(
         confidence,
         parent_attempt_id: None,
         strategy_tag: "dispatch".to_string(),
-        started_at: started_at.to_rfc3339(),
-        completed_at: now.to_rfc3339(),
+        started_at: crate::clock::to_rfc3339(started_at),
+        completed_at: crate::clock::to_rfc3339(now),
         prover_output: String::new(),
         error_message: None,
     }

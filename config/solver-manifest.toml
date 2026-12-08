@@ -24,8 +24,8 @@ fallback_paths = ["~/.elan/toolchains/stable/bin/lean"]
 [solvers.coq]
 version = "8.19.0"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
-path = "/usr/bin/coqtop"
-fallback_paths = ["/usr/local/bin/coqtop"]
+path = "/usr/bin/coqc"
+fallback_paths = ["/usr/local/bin/coqc"]
 
 [solvers.agda]
 version = "2.6.4"
@@ -48,14 +48,19 @@ fallback_paths = ["~/.local/bin/metamath"]
 [solvers.hol_light]
 version = "2023"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
-path = "/usr/bin/hol_light"
-fallback_paths = ["~/.local/bin/hol_light"]
+# The backend runs `ocaml` with HOL Light's `hol.ml` loaded, so the
+# executed binary is the OCaml toplevel. The HOL Light sources it loads are
+# not hashed.
+path = "/usr/bin/ocaml"
+fallback_paths = ["/usr/local/bin/ocaml", "~/.opam/default/bin/ocaml"]
 
 [solvers.mizar]
 version = "8.1"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
-path = "/usr/bin/verifier"
-fallback_paths = ["~/.local/bin/verifier"]
+# The backend runs `mizf`, then `verifier` from the same directory. Only
+# `mizf` is pinned here; `verifier` is not hashed.
+path = "/usr/bin/mizf"
+fallback_paths = ["/usr/local/bin/mizf", "~/.local/bin/mizf"]
 
 [solvers.pvs]
 version = "7.1"
@@ -104,3 +109,44 @@ version = "2.5.4"
 shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
 path = "/usr/bin/alt-ergo"
 fallback_paths = ["~/.local/bin/alt-ergo", "~/.opam/default/bin/alt-ergo"]
+
+# Provers installed by .containerization/Containerfile.wave3. Each image pins
+# the binaries it installs at build time (`echidna integrity pin`); a prover
+# with no entry here can never pass the dispatch integrity gate.
+[solvers.tamarin]
+version = "1.12.0"
+shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
+path = "/usr/local/bin/tamarin-prover"
+fallback_paths = ["~/.local/bin/tamarin-prover"]
+
+[solvers.proverif]
+version = "2.05"
+shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
+path = "/usr/local/bin/proverif"
+fallback_paths = ["~/.local/bin/proverif"]
+
+[solvers.scip]
+version = "10.0.2"
+shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
+path = "/usr/local/bin/scip"
+fallback_paths = ["/opt/scipoptsuite/bin/scip"]
+
+[solvers.twelf]
+version = "see .containerization/Containerfile.wave3"
+shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
+path = "/usr/local/bin/twelf-server"
+fallback_paths = ["/opt/twelf/bin/twelf-server"]
+
+[solvers.imandra]
+version = "see .containerization/Containerfile.wave3"
+shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
+path = "/usr/local/bin/imandra"
+fallback_paths = ["~/.local/bin/imandra"]
+
+# The OR-Tools image ships the library only, not the `ortools_solve` binary the
+# backend runs; this entry stays a placeholder until that binary is installed.
+[solvers.ortools]
+version = "9.15"
+shake3_512 = "PLACEHOLDER_COMPUTE_ON_FIRST_RUN"
+path = "/usr/local/bin/ortools_solve"
+fallback_paths = ["~/.local/bin/ortools_solve"]

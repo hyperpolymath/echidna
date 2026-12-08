@@ -28,6 +28,7 @@ futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1"
+toml_edit = "0.25"
 
 # Error handling
 anyhow = "1"
@@ -75,7 +76,7 @@ strum = { version = "0.28.0", features = ["derive"] }
 ciborium = { version = "0.2", optional = true }
 
 # Chrono for timestamps
-chrono = { version = "0.4", features = ["serde"] }
+time = { version = "0.3", features = ["formatting", "parsing", "serde", "std"] }
 
 # Random number generation (for resilience jitter)
 rand = "0.10"
@@ -97,7 +98,7 @@ nalgebra = "0.35"
 sha2 = "0.11"
 
 # Ed25519 signature verification (Apache-2.0 / MIT, MPL-2.0 compat).
-ed25519-dalek = { version = "3", default-features = false }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
 
 # DSP coprocessor — FFT/IFFT (Apache-2.0 / MIT).
 rustfft = "6"
