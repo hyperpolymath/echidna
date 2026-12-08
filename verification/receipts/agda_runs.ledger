@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (c) 2026 Jonathan D.A. Jewell
+# The run ledger of echidna's proof receipt (verification/receipts/agda_praxis.deed),
+# read by scripts/grade-receipt.sh through the shared generator of standards
+# (scripts/proof-receipt.sh). One row a run:
+#   prover|run|commit|checker|invocation|inputs sha256|what the run reported|state|reason|axioms[|imports|trusted base]
+# Append-only: a new run is a new row (grade-receipt.sh --record), and a row the
+# default branch holds is never changed or dropped. The agda-meta-checker job
+# prints the row of each passing run on main in its summary.

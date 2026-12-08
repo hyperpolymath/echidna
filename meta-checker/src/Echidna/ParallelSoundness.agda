@@ -60,7 +60,7 @@
 -- Whether `success = true` means the proof really checks is the job of the
 -- per-prover trust pipeline, not of this module.
 
-module ParallelSoundness where
+module Echidna.ParallelSoundness where
 
 open import Data.Bool    using (Bool; true; false; _∨_; _∧_; not)
 open import Data.Nat     using (ℕ)
