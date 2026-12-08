@@ -328,6 +328,11 @@ impl TypedWasmBackend {
 
 #[async_trait]
 impl ProverBackend for TypedWasmBackend {
+    /// The oracle runs in echidna's own process; it starts no binary.
+    fn runs_external_binary(&self) -> bool {
+        false
+    }
+
     fn kind(&self) -> ProverKind {
         self.kind
     }

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::output::OutputFormatter;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use echidna::ProverKind;
 use std::path::PathBuf;
 use tracing::info;
@@ -25,39 +25,12 @@ pub(crate) async fn verify_command(
     info!("Verifying proof: {}", file.display());
 
     let kind = detect_prover(prover_kind, &file)?;
-    let mut config = create_config(kind, timeout, true, executable, library, None, "none")?;
+    let mut config = dispatch_config(kind, timeout, true, executable, library, None, "none")?;
     config.args = prover_args;
-    let prover = echidna::provers::ProverFactory::create(kind, config)
-        .context("Failed to create prover backend")?;
-
-    let pb = create_progress_bar("Parsing proof file...");
-    let state = prover
-        .parse_file(file.clone())
-        .await
-        .context("Failed to parse proof file")?;
-
-    pb.set_message("Verifying proof...");
-    let result = prover
-        .verify_proof(&state)
-        .await
-        .context("Failed to verify proof")?;
-    pb.finish_and_clear();
-
-    if result {
-        formatter.success(&format!("✓ Proof is valid: {}", file.display()))?;
-        formatter.info(&format!("Goals: {}", state.goals.len()))?;
-        formatter.info(&format!("Tactics: {}", state.proof_script.len()))?;
-        formatter.info(&format!(
-            "Theorems in context: {}",
-            state.context.theorems.len()
-        ))?;
-    } else {
-        formatter.error(&format!("✗ Proof is invalid: {}", file.display()))?;
-        if diagnose {
-            emit_diagnostic(kind, &*prover, &state, formatter).await;
-        }
-        std::process::exit(1);
-    }
-
-    Ok(())
+    let labels = RunLabels {
+        progress: "Verifying proof...",
+        ok: &format!("Proof is valid: {}", file.display()),
+        failed: &format!("Proof is not verified: {}", file.display()),
+    };
+    dispatch_and_report(kind, &file, timeout, config, labels, diagnose, formatter).await
 }
