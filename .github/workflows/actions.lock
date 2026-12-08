@@ -68,6 +68,10 @@ workflows:
     '.github/workflows/proof-safety.yml':
         - 'actions/checkout@v7.0.1'
         - 'swatinem/rust-cache@v2.9.3'
+    '.github/workflows/proven-lock-gate.yml':
+        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+    '.github/workflows/proven.yml':
+        - 'hyperpolymath/proven-cicd-and-workflows@9009d1dbc49301d098aa3c921f685de4d2ee8e85'
     '.github/workflows/rust-ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@v1'
@@ -82,7 +86,8 @@ workflows:
         - 'metadatastician/standards@d3e4b485a2af90c92a8e18af0888cd19cb132cd9'
     '.github/workflows/secret-scanner.yml':
         - 'hyperpolymath/proven-cicd-and-workflows@1fd5e6371a50f0fc3687206a5adca0cdf7b39aa6'
-    '.github/workflows/security-scan.yml': []
+    '.github/workflows/security-scan.yml':
+        - 'hyperpolymath/panic-attack@0ebbc93a5bd298cf82ccf95b3897cfe9bf86092e'
     '.github/workflows/server-boot-gate.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@v1'
@@ -103,6 +108,11 @@ workflows:
         - 'hyperpolymath/proven-cicd-and-workflows@4c772eb235b04455307d5c03cbbc4f45130f7f0f'
         - 'mlugg/setup-zig@v2.2.1'
 dependencies:
+    'Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0':
+        ref: 'v2.9.3'
+        commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
+        owner_id: 580492
+        repo_id: 298565987
     'actions/attest-build-provenance@v4.2.2':
         ref: 'v4.2.2'
         commit: 'sha1-4d101475d8b20a2381f78447822ac1eab6504dd8'
@@ -222,6 +232,20 @@ dependencies:
         commit: 'sha1-884713a6c30a92e5e8544c39945cd7cb630abcd1'
         owner_id: 1342004
         repo_id: 400046858
+    'goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406':
+        ref: 'v2.2.1'
+        commit: 'sha1-abea47f85e598557f500fa1fd2ab7464fcb39406'
+        owner_id: 1006268
+        repo_id: 212984112
+    'hyperpolymath/panic-attack@0ebbc93a5bd298cf82ccf95b3897cfe9bf86092e':
+        ref: '0ebbc93a5bd298cf82ccf95b3897cfe9bf86092e'
+        commit: 'sha1-0ebbc93a5bd298cf82ccf95b3897cfe9bf86092e'
+        owner_id: 6759885
+        repo_id: 1152434997
+        uses:
+            - 'Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0'
+            - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+            - 'dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8'
     'hyperpolymath/proven-cicd-and-workflows@1fd5e6371a50f0fc3687206a5adca0cdf7b39aa6':
         ref: '1fd5e6371a50f0fc3687206a5adca0cdf7b39aa6'
         commit: 'sha1-1fd5e6371a50f0fc3687206a5adca0cdf7b39aa6'
@@ -234,6 +258,17 @@ dependencies:
         commit: 'sha1-4c772eb235b04455307d5c03cbbc4f45130f7f0f'
         owner_id: 6759885
         repo_id: 1326697643
+    'hyperpolymath/proven-cicd-and-workflows@9009d1dbc49301d098aa3c921f685de4d2ee8e85':
+        ref: '9009d1dbc49301d098aa3c921f685de4d2ee8e85'
+        commit: 'sha1-9009d1dbc49301d098aa3c921f685de4d2ee8e85'
+        owner_id: 6759885
+        repo_id: 1326697643
+        uses:
+            - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+            - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+            - 'erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124'
+            - 'goto-bus-stop/setup-zig@abea47f85e598557f500fa1fd2ab7464fcb39406'
+            - 'taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519'
     'metadatastician/standards@3c00687a5bbd0d881d351db8502417b5d0a8b0b0':
         ref: '3c00687a5bbd0d881d351db8502417b5d0a8b0b0'
         commit: 'sha1-3c00687a5bbd0d881d351db8502417b5d0a8b0b0'
@@ -312,9 +347,14 @@ dependencies:
         commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
         owner_id: 580492
         repo_id: 298565987
-    'taiki-e/install-action@v2.90.8':
-        ref: 'v2.90.8'
-        commit: 'sha1-fe3acb53a98b62c772db35de75ce0e4595e7ca8c'
+    'taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519':
+        ref: 'v2.90.5'
+        commit: 'sha1-ab49d3c64680143e184118bed66a46419fc15519'
+        owner_id: 43724913
+        repo_id: 442947557
+    'taiki-e/install-action@v2.90.3':
+        ref: 'v2.90.3'
+        commit: 'sha1-cfdb7ed4ccc7c7dce37759eae89dc5674b469b39'
         owner_id: 43724913
         repo_id: 442947557
     'webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555':
