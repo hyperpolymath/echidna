@@ -317,7 +317,7 @@ impl IntegrityChecker {
         entry: &SolverManifestEntry,
         actual_path: PathBuf,
     ) -> SolverIntegrityReport {
-        let now = chrono::Utc::now();
+        let now = crate::clock::now();
         let components = match Self::resolve_components(&actual_path, entry) {
             Ok(c) => c,
             Err(missing) => {
