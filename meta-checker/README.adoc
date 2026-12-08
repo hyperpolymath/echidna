@@ -67,13 +67,26 @@ into a level range), so only the bounds statement carries over (R10).
 
 |`+Echidna.Receipt+`
 |A two-world Kripke countermodel separating receipts (factive) from warrants
-(not factive). This is the module's one *theory* statement under §1.
+(not factive). Theory under §1 (R11).
+
+|`+Echidna.Composition+`
+|Composition over an arbitrary logic preserves semantic soundness (`+cut+`),
+explosion shows why a conflict check is load-bearing, and a detector that
+decides its conflict relation flags every inconsistent composition. Theory
+under §1 (R6).
+
+|`+Echidna.ParallelSoundness+`
+|The speculative parallel search: any-true aggregation is sound and complete,
+and over every schedule the race winner really succeeded, never changes, is
+the first successful prover to reach the CAS, and exists whenever a success
+finishes, while a preempted prover is inert. Theory under §1 (R13).
 
 |`+Echidna.MetaChecker+`
-|The entry point that imports the eight modules above.
+|The entry point that imports the ten modules above.
 |===
 
-Under `+PROOF-POLICY+` §1 only `+Receipt+` is theory. The other modules state
+Under `+PROOF-POLICY+` §1, `+Receipt+`, `+Composition+` and
+`+ParallelSoundness+` are theory. The other modules state
 properties of this repository's own types, which §1 places with Idris 2. The
 owner's decision of 2026-11-09 splits them. What holds for any implementation
 stays as Agda theory. The echidna-specific statements are verified on the Rust
