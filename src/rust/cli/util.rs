@@ -66,7 +66,9 @@ pub(crate) fn report_dispatch(
     if result.verified {
         formatter.success(&format!("✓ {ok}"))?;
     } else {
-        formatter.error(&format!("✗ {failed}"))?;
+        // The reason goes on the error line too, so a run whose stderr is
+        // all that is kept (a missing file, a failed gate) still says why.
+        formatter.error(&format!("✗ {failed}: {}", result.message))?;
     }
     formatter.info(&format!("Trust: {}", result.trust_level))?;
     formatter.info(&result.message)?;

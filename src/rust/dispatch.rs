@@ -1485,7 +1485,7 @@ fn build_proof_attempt(
     }
 }
 
-/// The axiom usage a [`ProofResult`] reports: the most dangerous one, the
+/// The axiom usage a [`DispatchResult`] reports: the most dangerous one, the
 /// first in the file among equals.
 ///
 /// The cross-checked path caps trust on this usage alone, so reporting the
