@@ -263,11 +263,21 @@ proc classifyOutcome(r: ProofResult, wasAttempted: bool): ProverOutcome {
 // Prover availability check
 // ---------------------------------------------------------------------------
 
-// Check if a prover executable exists on PATH. `stdout = pipeStyle.pipe`
-// stops `which` from leaking the resolved path into the parent's stdout,
-// which would otherwise mangle structured output (CSV, JSON) from callers
-// like `bench_mrr`.
+// Check if a prover executable is available. An absolute path is the
+// binary the caller verified against its integrity pin (the FFI entry point
+// passes nothing else): it is checked as a file and never looked up on PATH.
+// A bare name (the registry default, used by `bench_mrr` and `smoke`) is
+// looked up on PATH with `which`; `stdout = pipeStyle.pipe` stops `which`
+// from leaking the resolved path into the parent's stdout, which would
+// otherwise mangle structured output (CSV, JSON) from those callers.
 proc isProverAvailable(info: ProverInfo): bool {
+    if info.executable.startsWith("/") {
+        try {
+            return isFile(info.executable);
+        } catch {
+            return false;
+        }
+    }
     try {
         var whichProc = spawn(["which", info.executable],
                               stdout = pipeStyle.pipe,
@@ -277,6 +287,12 @@ proc isProverAvailable(info: ProverInfo): bool {
     } catch {
         return false;
     }
+}
+
+// Quote a word for `sh -c`, so a pinned executable path runs as one word
+// whatever characters it holds.
+proc shellQuote(s: string): string {
+    return "'" + s.replace("'", "'\''") + "'";
 }
 
 // ---------------------------------------------------------------------------
@@ -323,7 +339,7 @@ proc tryProver(info: ProverInfo, goal: string, timeout: int = defaultTimeout,
             proverId = info.id,
             time = timer.elapsed(),
             exitCode = -1,
-            output = "Prover not available on PATH",
+            output = "Prover executable not available",
             category = info.category
         );
     }
@@ -376,7 +392,7 @@ proc tryProver(info: ProverInfo, goal: string, timeout: int = defaultTimeout,
     if info.cwd != "" {
         argList.pushBack("sh");
         argList.pushBack("-c");
-        argList.pushBack("cd " + info.cwd + " && exec " + info.executable + " " + cmdStr);
+        argList.pushBack("cd " + info.cwd + " && exec " + shellQuote(info.executable) + " " + cmdStr);
     } else {
         argList.pushBack(info.executable);
         for part in cmdStr.split(" ") {

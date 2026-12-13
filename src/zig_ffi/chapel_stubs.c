@@ -12,11 +12,13 @@
 CProofResult chapel_parallel_search(
     const char *goal,
     const int *prover_ids,
+    const char *const *executables,
     int num_provers,
     int timeout_secs
 ) {
     (void)goal;
     (void)prover_ids;
+    (void)executables;
     (void)num_provers;
     (void)timeout_secs;
     CProofResult result = {0};

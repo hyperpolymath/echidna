@@ -63,9 +63,12 @@ jobs:
           toolchain: stable
 
       - name: Cache Rust build artefacts
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: actions/cache@v6.1.0
         with:
-          workspaces: ". -> target"
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Run trust-pipeline invariant tests
         run: cargo test -p echidna-core-creusot --verbose

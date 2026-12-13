@@ -41,6 +41,9 @@ use std::time::{Duration, Instant};
 pub struct ProofResult {
     pub success: bool,
     pub prover_name: Option<String>,
+    /// The prover that won, when the strategy can name it as a prover it
+    /// ran. Chapel sets it only for a prover the search pinned.
+    pub prover_kind: Option<ProverKind>,
     pub time_seconds: f64,
     pub tactic_count: u32,
     pub error_message: Option<String>,
@@ -102,6 +105,7 @@ impl ProofSearchStrategy for SequentialSearch {
         Ok(ProofResult {
             success: false,
             prover_name: None,
+            prover_kind: None,
             time_seconds: elapsed.as_secs_f64(),
             tactic_count: 0,
             error_message: Some(format!(
@@ -132,6 +136,55 @@ mod chapel_ffi {
     use anyhow::Context;
     use std::ffi::{CStr, CString};
     use std::os::raw::{c_char, c_double, c_int};
+    use std::path::PathBuf;
+
+    /// The provers Chapel registers, by Chapel prover id (the `PROVER_*`
+    /// constants of `src/zig_ffi/chapel_ffi_exports.h`): `CHAPEL_PROVERS[id]`
+    /// is the prover Chapel runs under `id`.
+    pub const CHAPEL_PROVERS: [ProverKind; 30] = [
+        ProverKind::Agda,
+        ProverKind::Coq,
+        ProverKind::Lean,
+        ProverKind::Isabelle,
+        ProverKind::Idris2,
+        ProverKind::FStar,
+        ProverKind::HOL4,
+        ProverKind::HOLLight,
+        ProverKind::Nuprl,
+        ProverKind::Minlog,
+        ProverKind::Z3,
+        ProverKind::CVC5,
+        ProverKind::AltErgo,
+        ProverKind::Vampire,
+        ProverKind::EProver,
+        ProverKind::SPASS,
+        ProverKind::Metamath,
+        ProverKind::Mizar,
+        ProverKind::PVS,
+        ProverKind::ACL2,
+        ProverKind::TLAPS,
+        ProverKind::Twelf,
+        ProverKind::Imandra,
+        ProverKind::Dafny,
+        ProverKind::Why3,
+        ProverKind::GLPK,
+        ProverKind::SCIP,
+        ProverKind::MiniZinc,
+        ProverKind::Chuffed,
+        ProverKind::ORTools,
+    ];
+
+    /// The Chapel prover id of `kind`, if Chapel registers it.
+    pub fn chapel_id(kind: ProverKind) -> Option<c_int> {
+        CHAPEL_PROVERS
+            .iter()
+            .position(|k| *k == kind)
+            .and_then(|i| c_int::try_from(i).ok())
+    }
+
+    /// The message of a search that had no pinned prover to run (the same
+    /// text the native bridge gives).
+    pub const NO_PINNED_PROVER: &str = "No pinned prover supplied";
 
     /// C-compatible proof result from Zig FFI (30 provers)
     #[repr(C)]
@@ -150,6 +203,7 @@ mod chapel_ffi {
         fn echidna_prove_parallel(
             goal: *const c_char,
             prover_ids: *const c_int,
+            executables: *const *const c_char,
             num_provers: c_int,
             timeout_secs: c_int,
         ) -> CProofResult;
@@ -165,9 +219,16 @@ mod chapel_ffi {
 
     /// Synchronous Chapel search, serialized through the bridge's OS owner.
     ///
+    /// The search runs only the provers it was given with
+    /// [`ChapelParallelSearch::with_pinned`], each as the absolute path of the
+    /// binary the caller verified against its integrity pin. Chapel looks no
+    /// prover up on PATH. With no pinned prover a search runs nothing and fails.
+    ///
     /// The timeout is a per-prover whole-second limit. This API does not offer
     /// caller cancellation or a hard deadline covering queueing and runtime setup.
-    pub struct ChapelParallelSearch;
+    pub struct ChapelParallelSearch {
+        pinned: Vec<(ProverKind, PathBuf)>,
+    }
 
     fn chapel_timeout_seconds(timeout: Duration) -> Result<c_int> {
         if timeout.is_zero() || timeout.subsec_nanos() != 0 {
@@ -181,13 +242,58 @@ mod chapel_ffi {
             // Convert goal to C string
             let c_goal = CString::new(goal).context("Invalid goal string")?;
             let timeout_secs = chapel_timeout_seconds(timeout)?;
+            if self.pinned.is_empty() {
+                return Ok(ProofResult {
+                    success: false,
+                    prover_name: None,
+                    prover_kind: None,
+                    time_seconds: 0.0,
+                    tactic_count: 0,
+                    error_message: Some(NO_PINNED_PROVER.to_string()),
+                    strategy_used: self.name().to_string(),
+                });
+            }
 
-            // SAFETY: c_goal is a valid CString, null prover_ids with 0 count
-            // means "use all 30 provers". The bridge runs on its runtime owner
-            // and returns independent copies allocated by the bridge.
+            let mut prover_ids = Vec::with_capacity(self.pinned.len());
+            let mut paths = Vec::with_capacity(self.pinned.len());
+            for (kind, path) in &self.pinned {
+                let id =
+                    chapel_id(*kind).with_context(|| format!("{kind:?} is not a Chapel prover"))?;
+                anyhow::ensure!(
+                    path.is_absolute(),
+                    "pinned {kind:?} executable {} is not absolute",
+                    path.display()
+                );
+                let text = path
+                    .to_str()
+                    .with_context(|| format!("pinned {kind:?} executable is not UTF-8"))?;
+                prover_ids.push(id);
+                paths.push(CString::new(text).context("executable path holds a NUL byte")?);
+            }
+            let executables: Vec<*const c_char> = paths.iter().map(|p| p.as_ptr()).collect();
+            let num_provers =
+                c_int::try_from(prover_ids.len()).context("too many pinned provers")?;
+
+            // SAFETY: c_goal and every CString in `paths` are valid
+            // NUL-terminated strings that outlive the call; `prover_ids` and
+            // `executables` both hold `num_provers` entries. The bridge runs on
+            // its runtime owner and returns independent copies it allocated.
             let mut c_result = unsafe {
-                echidna_prove_parallel(c_goal.as_ptr(), std::ptr::null(), 0, timeout_secs)
+                echidna_prove_parallel(
+                    c_goal.as_ptr(),
+                    prover_ids.as_ptr(),
+                    executables.as_ptr(),
+                    num_provers,
+                    timeout_secs,
+                )
             };
+
+            // The winner, read from its Chapel id and kept only when it is a
+            // prover this search pinned.
+            let prover_kind = usize::try_from(c_result.prover_id)
+                .ok()
+                .and_then(|i| CHAPEL_PROVERS.get(i).copied())
+                .filter(|k| self.pinned.iter().any(|(p, _)| p == k));
 
             // Convert result
             let prover_name = if !c_result.prover_name.is_null() {
@@ -213,6 +319,7 @@ mod chapel_ffi {
             let result = ProofResult {
                 success: c_result.success != 0,
                 prover_name,
+                prover_kind,
                 time_seconds: c_result.time_seconds,
                 tactic_count: c_result.tactic_count,
                 error_message,
@@ -243,7 +350,15 @@ mod chapel_ffi {
             if unsafe { echidna_chapel_is_available() } == 0 {
                 anyhow::bail!("Chapel runtime not available");
             }
-            Ok(Self)
+            Ok(Self { pinned: Vec::new() })
+        }
+
+        /// The provers this search runs, each with the absolute path of the
+        /// binary the caller verified against its integrity pin. Chapel runs
+        /// exactly these paths.
+        pub fn with_pinned(mut self, pinned: Vec<(ProverKind, PathBuf)>) -> Self {
+            self.pinned = pinned;
+            self
         }
 
         pub fn get_version() -> Result<String> {
@@ -373,6 +488,27 @@ mod chapel_ffi {
             }
         }
 
+        #[test]
+        fn chapel_ids_follow_the_c_header() {
+            assert_eq!(chapel_id(ProverKind::Agda), Some(0));
+            assert_eq!(chapel_id(ProverKind::Z3), Some(10));
+            assert_eq!(chapel_id(ProverKind::ORTools), Some(29));
+            assert_eq!(chapel_id(ProverKind::Lean3), None);
+            for (id, kind) in CHAPEL_PROVERS.iter().enumerate() {
+                assert_eq!(chapel_id(*kind), Some(id as c_int), "{kind:?} listed twice");
+            }
+        }
+
+        #[cfg(echidna_chapel_real)]
+        #[test]
+        fn real_search_without_a_pinned_prover_runs_nothing() {
+            let strategy = ChapelParallelSearch::new().expect("real Chapel runtime");
+            let result = strategy.search("True", Duration::from_secs(1)).unwrap();
+            assert!(!result.success);
+            assert_eq!(result.prover_kind, None);
+            assert_eq!(result.error_message.as_deref(), Some(NO_PINNED_PROVER));
+        }
+
         #[cfg(echidna_chapel_real)]
         #[test]
         fn real_search_without_provers_fails_and_frees_result() {
@@ -384,8 +520,14 @@ mod chapel_ffi {
                         let start = start.clone();
                         std::thread::spawn(move || {
                             start.wait();
-                            let strategy =
-                                ChapelParallelSearch::new().expect("real Chapel runtime");
+                            // A pinned path that does not exist: Chapel finds
+                            // no executable and runs nothing.
+                            let strategy = ChapelParallelSearch::new()
+                                .expect("real Chapel runtime")
+                                .with_pinned(vec![(
+                                    ProverKind::Z3,
+                                    PathBuf::from("/nonexistent-echidna-pin/z3"),
+                                )]);
                             assert_eq!(ChapelParallelSearch::available_prover_count(), 0);
                             for _ in 0..2 {
                                 assert!(strategy.available());
@@ -446,8 +588,14 @@ mod chapel_ffi {
 
             const CHILD: &str = "ECHIDNA_CHAPEL_DEADLINE_CHILD";
             const PID_FILE: &str = "ECHIDNA_CHAPEL_PROVER_PID";
+            const PINNED: &str = "ECHIDNA_CHAPEL_PINNED_Z3";
             if std::env::var_os(CHILD).is_some() {
-                let strategy = ChapelParallelSearch::new().expect("real Chapel runtime");
+                let strategy = ChapelParallelSearch::new()
+                    .expect("real Chapel runtime")
+                    .with_pinned(vec![(
+                        ProverKind::Z3,
+                        PathBuf::from(std::env::var_os(PINNED).unwrap()),
+                    )]);
                 assert_eq!(ChapelParallelSearch::available_prover_count(), 1);
                 let started = Instant::now();
                 let result = strategy.search("True", Duration::from_secs(1));
@@ -506,14 +654,76 @@ mod chapel_ffi {
                 real_probe_command("real_search_deadline_stops_the_owned_prover", CHILD);
             command
                 .env("PATH", fixture.path())
-                .env(PID_FILE, fixture.path().join("prover.pid"));
+                .env(PID_FILE, fixture.path().join("prover.pid"))
+                .env(PINNED, &prover);
             run_real_probe(&mut command, "ECHIDNA_REAL_CHAPEL_DEADLINE_PROBE_COMPLETED");
+        }
+
+        #[cfg(all(echidna_chapel_real, target_os = "linux"))]
+        #[test]
+        fn real_search_runs_the_pinned_path_not_a_path_lookup() {
+            use std::os::unix::fs::PermissionsExt;
+
+            const CHILD: &str = "ECHIDNA_CHAPEL_PINNED_PATH_CHILD";
+            const PINNED: &str = "ECHIDNA_CHAPEL_PINNED_Z3";
+            const PINNED_MARK: &str = "ECHIDNA_CHAPEL_PINNED_MARK";
+            const DECOY_MARK: &str = "ECHIDNA_CHAPEL_DECOY_MARK";
+            if std::env::var_os(CHILD).is_some() {
+                let pinned = PathBuf::from(std::env::var_os(PINNED).unwrap());
+                let strategy = ChapelParallelSearch::new()
+                    .expect("real Chapel runtime")
+                    .with_pinned(vec![(ProverKind::Z3, pinned)]);
+                let result = strategy
+                    .search("(check-sat)", Duration::from_secs(5))
+                    .expect("search result");
+                assert!(result.success, "{result:?}");
+                assert_eq!(result.prover_kind, Some(ProverKind::Z3));
+                assert!(
+                    std::path::Path::new(&std::env::var_os(PINNED_MARK).unwrap()).exists(),
+                    "the pinned binary did not run"
+                );
+                assert!(
+                    !std::path::Path::new(&std::env::var_os(DECOY_MARK).unwrap()).exists(),
+                    "Chapel ran the z3 it found on PATH"
+                );
+                println!("ECHIDNA_REAL_CHAPEL_PINNED_PATH_PROBE_COMPLETED");
+                return;
+            }
+
+            // Two binaries named z3: the pinned one, outside PATH, and a
+            // decoy first on PATH. Only the pinned one may run.
+            let fixture = tempfile::tempdir().expect("fixture directory");
+            let write = |dir: &std::path::Path, mark: &str| -> PathBuf {
+                std::fs::create_dir_all(dir).unwrap();
+                let z3 = dir.join("z3");
+                std::fs::write(
+                    &z3,
+                    format!("#!/bin/sh\necho ran > \"${mark}\"\necho unsat\n"),
+                )
+                .unwrap();
+                std::fs::set_permissions(&z3, std::fs::Permissions::from_mode(0o700)).unwrap();
+                z3
+            };
+            let pinned = write(&fixture.path().join("pinned"), PINNED_MARK);
+            let decoy_dir = fixture.path().join("on-path");
+            write(&decoy_dir, DECOY_MARK);
+            let mut command =
+                real_probe_command("real_search_runs_the_pinned_path_not_a_path_lookup", CHILD);
+            command
+                .env("PATH", &decoy_dir)
+                .env(PINNED, &pinned)
+                .env(PINNED_MARK, fixture.path().join("pinned.mark"))
+                .env(DECOY_MARK, fixture.path().join("decoy.mark"));
+            run_real_probe(
+                &mut command,
+                "ECHIDNA_REAL_CHAPEL_PINNED_PATH_PROBE_COMPLETED",
+            );
         }
     }
 }
 
 #[cfg(feature = "chapel")]
-pub use chapel_ffi::ChapelParallelSearch;
+pub use chapel_ffi::{chapel_id, ChapelParallelSearch, CHAPEL_PROVERS, NO_PINNED_PROVER};
 
 //==============================================================================
 // Strategy Selector
@@ -612,6 +822,7 @@ mod tests {
         let result = ProofResult {
             success: true,
             prover_name: Some("Lean".to_string()),
+            prover_kind: Some(ProverKind::Lean),
             time_seconds: 1.5,
             tactic_count: 3,
             error_message: None,
@@ -628,6 +839,7 @@ mod tests {
         let result = ProofResult {
             success: false,
             prover_name: None,
+            prover_kind: None,
             time_seconds: 5.0,
             tactic_count: 0,
             error_message: Some("Timeout".to_string()),

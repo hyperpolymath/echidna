@@ -92,18 +92,26 @@ typedef struct {
 } CProofResult;
 
 /* -------------------------------------------------------------------------
- * Main entry point: parallel proof search across Chapel-managed provers.
+ * Main entry point: parallel proof search over the provers the caller pinned.
  *
  * goal:          null-terminated theorem statement
- * prover_ids:    array of PROVER_* IDs to use (NULL = all 30 provers)
- * num_provers:   length of prover_ids (0 = all 30 provers)
+ * prover_ids:    array of PROVER_* IDs to run
+ * executables:   array of absolute executable paths; executables[i] is the
+ *                binary that runs prover_ids[i]
+ * num_provers:   length of both arrays
  * timeout_secs:  per-prover timeout in seconds (0 = default 300s)
+ *
+ * The caller verifies each executable against its integrity pin before the
+ * call; Chapel runs exactly those paths and looks no prover up on PATH.
+ * No prover, a NULL array, an id outside 0..29, or an executable that is
+ * NULL, empty or not absolute refuses the whole request: no prover runs.
  *
  * Returns: CProofResult (caller must free via chapel_free_result)
  * ------------------------------------------------------------------------- */
 CProofResult chapel_parallel_search(
     const char *goal,
     const int *prover_ids,
+    const char *const *executables,
     int num_provers,
     int timeout_secs
 );

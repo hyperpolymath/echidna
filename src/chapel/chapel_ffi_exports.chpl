@@ -177,20 +177,44 @@ export proc chapel_free_result(ref result: CProofResult) {
     }
 }
 
-// Main FFI export: Parallel proof search across all 30 backends.
+// A failed search result carrying `msg`, for a request refused before any
+// prover runs.
+proc refusedResult(exitCode: int, msg: string): CProofResult {
+    var errResult: CProofResult;
+    errResult.success = 0;
+    errResult.prover_id = -1;
+    errResult.prover_name = nil;
+    errResult.time_seconds = 0.0;
+    errResult.exit_code = exitCode:c_int;
+    errResult.tactic_count = 0;
+    errResult.category = -1;
+    errResult.error_message = chapelToCString(msg);
+    return errResult;
+}
+
+// Main FFI export: parallel proof search over the provers the caller pinned.
 //
 // Parameters:
 //   goal_cstr:    C string containing the theorem/goal to prove
-//   prover_ids:   Array of prover IDs to use (or NULL for all 30)
-//   num_provers:  Number of entries in prover_ids (or 0 for all 30)
+//   prover_ids:   Array of prover IDs to run
+//   executables:  Array of absolute executable paths; executables[i] is the
+//                 binary that runs prover_ids[i]
+//   num_provers:  Number of entries in both arrays
 //   timeout_secs: Per-prover timeout in seconds (0 = use default 300s)
+//
+// The caller verifies each executable against its integrity pin before the
+// call, and Chapel runs exactly those paths: no prover is looked up on PATH.
+// A request with no prover, a null array, an id outside 0..29, or an
+// executable that is null, empty or not absolute is refused whole, and no
+// prover runs.
 //
 // Returns:
 //   CProofResult with the best successful proof, or failure details.
 //   Caller MUST call chapel_free_result() to free allocated strings.
 export proc chapel_parallel_search(
     goal_cstr: c_ptrConst(c_char),
-    prover_ids: c_ptr(c_int),
+    prover_ids: c_ptrConst(c_int),
+    executables: c_ptrConst(c_ptrConst(c_char)),
     num_provers: c_int,
     timeout_secs: c_int
 ): CProofResult {
@@ -217,24 +241,33 @@ export proc chapel_parallel_search(
         return errResult;
     }
 
+    if num_provers <= 0 || prover_ids == nil || executables == nil then
+        return refusedResult(-2, "No pinned prover supplied");
+
     var timeout = if timeout_secs > 0 then timeout_secs:int else defaultTimeout;
     var allProvers = buildProverRegistry();
 
-    // Filter to requested provers (or use all 30)
-    if num_provers > 0 && prover_ids != nil {
-        var filtered: list(ProverInfo);
-        for i in 0..<num_provers {
-            const pid = prover_ids[i]:int;
-            if pid >= 0 && pid < 30 {
-                filtered.pushBack(allProvers[pid]);
-            }
+    var pinned: list(ProverInfo);
+    for i in 0..<num_provers {
+        const pid = prover_ids[i]:int;
+        if pid < 0 || pid >= 30 then
+            return refusedResult(-2, "Prover id out of range");
+        if executables[i] == nil then
+            return refusedResult(-2, "Null executable path");
+        var path: string;
+        try {
+            path = string.createCopyingBuffer(executables[i]);
+        } catch {
+            return refusedResult(-2, "Invalid executable path");
         }
-        const chapelResult = parallelProofSearch(goal, filtered.toArray(), timeout);
-        return toCResult(chapelResult);
-    } else {
-        const chapelResult = parallelProofSearch(goal, allProvers, timeout);
-        return toCResult(chapelResult);
+        if !path.startsWith("/") then
+            return refusedResult(-2, "Executable path is not absolute");
+        var info = allProvers[pid];
+        info.executable = path;
+        pinned.pushBack(info);
     }
+    const chapelResult = parallelProofSearch(goal, pinned.toArray(), timeout);
+    return toCResult(chapelResult);
 }
 
 // Query: Check if Chapel runtime is initialised and available
