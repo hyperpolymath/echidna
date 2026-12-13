@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Proven taxonomy census: echidna
+:toc:
+
+Assessed 2026-12-13. Echidna already had `.proven.toml`, proven umbrella
+caller, proven-lock gate, actions.lock, coverage.tsv, benches and fuzz —
+ahead of valence-shell and hypatia on proven adoption. This PR adds the
+18-category taxonomy census to the manifest and records exact gaps:
+
+* Mutation (10): missing, no cargo-mutants evidence.
+* Type-safe (17): missing, no compile_fail/negative witnesses.
+* Chaos (14): missing as a harness (one contractile mention only).
+* Reflexive (6): health suites exist; no declared self-test/doctor gate.
+* Compatibility (15): corpus/golden fixtures partial; no version-matrix receipt.
+* Drift (18): lexicon/corpus scan tests partial; mirror-enum/schema drift undeclared.
+* Coverage: no proven-coverage-collect workflow yet (shadow collector).
+* Benchmarks: proof/routing benches exist; no versioned baselines, Six-Sigma
+  classification, FFI-overhead or energy classes (energy N/A until measurable).
+* Aspects weak: accessibility, privacy, usability evidence not declared.

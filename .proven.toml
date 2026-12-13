@@ -68,3 +68,25 @@ reason = "C-ABI bridge; built and tested by zig-ffi-ci.yml until the umbrella's 
 reason = "SPARK proof fixtures; checked by spark-theatre-gate.yml"
 [languages.ignore.elixir]
 reason = "docs-site is a documentation generator with no test suite yet; its tests are a sweep 2 item in .proven/coverage.tsv"
+
+# Taxonomy census added 2026-12-13 (standards TESTING-TAXONOMY.adoc, 18
+# categories). Declares what is claimed; planned = no honest gate yet.
+[taxonomy]
+unit = "enforced"
+p2p = "enforced"
+build = "enforced"
+smoke = "enforced"
+proof-regression = "enforced"
+e2e = { planned = "2027-01-31" }
+reflexive = { planned = "2027-01-31" }
+regression = "enforced"
+drift = { planned = "2027-02-28" }
+contract = { planned = "2027-02-28" }
+lifecycle = { planned = "2027-02-28" }
+property = "enforced"
+mutation = { planned = "2027-03-31" }
+fuzz = "enforced"
+compatibility = { planned = "2027-03-31" }
+type-safe = { planned = "2027-03-31" }
+execution-runtime = { na = "batch prover orchestration; no interpreter/VM runtime surface" }
+chaos = { planned = "2027-03-31" }
