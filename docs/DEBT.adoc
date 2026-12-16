@@ -448,6 +448,28 @@ gh api "repos/hyperpolymath/echidna/actions/workflows/proof-safety.yml/runs?bran
 gh api repos/hyperpolymath/echidna/actions/permissions/selected-actions
 ----
 
+==== C8. `+proven / unit-shell+` fails on `+main+`: the coverage manifest lists IDs that are not covered yet
+
+`+scripts/ci/check-proven-coverage.sh+` requires every ID in
+`+.proven/coverage.tsv+` to be `+covered+` with a language and a
+reference. The manifest, added in #531, holds 35 rows with status
+`+planned+` (their reference reads "s2 echidna sweep 2 …"), so the check
+exits 1 and `+proven / verdict+` fails with it. Both are red on `+main+`
+(run 49114212495 at d96ce20) and on PR #590. The other `+proven+`
+jobs pass.
+
+The check is doing its job: those IDs are declared and not covered. The
+owner decides how it closes: cover the IDs (sweep 2), or take the
+`+planned+` rows out of the manifest until their sweep lands. Marking
+them `+covered+` without a reference would be a silent green.
+
+[source,bash]
+----
+bash scripts/ci/check-proven-coverage.sh >/dev/null 2>&1; echo "exit=$?"   # 1
+bash scripts/ci/check-proven-coverage.sh 2>&1 | grep -c 'expected a covered'   # 35
+grep -c planned .proven/coverage.tsv   # 35
+----
+
 '''''
 
 === Routing and verification claims (recon 2026-11-01)
