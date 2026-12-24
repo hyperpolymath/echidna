@@ -1638,6 +1638,47 @@ mod tests {
         Ok(())
     }
 
+    /// Regression (2026-12-24): with `coqc` pinned, a Coq proof of `False`
+    /// closed by `(* x *) Admitted.` was reported as verified at Level 2.
+    /// The stand-in `coqc` exits 0, as `coqc` 8.18.0 does on this file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_coq_admitted_after_a_comment_is_not_verified() -> Result<()> {
+        use crate::integrity::solver_integrity::{SolverManifest, SolverManifestEntry};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let coqc = dir.path().join("coqc");
+        std::fs::write(&coqc, "#!/bin/sh\nexit 0\n")?;
+        std::fs::set_permissions(&coqc, std::fs::Permissions::from_mode(0o755))?;
+
+        let pinned = IntegrityChecker::compute_shake3_512(&coqc)?;
+        let manifest = SolverManifest {
+            solvers: std::collections::HashMap::from([(
+                "coq".to_string(),
+                SolverManifestEntry {
+                    version: "test".to_string(),
+                    shake3_512: pinned,
+                    path: coqc.display().to_string(),
+                    fallback_paths: vec![],
+                    components: vec![],
+                },
+            )]),
+        };
+        let dispatcher =
+            ProverDispatcher::new().with_integrity_checker(IntegrityChecker::new(manifest));
+
+        let content = "Theorem coq_poc_false : False.\nProof.\n(* x *) Admitted.\n";
+        let result = dispatcher.verify_proof(ProverKind::Coq, content).await?;
+        assert!(!result.verified, "{result:?}");
+        assert_eq!(result.trust_level, TrustLevel::Level1, "{result:?}");
+        assert!(!result.outcome.is_proved(), "{result:?}");
+        let report = result.axiom_report.as_ref().expect("Admitted is reported");
+        assert_eq!(report.construct, "Admitted");
+        assert_eq!(report.danger_level, DangerLevel::Warning);
+        Ok(())
+    }
+
     /// Owner ruling 2026-12-07 (re-hash after the run): the gate hashes the
     /// binary before it runs and again after. A binary swapped between the
     /// two hashes, here by the fake itself, the way another user with write
