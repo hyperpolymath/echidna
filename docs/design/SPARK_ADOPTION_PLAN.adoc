@@ -167,13 +167,16 @@ Smallest invariant-heavy module. Candidate properties to prove:
 
 [arabic]
 . *Completeness:* Every `+DangerLevel::Reject+` pattern is flagged
-whenever it appears in input (modulo the comment-line exclusion — that
-is encoded as a pre-condition).
+whenever it appears in input outside comment text (comments are blanked
+by `+comment_strip::strip_comments+`, which keeps line numbers; that is
+encoded as a pre-condition).
 . *No false reject:* Patterns classified `+DangerLevel::Safe+` or not in
 the pattern set never produce a `+Reject+` finding.
-. *No self-exemption:* A non-comment line that contains a pattern is
-flagged whatever other text it carries, `+ECHIDNA_SCAFFOLD_SORRY+`
-included. (Corrected 2026-12-24. The property first planned here was the
+. *No self-exemption:* A pattern outside comment text is flagged whatever
+else its line carries: `+ECHIDNA_SCAFFOLD_SORRY+`, or a comment before
+it. (Corrected 2026-12-24. Until then a line that *started* with a
+comment opener was skipped whole, so `+(* x *) Admitted.+` was not
+flagged. And the property first planned here was the
 opposite, "lines containing the marker are always skipped". The scan
 reads submitted proof text, so that skip let a submitted proof of
 `+False+` that carried the marker pass as valid. Tested by
