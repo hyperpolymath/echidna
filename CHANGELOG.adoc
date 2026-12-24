@@ -8,6 +8,46 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — a comment before `+Admitted+`, and Isabelle `+quick_and_dirty+`, 2026-12-24
+
+* The axiom scan skipped every line that *started* with a comment opener.
+With `+coqc+` pinned, `+Theorem t : False. Proof. (* x *) Admitted.+` gave
+"✓ Proof is valid", Trust Level 2: `+coqc+` exits 0 on `+Admitted+`. Both
+trackers now blank only the comment text, through one shared lexer
+(`+echidna-core-creusot+` `+comment_strip+`), so code after a comment on
+the same line is scanned. The lexer skips string literals, so a comment
+opener inside one hides nothing; it follows `+coqc+` in lexing strings inside
+comments; it keeps Agda pragmas, Isabelle cartouches and HOL4 quotations as
+code; and where it is unsure that comments nest (Isabelle, F*) it ends a
+comment at the first closer. This applies to every prover the tracker has
+patterns for: Lean, Coq, Agda, Isabelle, HOL4, Idris 2 and F*.
+* `+CoqBackend::verify_proof+` refuses a file in which the tracker finds
+`+Warning+` or worse (`+Admitted+`, `+admit+`), before `+coqc+` runs, so
+the backend and the tracker agree. A user `+Axiom+` stays `+Noted+`.
+* `+IsabelleBackend::verify_proof+` refuses, before Isabelle runs, a theory
+whose text names `+quick_and_dirty+` or `+skip_proofs+`. A theory could
+switch `+quick_and_dirty+` on for itself, and `+isabelle build+` then
+accepts `+sorry+`. The tracker's pattern list is unchanged, so its parity
+with the Idris 2 `+AxiomCompleteness+` model holds.
+
+==== Fixed — a submitted proof of `+False+` was reported as valid, 2026-12-24
+
+* `+AxiomTracker::scan+` skipped any `+sorry+` on a line that also contained
+`+ECHIDNA_SCAFFOLD_SORRY+`. The scan reads submitted proof text, so a
+submitter could write the marker. With Lean pinned,
+`+theorem x : False := by sorry -- ECHIDNA_SCAFFOLD_SORRY+` gave "✓ Proof is
+valid", Trust Level 2. The skip is removed, from the shipped tracker and from
+the `+echidna-core-creusot+` copy, so the marker exempts nothing (PO-A5 now
+states the reverse). Isabelle had the same skip, and it is gone too. The
+backends still write the marker on the `+sorry+` stubs they generate, as a
+label only.
+* `+LeanBackend::verify_proof+` treated `+lean+` exit 0 as a proof. Lean 4
+exits 0 on a `+sorry+` and only warns "declaration uses 'sorry'". A run whose
+output carries that warning is now refused, whatever the exit code.
+* Regression tests cover the tracker, the Lean output classification (from
+captured Lean 4.13.0 output, no Lean binary needed) and dispatch with a
+pinned stand-in `+lean+`.
+
 ==== Fixed — one trust kernel; Level 4 and Level 5 conditions, 2026-11-09
 
 * `+compute_trust_level+` now exists once, in `+echidna-core-creusot+`

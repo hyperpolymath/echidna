@@ -74,6 +74,23 @@ fn strip_isabelle_comments(src: &str) -> String {
     out
 }
 
+/// Isabelle options that let a theory skip proof checking.
+///
+/// `isabelle build` refuses `sorry` only while `quick_and_dirty` is off, and
+/// a theory can switch it on for itself (`declare [[quick_and_dirty]]`);
+/// `skip_proofs` likewise skips proofs. A submitted theory that names
+/// either is refused. The match is on the raw text, comments and strings
+/// included, so no lexing can hide it; a theory that only mentions one in
+/// a comment is refused too, which fails closed.
+const ISABELLE_CHEAT_OPTIONS: [&str; 2] = ["quick_and_dirty", "skip_proofs"];
+
+/// The first proof-skipping option `source` names, if any.
+fn isabelle_cheat_option(source: &str) -> Option<&'static str> {
+    ISABELLE_CHEAT_OPTIONS
+        .into_iter()
+        .find(|option| source.contains(option))
+}
+
 /// Return the first `theory NAME` identifier in `content`, if present.
 /// Isabelle requires a theory header before any other declarations, so the
 /// first occurrence is authoritative.
@@ -385,8 +402,9 @@ impl IsabelleBackend {
 
     fn export_theory(&self, state: &ProofState) -> Result<String> {
         // All exported lemma bodies are stubbed with `sorry` so the theory
-        // file type-checks. The marker comment distinguishes these generated
-        // stubs from hand-written sorry in Isabelle source.
+        // file parses. The marker comment labels these stubs as generated;
+        // it exempts nothing. The axiom tracker flags them, and a default
+        // `isabelle build` (quick_and_dirty off) refuses a `sorry`.
         let mut output = String::new();
         output.push_str("theory GeneratedProof\n  imports Main\nbegin\n\n");
         for theorem in &state.context.theorems {
@@ -551,6 +569,19 @@ impl ProverBackend for IsabelleBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        // A submitted theory that switches proof checking off is refused
+        // before anything else, Isabelle included, runs.
+        for key in ["raw_thy_content", "isabelle_source"] {
+            if let Some(source) = state.metadata.get(key).and_then(|v| v.as_str()) {
+                if let Some(option) = isabelle_cheat_option(source) {
+                    tracing::warn!(
+                        option,
+                        "Isabelle theory names a proof-skipping option; not a proof"
+                    );
+                    return Ok(false);
+                }
+            }
+        }
         if state.goals.is_empty() {
             return Ok(true);
         }
@@ -866,6 +897,48 @@ mod tests {
         "#;
         let names = extract_lemma_names(src);
         assert_eq!(names, vec!["visible"]);
+    }
+
+    /// Regression (2026-12-24): a submitted theory could switch on
+    /// `quick_and_dirty`, after which `isabelle build` accepts `sorry` and
+    /// exits 0. The stand-in `isabelle` exits 0 and records whether it ran.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verify_proof_refuses_a_theory_that_switches_checking_off() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let ran = dir.path().join("ran");
+        let exe = dir.path().join("isabelle");
+        std::fs::write(
+            &exe,
+            format!("#!/bin/sh\necho ran >> '{}'\nexit 0\n", ran.display()),
+        )?;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+        let backend = IsabelleBackend::new(ProverConfig {
+            executable: exe,
+            ..ProverConfig::default()
+        });
+
+        for theory in [
+            "theory Poc imports Main begin\ndeclare [[quick_and_dirty]]\nlemma poc_false: \"False\"\n  sorry\nend\n",
+            "theory Poc imports Main begin\ndeclare [[quick_and_dirty = true]]\nlemma poc_false: \"False\" sorry\nend\n",
+            "theory Poc imports Main begin\ndeclare [[skip_proofs]]\nlemma poc_false: \"False\" by simp\nend\n",
+            // The option inside a comment is refused too (fail closed).
+            "theory Poc imports Main begin\n(* quick_and_dirty *)\nlemma t: \"True\" by simp\nend\n",
+        ] {
+            let state = backend.parse_string(theory).await?;
+            assert!(!backend.verify_proof(&state).await?, "{theory}");
+        }
+        assert!(!ran.exists(), "isabelle ran on a refused theory");
+
+        // Control: a theory without the option goes to Isabelle.
+        let state = backend
+            .parse_string("theory Ok imports Main begin\nlemma t: \"True\" by simp\nend\n")
+            .await?;
+        assert!(backend.verify_proof(&state).await?);
+        assert!(ran.exists());
+        Ok(())
     }
 
     #[tokio::test]

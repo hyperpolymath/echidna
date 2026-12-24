@@ -10,6 +10,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::provers::ProverKind;
+use echidna_core::trust::comment_strip::{strip_comments, SourceSyntax};
+
+/// The comment syntax the scan strips for `prover`, for the provers it has
+/// patterns for.
+fn source_syntax(prover: ProverKind) -> Option<SourceSyntax> {
+    match prover {
+        ProverKind::Lean => Some(SourceSyntax::Lean),
+        ProverKind::Coq => Some(SourceSyntax::Coq),
+        ProverKind::Agda => Some(SourceSyntax::Agda),
+        ProverKind::Isabelle => Some(SourceSyntax::Isabelle),
+        ProverKind::HOL4 => Some(SourceSyntax::Hol4),
+        ProverKind::Idris2 => Some(SourceSyntax::Idris2),
+        ProverKind::FStar => Some(SourceSyntax::FStar),
+        _ => None,
+    }
+}
 
 /// Danger level of an axiom usage
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -283,48 +299,29 @@ impl AxiomTracker {
         let mut usages = Vec::new();
 
         if let Some(prover_patterns) = self.patterns.get(&prover) {
-            for (line_num, line) in content.lines().enumerate() {
+            // Blank out comment text only (shared with the kernel copy).
+            // This used to skip any line that *started* with a comment
+            // opener, so `(* x *) Admitted.` hid a Coq `Admitted`.
+            let code = match source_syntax(prover) {
+                Some(syntax) => strip_comments(syntax, content),
+                None => content.to_string(),
+            };
+            for (line_num, line) in code.lines().enumerate() {
                 for pattern in prover_patterns {
+                    // No other text on the line exempts a match. The scan
+                    // reads submitted proof content, and a submitter can
+                    // write any marker it would trust. The
+                    // `ECHIDNA_SCAFFOLD_SORRY` comment that echidna writes
+                    // on its generated stubs is a label only: a stub is a
+                    // hole, and is flagged like any other.
                     if line.contains(&pattern.pattern) {
-                        // Skip if it's in a comment
-                        let trimmed = line.trim();
-                        let is_comment = match prover {
-                            ProverKind::Lean => {
-                                trimmed.starts_with("--") || trimmed.starts_with("/-")
-                            },
-                            ProverKind::Coq => trimmed.starts_with("(*"),
-                            ProverKind::Agda => {
-                                trimmed.starts_with("--")
-                                    || (trimmed.starts_with("{-") && !trimmed.starts_with("{-#"))
-                            },
-                            ProverKind::Isabelle => trimmed.starts_with("(*"),
-                            ProverKind::HOL4 => trimmed.starts_with("(*"),
-                            ProverKind::Idris2 => {
-                                trimmed.starts_with("--") || trimmed.starts_with("{-")
-                            },
-                            ProverKind::FStar => {
-                                trimmed.starts_with("(*") || trimmed.starts_with("//")
-                            },
-                            _ => false,
-                        };
-
-                        // Skip scaffold sorrys that echidna itself emits into
-                        // generated proof output. These carry a marker comment
-                        // (ECHIDNA_SCAFFOLD_SORRY) so the tracker can tell them
-                        // apart from real hand-written proof holes. See the
-                        // emission sites in src/rust/provers/{lean,isabelle}.rs.
-                        let is_echidna_scaffold =
-                            pattern.pattern == "sorry" && line.contains("ECHIDNA_SCAFFOLD_SORRY");
-
-                        if !is_comment && !is_echidna_scaffold {
-                            usages.push(AxiomUsage {
-                                prover,
-                                construct: pattern.pattern.clone(),
-                                danger_level: pattern.danger_level,
-                                explanation: pattern.explanation.clone(),
-                                line: Some(line_num + 1),
-                            });
-                        }
+                        usages.push(AxiomUsage {
+                            prover,
+                            construct: pattern.pattern.clone(),
+                            danger_level: pattern.danger_level,
+                            explanation: pattern.explanation.clone(),
+                            line: Some(line_num + 1),
+                        });
                     }
                 }
             }
@@ -418,31 +415,68 @@ mod tests {
         assert_eq!(usages[0].construct, "sorry");
     }
 
+    /// Regression (audit 2026-12-24, F1): a submitted proof of `False`
+    /// carried the scaffold marker on its `sorry` line and was reported as
+    /// valid at Level 2. The marker must exempt nothing.
     #[test]
-    fn test_lean_scaffold_sorry_skipped() {
-        // Sorry lines carrying the ECHIDNA_SCAFFOLD_SORRY marker are
-        // generated by echidna's own prover output and must NOT be flagged
-        // as hand-written proof holes.
+    fn test_lean_scaffold_marker_does_not_exempt_sorry() {
+        let tracker = AxiomTracker::new();
+        let content =
+            "theorem echidna_poc_false : False := by\n  sorry -- ECHIDNA_SCAFFOLD_SORRY\n";
+        let usages = tracker.scan(ProverKind::Lean, content);
+
+        assert_eq!(usages.len(), 1, "{usages:?}");
+        assert_eq!(usages[0].construct, "sorry");
+        assert_eq!(usages[0].danger_level, DangerLevel::Warning);
+        assert_eq!(usages[0].line, Some(2));
+        let policy = tracker.enforce_policy(&usages);
+        // Warning is the danger that caps dispatch trust at Level 1.
+        assert!(
+            matches!(policy, AxiomPolicy::IncompleteProof(_)),
+            "{policy:?}"
+        );
+        assert_eq!(policy.worst_danger(), DangerLevel::Warning);
+
+        // The marker anywhere on the line, in any spelling a submitter
+        // chooses, changes nothing.
+        for line in [
+            "  sorry /- ECHIDNA_SCAFFOLD_SORRY -/",
+            "  exact (sorry : False) -- ECHIDNA_SCAFFOLD_SORRY",
+            "  exact sorry -- ECHIDNA_SCAFFOLD_SORRY ECHIDNA_SCAFFOLD_SORRY",
+        ] {
+            let content = format!("theorem t : False := by\n{line}\n");
+            let usages = tracker.scan(ProverKind::Lean, &content);
+            assert_eq!(usages.len(), 1, "{line}: {usages:?}");
+        }
+    }
+
+    /// The stub echidna's own Lean export writes is still a hole.
+    #[test]
+    fn test_lean_generated_stub_is_flagged() {
         let tracker = AxiomTracker::new();
         let content =
             "theorem _echidna_goal : 1 = 1 := by\n  simp\n  sorry -- ECHIDNA_SCAFFOLD_SORRY";
         let usages = tracker.scan(ProverKind::Lean, content);
 
-        assert_eq!(
-            usages.len(),
-            0,
-            "scaffold sorry must be skipped, got: {:?}",
-            usages
-        );
+        assert_eq!(usages.len(), 1, "{usages:?}");
+        assert_eq!(usages[0].danger_level, DangerLevel::Warning);
     }
 
+    /// The Isabelle path had the same skip. `sorry` and `oops` are flagged
+    /// whatever marker the line carries.
     #[test]
-    fn test_isabelle_scaffold_sorry_skipped() {
+    fn test_isabelle_scaffold_marker_does_not_exempt_sorry_or_oops() {
         let tracker = AxiomTracker::new();
-        let content = "lemma foo:\n  \"1 = 1\"\n  sorry (* ECHIDNA_SCAFFOLD_SORRY *)";
+        let content = "lemma foo:\n  \"False\"\n  sorry (* ECHIDNA_SCAFFOLD_SORRY *)";
         let usages = tracker.scan(ProverKind::Isabelle, content);
+        assert_eq!(usages.len(), 1, "{usages:?}");
+        assert_eq!(usages[0].construct, "sorry");
+        assert_eq!(usages[0].danger_level, DangerLevel::Warning);
 
-        assert_eq!(usages.len(), 0, "scaffold sorry must be skipped");
+        let content = "lemma foo:\n  \"False\"\n  oops (* ECHIDNA_SCAFFOLD_SORRY *)";
+        let usages = tracker.scan(ProverKind::Isabelle, content);
+        assert_eq!(usages.len(), 1, "{usages:?}");
+        assert_eq!(usages[0].construct, "oops");
     }
 
     #[test]
@@ -502,5 +536,102 @@ mod tests {
 
         // The 'sorry' in the comment should not be flagged
         assert!(usages.is_empty());
+    }
+
+    /// Regression (2026-12-24): a line that started with a comment opener
+    /// was skipped whole. `(* x *) Admitted.` closed a Coq proof of `False`
+    /// that `coqc` accepted, and the tracker saw nothing.
+    #[test]
+    fn test_code_after_a_leading_comment_is_flagged() {
+        let tracker = AxiomTracker::new();
+        for (prover, content, construct, level) in [
+            (
+                ProverKind::Coq,
+                "Theorem coq_poc_false : False.\nProof.\n(* x *) Admitted.\n",
+                "Admitted",
+                DangerLevel::Warning,
+            ),
+            (
+                ProverKind::Lean,
+                "theorem t : False := by\n  /- x -/ sorry\n",
+                "sorry",
+                DangerLevel::Warning,
+            ),
+            (
+                ProverKind::Agda,
+                "{- x -} postulate bad : ⊥\n",
+                "postulate",
+                DangerLevel::Warning,
+            ),
+            (
+                ProverKind::Idris2,
+                "{- x -} f = believe_me ()\n",
+                "believe_me",
+                DangerLevel::Reject,
+            ),
+            (
+                ProverKind::Isabelle,
+                "lemma l: \"False\"\n  (* x *) sorry\n",
+                "sorry",
+                DangerLevel::Warning,
+            ),
+            (
+                ProverKind::HOL4,
+                "(* x *) val th = mk_thm ([], F)\n",
+                "mk_thm",
+                DangerLevel::Reject,
+            ),
+            (
+                ProverKind::FStar,
+                "(* x *) let f () = admit ()\n",
+                "admit",
+                DangerLevel::Warning,
+            ),
+        ] {
+            let usages = tracker.scan(prover, content);
+            let found = usages.iter().find(|u| u.construct == construct);
+            assert!(found.is_some(), "{prover:?}: {content:?} -> {usages:?}");
+            assert_eq!(found.map(|u| u.danger_level), Some(level));
+        }
+
+        // The Coq PoC is reported on its own line.
+        let usages = tracker.scan(
+            ProverKind::Coq,
+            "Theorem coq_poc_false : False.\nProof.\n(* x *) Admitted.\n",
+        );
+        assert!(usages.iter().all(|u| u.line == Some(3)), "{usages:?}");
+    }
+
+    /// Comment text is still ignored, including the inner lines of a block
+    /// comment, which the old per-line test did scan.
+    #[test]
+    fn test_block_comment_text_is_not_flagged() {
+        let tracker = AxiomTracker::new();
+        let content =
+            "(* An old attempt:\n   Admitted.\n*)\nTheorem t : True.\nProof. exact I. Qed.\n";
+        assert!(tracker.scan(ProverKind::Coq, content).is_empty());
+        let content = "/- old:\n  sorry\n-/\ntheorem t : True := trivial\n";
+        assert!(tracker.scan(ProverKind::Lean, content).is_empty());
+    }
+
+    /// A comment opener inside a string starts no comment, so it cannot be
+    /// used to hide the code that follows.
+    #[test]
+    fn test_comment_opener_in_a_string_hides_nothing() {
+        let tracker = AxiomTracker::new();
+        let content = "Definition s := \"(*\".\nTheorem t : False.\nProof.\nAdmitted.\n(* *)\n";
+        let usages = tracker.scan(ProverKind::Coq, content);
+        assert!(
+            usages.iter().any(|u| u.construct == "Admitted"),
+            "{usages:?}"
+        );
+    }
+
+    /// Agda pragmas are code: `--type-in-type` in one is still rejected.
+    #[test]
+    fn test_agda_pragma_is_scanned() {
+        let tracker = AxiomTracker::new();
+        let policy = tracker.analyze(ProverKind::Agda, "{-# OPTIONS --type-in-type #-}\n");
+        assert_eq!(policy.worst_danger(), DangerLevel::Reject);
     }
 }

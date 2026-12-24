@@ -13,7 +13,7 @@
 //! | **PO-A2** | Monotonicity of `classify_axiom`: adding more dangerous patterns can only keep or raise the result | §M2 |
 //! | **PO-A3** | Cap at Reject: `max(Reject, x) == Reject` for all `x` | §M2 |
 //! | **PO-A4** | `enforce_policy` is non-decreasing with number of Reject-level usages | §M2 |
-//! | **PO-A5** | Scaffold-sorry soundness: lines containing `ECHIDNA_SCAFFOLD_SORRY` are always skipped | §M2 |
+//! | **PO-A5** | No self-exemption: a pattern outside comment text is flagged whatever else its line carries: the `ECHIDNA_SCAFFOLD_SORRY` marker, or a comment before it | §M2 |
 //!
 //! ## Creusot annotation style
 //!
@@ -24,6 +24,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+use crate::comment_strip::{strip_comments, SourceSyntax};
 
 #[cfg(feature = "creusot")]
 use creusot_contracts::*;
@@ -204,40 +206,13 @@ struct DangerousPattern {
 }
 
 // ---------------------------------------------------------------------------
-// ProverSyntax (internal — comment detection)
+// Comment detection
 // ---------------------------------------------------------------------------
-
-/// Minimal prover-syntax descriptor used only for comment detection.
-///
-/// Keeping this separate from the main `echidna` crate's `ProverKind` makes
-/// the crate self-contained for formal verification purposes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ProverSyntax {
-    /// Lean4, Agda, Idris2, Haskell-style double-dash and block `{- -}`.
-    DashComment,
-    /// Coq, Isabelle, HOL4, ML-style `(* *)` block comments.
-    StarComment,
-    /// F* — accepts both `(* *)` and `// `.
-    FStarComment,
-    /// Any other prover; no comment detection.
-    Unknown,
-}
-
-impl ProverSyntax {
-    /// Returns `true` if the trimmed line is a comment for this syntax.
-    fn is_comment_line(&self, trimmed: &str) -> bool {
-        match self {
-            ProverSyntax::DashComment => {
-                trimmed.starts_with("--")
-                    || trimmed.starts_with("{-") && !trimmed.starts_with("{-#")
-                    || trimmed.starts_with("/-")
-            },
-            ProverSyntax::StarComment => trimmed.starts_with("(*"),
-            ProverSyntax::FStarComment => trimmed.starts_with("(*") || trimmed.starts_with("//"),
-            ProverSyntax::Unknown => false,
-        }
-    }
-}
+//
+// Comments are blanked by `crate::comment_strip::strip_comments`, shared
+// with the shipped tracker. It replaces the old per-line test, which
+// skipped a whole line when it started with a comment opener, so
+// `(* x *) Admitted.` was never flagged.
 
 // ---------------------------------------------------------------------------
 // classify_axiom
@@ -280,7 +255,7 @@ pub fn classify_axiom(usages: &[AxiomUsage]) -> DangerLevel {
 
 /// Scans proof content for dangerous axiom patterns and enforces policy.
 ///
-/// The tracker holds a table of `(ProverSyntax, Vec<DangerousPattern>)` pairs.
+/// The tracker holds a table of `(SourceSyntax, Vec<DangerousPattern>)` pairs.
 /// Each pair maps a prover's comment syntax to the patterns that are dangerous
 /// for that prover.  The same tracker instance can be reused across many
 /// proof results.
@@ -294,7 +269,7 @@ pub struct AxiomTracker {
     ///
     /// Using a `String` key (prover name) rather than a prover-kind enum
     /// keeps the crate self-contained.
-    patterns: HashMap<String, (ProverSyntax, Vec<DangerousPattern>)>,
+    patterns: HashMap<String, (SourceSyntax, Vec<DangerousPattern>)>,
 }
 
 impl AxiomTracker {
@@ -303,11 +278,11 @@ impl AxiomTracker {
     /// The set of patterns mirrors `src/rust/verification/axiom_tracker.rs`
     /// exactly; the crate-level doc explains the mapping.
     pub fn new() -> Self {
-        let mut patterns: HashMap<String, (ProverSyntax, Vec<DangerousPattern>)> = HashMap::new();
+        let mut patterns: HashMap<String, (SourceSyntax, Vec<DangerousPattern>)> = HashMap::new();
 
         // Lean4
         patterns.insert("lean".into(), (
-            ProverSyntax::DashComment,
+            SourceSyntax::Lean,
             vec![
                 DangerousPattern {
                     pattern: "sorry".into(),
@@ -336,7 +311,7 @@ impl AxiomTracker {
         patterns.insert(
             "coq".into(),
             (
-                ProverSyntax::StarComment,
+                SourceSyntax::Coq,
                 vec![
                     DangerousPattern {
                         pattern: "Admitted".into(),
@@ -360,7 +335,7 @@ impl AxiomTracker {
 
         // Agda
         patterns.insert("agda".into(), (
-            ProverSyntax::DashComment,
+            SourceSyntax::Agda,
             vec![
                 DangerousPattern {
                     pattern: "postulate".into(),
@@ -389,7 +364,7 @@ impl AxiomTracker {
         patterns.insert(
             "isabelle".into(),
             (
-                ProverSyntax::StarComment,
+                SourceSyntax::Isabelle,
                 vec![
                     DangerousPattern {
                         pattern: "sorry".into(),
@@ -409,7 +384,7 @@ impl AxiomTracker {
         patterns.insert(
             "hol4".into(),
             (
-                ProverSyntax::StarComment,
+                SourceSyntax::Hol4,
                 vec![DangerousPattern {
                     pattern: "mk_thm".into(),
                     danger_level: DangerLevel::Reject,
@@ -420,7 +395,7 @@ impl AxiomTracker {
 
         // Idris2
         patterns.insert("idris2".into(), (
-            ProverSyntax::DashComment,
+            SourceSyntax::Idris2,
             vec![
                 DangerousPattern {
                     pattern: "believe_me".into(),
@@ -464,7 +439,7 @@ impl AxiomTracker {
         patterns.insert(
             "fstar".into(),
             (
-                ProverSyntax::FStarComment,
+                SourceSyntax::FStar,
                 vec![
                     DangerousPattern {
                         pattern: "admit".into(),
@@ -490,18 +465,25 @@ impl AxiomTracker {
     ///
     /// Returns an empty `Vec` if the prover is unknown or no patterns match.
     ///
-    /// ### Scaffold-sorry soundness (PO-A5)
+    /// ### No self-exemption (PO-A5)
     ///
-    /// Lines containing the marker `ECHIDNA_SCAFFOLD_SORRY` are skipped even
-    /// if they match a `sorry` pattern.  This ensures that echidna's own
-    /// generated proof scaffolds do not trigger false positives.
+    /// The content is submitted proof text, so no text in it can exempt a
+    /// match. A pattern found in the code of a line is flagged, even when
+    /// the line also carries `ECHIDNA_SCAFFOLD_SORRY`. (Until 2026-12-24
+    /// that marker skipped a `sorry`, which let a submitted proof of
+    /// `False` pass as valid.) Only comment text is ignored, and only the
+    /// comment text: code after a comment on the same line is scanned.
     ///
-    /// Creusot contract:
+    /// Creusot contract (stated, not yet run through Creusot), where
+    /// `code = strip_comments(syntax(prover), content)`:
     /// ```text
     /// #[ensures(
-    ///     forall |i: usize| i < result.len() ==>
-    ///         !content.lines().nth(result[i].line.unwrap_or(0) - 1)
-    ///             .unwrap_or("").contains("ECHIDNA_SCAFFOLD_SORRY")
+    ///     forall |i: usize, p: usize|
+    ///         i < code.lines().count() && p < patterns(prover).len()
+    ///         && code.lines().nth(i).contains(patterns(prover)[p].pattern) ==>
+    ///         exists |j: usize| j < result.len()
+    ///             && result[j].line == Some(i + 1)
+    ///             && result[j].construct == patterns(prover)[p].pattern
     /// )]
     /// ```
     pub fn scan(&self, prover: &str, content: &str) -> Vec<AxiomUsage> {
@@ -512,28 +494,14 @@ impl AxiomTracker {
             return usages;
         };
 
-        for (line_idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-
-            // Skip comment lines entirely — patterns in comments are documentation,
-            // not real usage.
-            if syntax.is_comment_line(trimmed) {
-                continue;
-            }
-
+        let code = strip_comments(*syntax, content);
+        for (line_idx, line) in code.lines().enumerate() {
             for pat in prover_patterns {
                 if !line.contains(pat.pattern.as_str()) {
                     continue;
                 }
 
-                // Skip echidna's own scaffold sorrys (PO-A5).
-                // These are generated by the prover backends to indicate a
-                // partial proof skeleton and always carry the marker comment.
-                let is_scaffold = pat.pattern == "sorry" && line.contains("ECHIDNA_SCAFFOLD_SORRY");
-                if is_scaffold {
-                    continue;
-                }
-
+                // No marker exempts a match (PO-A5).
                 usages.push(AxiomUsage {
                     construct: pat.pattern.clone(),
                     danger_level: pat.danger_level,
@@ -718,28 +686,33 @@ pub mod impl_invariants {
     }
 
     // -----------------------------------------------------------------------
-    // PO-A5: scaffold sorry soundness
+    // PO-A5: no self-exemption
     // -----------------------------------------------------------------------
 
-    /// **PO-A5** Lines with `ECHIDNA_SCAFFOLD_SORRY` are always skipped,
-    /// even if they also contain `sorry`.
+    /// **PO-A5** A `sorry` (or `oops`) line is flagged even when it carries
+    /// `ECHIDNA_SCAFFOLD_SORRY`. Regression for the audit of 2026-12-24
+    /// (F1), where the marker let a submitted proof of `False` pass.
     #[test]
-    fn po_a5_scaffold_sorry_skipped() {
+    fn po_a5_scaffold_marker_exempts_nothing() {
         let tracker = AxiomTracker::new();
 
-        // Lean scaffold sorry
-        let lean_content = "theorem _goal : 1 = 1 := by\n  simp\n  sorry -- ECHIDNA_SCAFFOLD_SORRY";
-        assert!(
-            tracker.scan("lean", lean_content).is_empty(),
-            "Lean scaffold sorry must not be flagged"
-        );
+        let lean_content =
+            "theorem echidna_poc_false : False := by\n  sorry -- ECHIDNA_SCAFFOLD_SORRY";
+        let usages = tracker.scan("lean", lean_content);
+        assert_eq!(usages.len(), 1, "{usages:?}");
+        assert_eq!(usages[0].construct, "sorry");
+        assert_eq!(usages[0].danger_level, DangerLevel::Warning);
+        assert_eq!(usages[0].line, Some(2));
 
-        // Isabelle scaffold sorry
-        let isa_content = "lemma foo: \"1 = 1\"\n  sorry (* ECHIDNA_SCAFFOLD_SORRY *)";
-        assert!(
-            tracker.scan("isabelle", isa_content).is_empty(),
-            "Isabelle scaffold sorry must not be flagged"
-        );
+        let isa_content = "lemma foo: \"False\"\n  sorry (* ECHIDNA_SCAFFOLD_SORRY *)";
+        let usages = tracker.scan("isabelle", isa_content);
+        assert_eq!(usages.len(), 1, "{usages:?}");
+        assert_eq!(usages[0].construct, "sorry");
+
+        let isa_oops = "lemma foo: \"False\"\n  oops (* ECHIDNA_SCAFFOLD_SORRY *)";
+        let usages = tracker.scan("isabelle", isa_oops);
+        assert_eq!(usages.len(), 1, "{usages:?}");
+        assert_eq!(usages[0].construct, "oops");
     }
 
     // -----------------------------------------------------------------------
@@ -764,6 +737,32 @@ pub mod impl_invariants {
             usages.is_empty(),
             "Coq comment line should not produce usages"
         );
+    }
+
+    /// Regression (2026-12-24): a line that *starts* with a comment was
+    /// skipped whole, so the code after the comment went unscanned.
+    #[test]
+    fn code_after_a_leading_comment_is_flagged() {
+        let tracker = AxiomTracker::new();
+        for (prover, content, construct) in [
+            (
+                "coq",
+                "Theorem t : False.\nProof.\n(* x *) Admitted.",
+                "Admitted",
+            ),
+            ("lean", "theorem t : False := by\n  /- x -/ sorry", "sorry"),
+            ("agda", "{- x -} postulate bad : ⊥", "postulate"),
+            ("idris2", "{- x -} f = believe_me ()", "believe_me"),
+            ("isabelle", "lemma l: False\n(* x *) sorry", "sorry"),
+            ("hol4", "(* x *) val th = mk_thm ([], F)", "mk_thm"),
+            ("fstar", "(* x *) let f () = admit ()", "admit"),
+        ] {
+            let usages = tracker.scan(prover, content);
+            assert!(
+                usages.iter().any(|u| u.construct == construct),
+                "{prover}: {content:?} -> {usages:?}"
+            );
+        }
     }
 
     /// `mk_thm` in HOL4 code is always rejected.

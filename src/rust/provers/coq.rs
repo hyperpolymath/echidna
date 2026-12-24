@@ -22,6 +22,21 @@ use crate::core::{
     Context as ProofContext, Definition, Goal, ProofState, Tactic, TacticResult, Term, Theorem,
 };
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
+use crate::verification::axiom_tracker::{AxiomTracker, AxiomUsage, DangerLevel};
+
+/// The first escape hatch in Coq `source` that leaves a goal unproved:
+/// what the axiom tracker rates `Warning` or worse (`Admitted`, `admit`).
+///
+/// `coqc` exits 0 on a file that closes a proof with `Admitted`, so its exit
+/// status alone is not evidence of a proof. The backend refuses exactly
+/// what the tracker caps below a verified level, so the two cannot
+/// disagree. A user `Axiom` is `Noted` there and is not refused here.
+fn coq_unproved_marker(source: &str) -> Option<AxiomUsage> {
+    AxiomTracker::new()
+        .scan(ProverKind::Coq, source)
+        .into_iter()
+        .find(|u| u.danger_level >= DangerLevel::Warning)
+}
 
 /// Coq theorem prover backend
 pub struct CoqBackend {
@@ -947,7 +962,22 @@ impl ProverBackend for CoqBackend {
         // coqc on exactly what the user wrote, avoiding the lossy export
         // round-trip (the Coq parser's Term IR is incomplete for anything
         // beyond trivial syntax).
+        //
+        // Whichever text is checked, it is refused first when it closes a
+        // proof without proving it (`coq_unproved_marker`).
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            let source = super::bounded_read_proof_file(std::path::Path::new(path))
+                .await
+                .context("Failed to read Coq file")?;
+            if let Some(usage) = coq_unproved_marker(&source) {
+                tracing::warn!(
+                    file = %path,
+                    construct = %usage.construct,
+                    line = ?usage.line,
+                    "Coq file closes a proof without proving it; not a proof"
+                );
+                return Ok(false);
+            }
             let output = Command::new(self.coqc())
                 .args(&self.config.args)
                 .arg(path)
@@ -957,6 +987,14 @@ impl ProverBackend for CoqBackend {
             return Ok(output.status.success());
         }
         if let Some(source) = state.metadata.get("coq_source").and_then(|v| v.as_str()) {
+            if let Some(usage) = coq_unproved_marker(source) {
+                tracing::warn!(
+                    construct = %usage.construct,
+                    line = ?usage.line,
+                    "Coq source closes a proof without proving it; not a proof"
+                );
+                return Ok(false);
+            }
             let temp_file = std::env::temp_dir()
                 .join(format!("echidna_coq_verify_{}.v", crate::ids::temp_token()));
             tokio::fs::write(&temp_file, source)
@@ -975,6 +1013,9 @@ impl ProverBackend for CoqBackend {
         // Fallback: reconstruct from IR. Lossy; only hit for synthetic states
         // that were never parsed from real Coq source.
         let proof_script = self.export(state).await?;
+        if coq_unproved_marker(&proof_script).is_some() {
+            return Ok(false);
+        }
         let temp_file = std::env::temp_dir().join("echidna_coq_verify.v");
         tokio::fs::write(&temp_file, proof_script)
             .await
@@ -1104,6 +1145,65 @@ impl ProverBackend for CoqBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Coq proof of `False` that `coqc` 8.18.0 accepts with exit 0.
+    const POC_COMMENT_ADMITTED: &str =
+        "Theorem coq_poc_false : False.\nProof.\n(* x *) Admitted.\n";
+
+    #[test]
+    fn unproved_markers_are_found_after_a_comment() {
+        let usage = coq_unproved_marker(POC_COMMENT_ADMITTED).expect("Admitted is found");
+        assert_eq!(usage.construct, "Admitted");
+        assert_eq!(usage.line, Some(3));
+        assert!(coq_unproved_marker("Lemma l : True.\nProof. (* *) admit. Qed.\n").is_some());
+        assert!(coq_unproved_marker("Theorem t : True.\nProof. exact I. Qed.\n").is_none());
+        // Comment text alone is not a marker.
+        assert!(
+            coq_unproved_marker("(* Admitted *)\nTheorem t : True.\nProof. exact I. Qed.\n")
+                .is_none()
+        );
+        // A user axiom is Noted by the tracker, so it is not refused here.
+        assert!(coq_unproved_marker("Axiom ax : True.\n").is_none());
+    }
+
+    /// Regression (2026-12-24): `verify_proof` read `coqc` exit 0 as a
+    /// proof. The stand-in `coqc` here exits 0 like the real one does on
+    /// this file, and records whether it ran.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verify_proof_refuses_admitted_although_coqc_exits_zero() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let ran = dir.path().join("ran");
+        let coqc = dir.path().join("coqc");
+        std::fs::write(
+            &coqc,
+            format!("#!/bin/sh\necho ran >> '{}'\nexit 0\n", ran.display()),
+        )?;
+        std::fs::set_permissions(&coqc, std::fs::Permissions::from_mode(0o755))?;
+        let backend = CoqBackend::new(ProverConfig {
+            executable: coqc,
+            ..ProverConfig::default()
+        });
+
+        // From a string, and from a file.
+        let state = backend.parse_string(POC_COMMENT_ADMITTED).await?;
+        assert!(!backend.verify_proof(&state).await?);
+        let file = dir.path().join("poc.v");
+        std::fs::write(&file, POC_COMMENT_ADMITTED)?;
+        let state = backend.parse_file(file).await?;
+        assert!(!backend.verify_proof(&state).await?);
+        assert!(!ran.exists(), "coqc ran on a refused file");
+
+        // Control: a real proof goes to coqc and is accepted.
+        let state = backend
+            .parse_string("Theorem t : True.\nProof. exact I. Qed.\n")
+            .await?;
+        assert!(backend.verify_proof(&state).await?);
+        assert!(ran.exists());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn test_parse_simple_theorem() -> Result<()> {
