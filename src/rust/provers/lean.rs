@@ -36,6 +36,38 @@ use crate::core::{
 };
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
 
+/// One run of the `lean` binary: exit status and both output streams.
+struct LeanRun {
+    success: bool,
+    status: String,
+    stdout: String,
+    stderr: String,
+}
+
+/// True when Lean's output reports a declaration that depends on `sorry`.
+///
+/// Lean 4 prints `<file>:<line>:<col>: warning: declaration uses 'sorry'`
+/// (to stdout) for every declaration whose value contains `sorryAx`,
+/// whether written as `sorry`, `admit` or `sorryAx` directly, and still
+/// exits 0. Both streams are searched so the check does not depend on
+/// which one a given Lean release uses.
+fn lean_output_reports_sorry(stdout: &str, stderr: &str) -> bool {
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .any(|line| line.contains("declaration uses") && line.contains("sorry"))
+}
+
+/// Whether one `lean` check of a submitted file is evidence of a proof.
+///
+/// The exit status alone is not: Lean exits 0 on a `sorry`. A run is
+/// accepted only when Lean exits 0 *and* reports no declaration that uses
+/// `sorry`. No text inside the checked file can change this, so a proof
+/// cannot exempt itself (the `ECHIDNA_SCAFFOLD_SORRY` hole).
+fn lean_check_accepts(success: bool, stdout: &str, stderr: &str) -> bool {
+    success && !lean_output_reports_sorry(stdout, stderr)
+}
+
 /// Lean 4 theorem prover backend
 pub struct LeanBackend {
     /// Configuration for the Lean prover
@@ -170,6 +202,25 @@ impl LeanBackend {
 
     /// Run Lean on a file and capture output
     async fn run_lean(&self, args: &[&str]) -> Result<String> {
+        let run = self.run_lean_raw(args).await?;
+
+        if !run.success {
+            if !run.stderr.is_empty() {
+                return Err(anyhow!("Lean error: {}", run.stderr));
+            }
+            if !run.stdout.is_empty() {
+                return Err(anyhow!("Lean error: {}", run.stdout));
+            }
+            return Err(anyhow!("Lean failed with status {}", run.status));
+        }
+
+        Ok(run.stdout)
+    }
+
+    /// Run Lean and return its exit status and both output streams,
+    /// whatever the status. `verify_proof` needs the streams on success
+    /// too: Lean 4 exits 0 on a `sorry` and reports it only as a warning.
+    async fn run_lean_raw(&self, args: &[&str]) -> Result<LeanRun> {
         let mut cmd = Command::new(self.lean_executable());
         cmd.args(&self.config.args)
             .args(args)
@@ -196,20 +247,30 @@ impl LeanBackend {
         .map_err(|_| anyhow!("Lean command timed out"))?
         .context("Failed to run Lean")?;
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        Ok(LeanRun {
+            success: output.status.success(),
+            status: output.status.to_string(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
 
-        if !output.status.success() {
-            if !stderr.is_empty() {
-                return Err(anyhow!("Lean error: {}", stderr));
-            }
-            if !stdout.is_empty() {
-                return Err(anyhow!("Lean error: {}", stdout));
-            }
-            return Err(anyhow!("Lean failed with status {}", output.status));
+    /// Check a Lean file and decide whether it is a proof: Lean must exit
+    /// 0 and report no `sorry` (see [`lean_check_accepts`]).
+    async fn check_lean_file(&self, path: &str) -> bool {
+        match self.run_lean_raw(&[path]).await {
+            Ok(run) => {
+                let accepted = lean_check_accepts(run.success, &run.stdout, &run.stderr);
+                if run.success && !accepted {
+                    tracing::warn!(
+                        file = %path,
+                        "Lean exited 0 but reported a declaration that uses 'sorry'; not a proof"
+                    );
+                }
+                accepted
+            },
+            Err(_) => false,
         }
-
-        Ok(stdout.to_string())
     }
 
     /// Run Lake command
@@ -1272,10 +1333,11 @@ impl ProverBackend for LeanBackend {
             ));
         }
 
-        // Create a theorem to prove. The trailing `sorry` is a scaffold —
-        // the axiom tracker flags any sorry emitted by echidna with the
-        // marker below so it isn't confused with a real proof hole in
-        // hand-written Lean code.
+        // Create a theorem to prove. The trailing `sorry` is a scaffold: it
+        // closes whatever goals the tactic leaves so Lean reports their
+        // state. This file is only read for goal state, never accepted as
+        // a proof. The marker labels the line as generated; it exempts
+        // nothing (the axiom tracker and `verify_proof` ignore it).
         lean_code.push_str(&format!(
             "\ntheorem _echidna_goal : {} := by\n  {}\n  sorry -- ECHIDNA_SCAFFOLD_SORRY\n",
             self.term_to_lean(&goal.target),
@@ -1335,12 +1397,10 @@ impl ProverBackend for LeanBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         // Prefer the original .lean file — the Term IR round-trip loses
         // tactic structure that Lean's elaborator depends on.
+        // Either way the verdict is `check_lean_file`: exit 0 with no
+        // "declaration uses 'sorry'" report.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let result = self.run_lean(&[path]).await;
-            return match result {
-                Ok(_) => Ok(true),
-                Err(_) => Ok(false),
-            };
+            return Ok(self.check_lean_file(path).await);
         }
         if let Some(source) = state.metadata.get("lean_source").and_then(|v| v.as_str()) {
             let temp_file = std::env::temp_dir().join(format!(
@@ -1350,12 +1410,9 @@ impl ProverBackend for LeanBackend {
             tokio::fs::write(&temp_file, source)
                 .await
                 .context("Failed to write temporary file")?;
-            let result = self.run_lean(&[&temp_file.to_string_lossy()]).await;
+            let accepted = self.check_lean_file(&temp_file.to_string_lossy()).await;
             let _ = tokio::fs::remove_file(&temp_file).await;
-            return match result {
-                Ok(_) => Ok(true),
-                Err(_) => Ok(false),
-            };
+            return Ok(accepted);
         }
 
         if state.goals.is_empty() {
@@ -1387,8 +1444,9 @@ impl ProverBackend for LeanBackend {
         }
 
         // Export theorems. Exported theorems with no Lean rendering get a
-        // sorry-stubbed body so the file type-checks; the marker
-        // distinguishes these generated stubs from hand-written `sorry`.
+        // sorry-stubbed body so the file type-checks. The marker labels
+        // the stub as generated; it is still a hole, and a file carrying
+        // it is refused by the axiom tracker and by `verify_proof`.
         for thm in &state.context.theorems {
             if thm.proof.is_some() {
                 output.push_str(&format!(
@@ -1579,6 +1637,90 @@ impl ProverBackend for LeanBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The audit's proof of `False` (2026-12-24, F1).
+    const POC_SCAFFOLD_FALSE: &str =
+        "theorem echidna_poc_false : False := by\n  sorry -- ECHIDNA_SCAFFOLD_SORRY\n";
+
+    /// What Lean 4.13.0 printed for that file: one line on stdout, nothing
+    /// on stderr, exit status 0.
+    const LEAN_4_13_SORRY_STDOUT: &str = "scaffold.lean:1:8: warning: declaration uses 'sorry'\n";
+
+    /// Regression: Lean exits 0 on a `sorry`, so exit 0 alone must not be
+    /// read as a proof.
+    #[test]
+    fn exit_zero_with_a_sorry_warning_is_not_a_proof() {
+        assert!(lean_output_reports_sorry(LEAN_4_13_SORRY_STDOUT, ""));
+        assert!(!lean_check_accepts(true, LEAN_4_13_SORRY_STDOUT, ""));
+        // The same report on stderr counts as well.
+        assert!(!lean_check_accepts(true, "", LEAN_4_13_SORRY_STDOUT));
+        // Among other messages, too.
+        let mixed = format!("a.lean:3:0: warning: unused variable `h`\n{LEAN_4_13_SORRY_STDOUT}");
+        assert!(!lean_check_accepts(true, &mixed, ""));
+    }
+
+    #[test]
+    fn clean_exit_zero_is_accepted_and_failure_is_not() {
+        assert!(lean_check_accepts(true, "", ""));
+        assert!(lean_check_accepts(
+            true,
+            "a.lean:3:0: warning: unused variable `h`\n",
+            ""
+        ));
+        assert!(!lean_check_accepts(false, "", ""));
+        assert!(!lean_check_accepts(
+            false,
+            "a.lean:1:0: error: unknown identifier\n",
+            ""
+        ));
+    }
+
+    /// The backend's own verdict, through `verify_proof`, with a stand-in
+    /// `lean` that prints the captured Lean 4.13.0 output and exits 0. No
+    /// Lean binary is needed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verify_proof_refuses_a_marked_sorry_when_lean_exits_zero() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        // Each stand-in prints the contents of a file to stdout, then exits 0.
+        let fake = |name: &str, stdout: &str| -> Result<PathBuf> {
+            let text = dir.path().join(format!("{name}.out"));
+            std::fs::write(&text, stdout)?;
+            let exe = dir.path().join(name);
+            std::fs::write(
+                &exe,
+                format!("#!/bin/sh\ncat '{}'\nexit 0\n", text.display()),
+            )?;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+            Ok(exe)
+        };
+        let warns = fake("lean-warns", LEAN_4_13_SORRY_STDOUT)?;
+        let silent = fake("lean-silent", "")?;
+
+        let backend_with = |exe: PathBuf| {
+            LeanBackend::new(ProverConfig {
+                executable: exe,
+                ..ProverConfig::default()
+            })
+        };
+
+        let backend = backend_with(warns);
+        let state = backend.parse_string(POC_SCAFFOLD_FALSE).await?;
+        assert!(
+            !backend.verify_proof(&state).await?,
+            "a proof Lean reports as using 'sorry' was accepted"
+        );
+        assert!(!backend.check(&state).await?.is_proved());
+
+        // Control: the same file, with a Lean that reports nothing, is
+        // accepted, so the refusal above comes from the sorry report.
+        let backend = backend_with(silent);
+        let state = backend.parse_string(POC_SCAFFOLD_FALSE).await?;
+        assert!(backend.verify_proof(&state).await?);
+        Ok(())
+    }
 
     #[test]
     fn test_lean_backend_creation() {

@@ -385,8 +385,9 @@ impl IsabelleBackend {
 
     fn export_theory(&self, state: &ProofState) -> Result<String> {
         // All exported lemma bodies are stubbed with `sorry` so the theory
-        // file type-checks. The marker comment distinguishes these generated
-        // stubs from hand-written sorry in Isabelle source.
+        // file parses. The marker comment labels these stubs as generated;
+        // it exempts nothing. The axiom tracker flags them, and a default
+        // `isabelle build` (quick_and_dirty off) refuses a `sorry`.
         let mut output = String::new();
         output.push_str("theory GeneratedProof\n  imports Main\nbegin\n\n");
         for theorem in &state.context.theorems {

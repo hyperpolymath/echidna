@@ -8,6 +8,24 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — a submitted proof of `+False+` was reported as valid, 2026-12-24
+
+* `+AxiomTracker::scan+` skipped any `+sorry+` on a line that also contained
+`+ECHIDNA_SCAFFOLD_SORRY+`. The scan reads submitted proof text, so a
+submitter could write the marker. With Lean pinned,
+`+theorem x : False := by sorry -- ECHIDNA_SCAFFOLD_SORRY+` gave "✓ Proof is
+valid", Trust Level 2. The skip is removed, from the shipped tracker and from
+the `+echidna-core-creusot+` copy, so the marker exempts nothing (PO-A5 now
+states the reverse). Isabelle had the same skip, and it is gone too. The
+backends still write the marker on the `+sorry+` stubs they generate, as a
+label only.
+* `+LeanBackend::verify_proof+` treated `+lean+` exit 0 as a proof. Lean 4
+exits 0 on a `+sorry+` and only warns "declaration uses 'sorry'". A run whose
+output carries that warning is now refused, whatever the exit code.
+* Regression tests cover the tracker, the Lean output classification (from
+captured Lean 4.13.0 output, no Lean binary needed) and dispatch with a
+pinned stand-in `+lean+`.
+
 ==== Fixed — one trust kernel; Level 4 and Level 5 conditions, 2026-11-09
 
 * `+compute_trust_level+` now exists once, in `+echidna-core-creusot+`

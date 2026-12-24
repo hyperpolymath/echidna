@@ -1587,6 +1587,57 @@ mod tests {
         Ok(())
     }
 
+    /// Regression (audit 2026-12-24, F1): with Lean pinned, a submitted
+    /// proof of `False` whose `sorry` line carries `ECHIDNA_SCAFFOLD_SORRY`
+    /// was reported as verified at Level 2. The stand-in `lean` here prints
+    /// what Lean 4.13.0 printed for that file and exits 0, as Lean does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_marked_sorry_proof_of_false_is_not_verified() -> Result<()> {
+        use crate::integrity::solver_integrity::{SolverManifest, SolverManifestEntry};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let out = dir.path().join("lean.out");
+        std::fs::write(
+            &out,
+            "scaffold.lean:1:8: warning: declaration uses 'sorry'\n",
+        )?;
+        let lean = dir.path().join("lean");
+        std::fs::write(
+            &lean,
+            format!("#!/bin/sh\ncat '{}'\nexit 0\n", out.display()),
+        )?;
+        std::fs::set_permissions(&lean, std::fs::Permissions::from_mode(0o755))?;
+
+        let pinned = IntegrityChecker::compute_shake3_512(&lean)?;
+        let manifest = SolverManifest {
+            solvers: std::collections::HashMap::from([(
+                "lean4".to_string(),
+                SolverManifestEntry {
+                    version: "test".to_string(),
+                    shake3_512: pinned,
+                    path: lean.display().to_string(),
+                    fallback_paths: vec![],
+                    components: vec![],
+                },
+            )]),
+        };
+        let dispatcher =
+            ProverDispatcher::new().with_integrity_checker(IntegrityChecker::new(manifest));
+
+        let content =
+            "theorem echidna_poc_false : False := by\n  sorry -- ECHIDNA_SCAFFOLD_SORRY\n";
+        let result = dispatcher.verify_proof(ProverKind::Lean, content).await?;
+        assert!(!result.verified, "{result:?}");
+        assert_eq!(result.trust_level, TrustLevel::Level1, "{result:?}");
+        assert!(!result.outcome.is_proved(), "{result:?}");
+        let report = result.axiom_report.as_ref().expect("the sorry is reported");
+        assert_eq!(report.construct, "sorry");
+        assert_eq!(report.danger_level, DangerLevel::Warning);
+        Ok(())
+    }
+
     /// Owner ruling 2026-12-07 (re-hash after the run): the gate hashes the
     /// binary before it runs and again after. A binary swapped between the
     /// two hashes, here by the fake itself, the way another user with write
