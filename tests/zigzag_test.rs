@@ -322,6 +322,10 @@ impl Step {
             Step::SetMode(..) => vec![],
             Step::Tamper(_) | Step::Remove(_) | Step::Restore(_) => vec![Integrity],
             Step::Dispatch(..) => vec![Dispatch, Integrity, Trust, Health, Process],
+            // Only the primary is asked for: nothing to arbitrate.
+            Step::CrossCheck(p, others, ..) if others.iter().all(|o| o == p) => {
+                vec![Dispatch, Integrity, Trust, Health, Process]
+            },
             Step::CrossCheck(..) => {
                 vec![Dispatch, Integrity, Trust, Arbitration, Health, Process]
             },
@@ -336,8 +340,8 @@ impl Step {
             Step::HttpRawMany(_) => vec![Integrity, HttpApi, Concurrency, Process],
             Step::HttpMalformed(_) | Step::HttpSession(_) => vec![HttpApi],
             Step::KillServer => vec![HttpApi, Health],
-            Step::CorpusAdd(_) => vec![Persistence, Dispatch],
-            Step::CorpusTruncate => vec![Persistence],
+            // The entry carries the last verdict, but no dispatch code runs.
+            Step::CorpusAdd(_) | Step::CorpusTruncate => vec![Persistence],
         }
     }
 }
@@ -1640,7 +1644,8 @@ struct RouteReport {
     ran: Vec<String>,
     /// Steps that did not apply in the state they met.
     inapplicable: usize,
-    /// `prover:binary/mode` for every solver run under a fault.
+    /// `prover:binary/mode` for every solver a step asked for under a fault.
+    /// (A cross-check may leave out one that health already marked down.)
     faults: BTreeMap<String, usize>,
     /// Aspects exercised, per applied step.
     exercised: Vec<Vec<Aspect>>,
@@ -1710,6 +1715,10 @@ async fn zigzag_worker() {
             report.exercised.push(step.exercises());
             for p in targets(step) {
                 let (b, m) = before[&p];
+                let left_out = matches!(m, Mode::Hang | Mode::SwapSelf);
+                if left_out && step.kind() == "DispatchMany" {
+                    continue;
+                }
                 if (b, m) != (Binary::Pinned, Mode::Honest) {
                     let key = format!("{p:?}:{b:?}/{m:?} in {}", step.kind());
                     *report.faults.entry(key).or_default() += 1;
