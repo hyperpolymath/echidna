@@ -35,7 +35,7 @@ use tokio::fs;
 use tracing::{debug, info, trace, warn};
 
 use crate::core::{Context, Goal, ProofState, Tactic, TacticResult, Term, Theorem, Variable};
-use crate::provers::{ProverBackend, ProverConfig, ProverKind};
+use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
 
 /// Metamath backend implementation
 pub struct MetamathBackend {
@@ -126,6 +126,61 @@ impl MetamathBackend {
             // For other term types, convert to prover-specific representation
             _ => vec![format!("{}", term)],
         }
+    }
+
+    /// Run `verify proof *` over the database at `path`.
+    async fn verify_database(&self, path: &std::path::Path) -> Result<bool> {
+        use tokio::io::AsyncWriteExt;
+        use tokio::process::Command;
+
+        let name = path.display().to_string();
+        if name.contains(['"', '\n', '\r']) {
+            return Err(anyhow!(
+                "Metamath: the path {name:?} cannot be quoted in a command"
+            ));
+        }
+        let mut child = Command::new(&self.config.executable)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .context("Failed to spawn metamath")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let script = format!("read \"{name}\"\nverify proof *\nexit\n");
+            // A prover that exits early closes the pipe; its output says why.
+            let _ = stdin.write_all(script.as_bytes()).await;
+        }
+        let output = child.wait_with_output().await?;
+        verdict::require_success("Metamath", &output)?;
+        self.parse_result(&verdict::combined(&output))
+    }
+
+    /// Verdict of a `read` + `verify proof *` session.
+    ///
+    /// metamath prints "All proofs in the database were verified" after a
+    /// proof with a wrong result, and for a database with no `$p` statement
+    /// at all, so that line counts only without any `?` diagnostic and with at
+    /// least one theorem read.
+    fn parse_result(&self, output: &str) -> Result<bool> {
+        let lines = || {
+            output
+                .lines()
+                .map(|line| line.trim_start_matches("MM> ").trim())
+        };
+        if lines().any(|line| line.starts_with('?')) {
+            return Ok(false);
+        }
+        // "The source has 4 statements; 2 are $a and 1 are $p."
+        let theorems = lines()
+            .filter(|line| line.starts_with("The source has "))
+            .filter_map(|line| line.strip_suffix(" are $p."))
+            .filter_map(|line| line.rsplit(' ').next())
+            .find_map(|count| count.parse::<usize>().ok())
+            .ok_or_else(|| anyhow!("Metamath inconclusive: {}", verdict::excerpt(output)))?;
+        if theorems == 0 {
+            return Err(anyhow!("Metamath: the database has no theorem to verify"));
+        }
+        Ok(lines().any(|line| line.starts_with("All proofs in the database were verified in ")))
     }
 
     /// Verify a Metamath proof using RPN stack
@@ -365,6 +420,7 @@ impl ProverBackend for MetamathBackend {
             metadata: {
                 let mut meta = HashMap::new();
                 meta.insert("prover".to_string(), serde_json::json!("metamath"));
+                meta.insert("metamath_source".to_string(), serde_json::json!(content));
                 meta.insert(
                     "statements".to_string(),
                     serde_json::json!(db.statements.len()),
@@ -381,72 +437,42 @@ impl ProverBackend for MetamathBackend {
             return Ok(TacticResult::QED);
         }
 
+        // Metamath checks finished proofs only. A tactic names proof steps, but
+        // nothing has run them, so no goal is closed here.
         let steps = self.tactic_to_metamath(tactic)?;
-
-        // Create new state with tactic applied
+        if steps.is_empty() {
+            return Ok(TacticResult::Error(format!(
+                "Metamath: {tactic:?} gives no proof step"
+            )));
+        }
         let mut new_state = state.clone();
         new_state.proof_script.push(tactic.clone());
-
-        // Simplified: remove first goal if tactic succeeds
-        if !steps.is_empty() {
-            new_state.goals.remove(0);
-        }
-
-        if new_state.goals.is_empty() {
-            Ok(TacticResult::QED)
-        } else {
-            Ok(TacticResult::Success(new_state))
-        }
+        Ok(TacticResult::Success(new_state))
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         info!("Verifying Metamath proof with {} goals", state.goals.len());
 
-        // Real verification path: shell out to the `metamath` CLI and run
-        // its `verify proof *` command over the original source.  The
-        // previous stub — returning `Ok(state.goals.is_empty())` — never
-        // invoked the solver at all.
-        let source_path = state
-            .metadata
-            .get("source_path")
-            .and_then(|v| v.as_str())
-            .map(PathBuf::from);
-
-        if let Some(path) = source_path {
-            use tokio::io::AsyncWriteExt;
-            use tokio::process::Command;
-
-            let mut child = Command::new(&self.config.executable)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .context("Failed to spawn metamath")?;
-
-            if let Some(mut stdin) = child.stdin.take() {
-                let script = format!("read \"{}\"\nverify proof *\nexit\n", path.display());
-                stdin.write_all(script.as_bytes()).await?;
-                stdin.flush().await?;
-                drop(stdin);
-            }
-
-            let output = child.wait_with_output().await?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}{}", stdout, stderr);
-
-            // metamath prints either "All proofs in the database were
-            // verified" on success, or "?Error" / "proof is incomplete"
-            // on failure.
-            let verified = combined.contains("All proofs in the database were verified")
-                && !combined.contains("?Error")
-                && !combined.to_lowercase().contains("proof is incomplete");
-            return Ok(verified);
-        }
-
-        // Fallback when no source path was stashed (synthetic ProofState):
-        // all we can say is "no goals left means OK".
-        Ok(state.goals.is_empty())
+        // The proof is in the database text, so only a run of `verify proof *`
+        // over the original source can settle it. A state without a source has
+        // no proof to check.
+        let written;
+        let path = match state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            Some(path) => PathBuf::from(path),
+            None => {
+                let source = verdict::required_source("Metamath", state, "metamath_source")?;
+                written = tempfile::Builder::new()
+                    .prefix("echidna-metamath-")
+                    .suffix(".mm")
+                    .tempfile()
+                    .context("Failed to create Metamath temp file")?;
+                fs::write(written.path(), source)
+                    .await
+                    .context("Failed to write Metamath temp file")?;
+                written.path().to_path_buf()
+            },
+        };
+        self.verify_database(&path).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -1005,6 +1031,91 @@ impl MetamathParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read(theorems: usize, rest: &str) -> String {
+        format!(
+            "Metamath - Version 0.200.pre 17-Aug-2026      Type HELP for help, EXIT to exit.\n\
+             MM> Reading source file \"t.mm\"... 74 bytes\n\
+             The source has 4 statements; 2 are $a and {theorems} are $p.\n\
+             MM> 0 10%  20%  30%\n{rest}MM> "
+        )
+    }
+
+    /// Output of a real metamath 0.200 on small databases.
+    #[test]
+    fn verdict_needs_a_clean_run_over_a_theorem() {
+        let backend = MetamathBackend::new(ProverConfig::default());
+        let verified = "All proofs in the database were verified in 0.00 s.\n";
+        assert!(backend.parse_result(&read(1, verified)).unwrap());
+        for (what, output) in [
+            (
+                "wrong result, still followed by the success line",
+                read(1, &format!("?Error on line 3 of file \"t.mm\" at statement 3, label \"th\", type \"$p\":\n{verified}")),
+            ),
+            (
+                "unfinished proof",
+                read(1, "Warning: The following $p statement(s) were not proved:  th\n"),
+            ),
+            (
+                "missing file",
+                "MM> ?Sorry, couldn't open the file \"t.mm\".\nMM> ?No source file has been read in.  Use READ first.\n".to_string(),
+            ),
+        ] {
+            assert!(!backend.parse_result(&output).unwrap(), "{what}");
+        }
+        // metamath reports success on a database without any theorem.
+        assert!(backend.parse_result(&read(0, verified)).is_err());
+        assert!(backend.parse_result(verified).is_err());
+    }
+
+    #[tokio::test]
+    async fn verdict_needs_a_source() {
+        let backend = MetamathBackend::new(ProverConfig::default());
+        assert!(backend.verify_proof(&ProofState::default()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn verdict_no_tactic_closes_a_goal_unchecked() {
+        let backend = MetamathBackend::new(ProverConfig::default());
+        let state = ProofState::new(Term::Const("|- p".to_string()));
+        let result = backend
+            .apply_tactic(
+                &state,
+                &Tactic::Custom {
+                    prover: "metamath".to_string(),
+                    command: "ax-mp".to_string(),
+                    args: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(result, TacticResult::Success(s) if s.goals.len() == 1));
+    }
+
+    /// Needs `metamath` on PATH.
+    #[tokio::test]
+    #[ignore = "requires the metamath binary"]
+    async fn verdict_live_metamath() {
+        let backend = MetamathBackend::new(ProverConfig {
+            executable: PathBuf::from("metamath"),
+            ..Default::default()
+        });
+        let db = |claim: &str, proof: &str| {
+            format!("$c |- p q $.\nax $a |- p $.\nth $p |- {claim} $= {proof} $.\n")
+        };
+        for (source, proved) in [
+            (db("p", "ax"), true),
+            (db("q", "ax"), false),
+            (db("q", "?"), false),
+        ] {
+            let state = backend.parse_string(&source).await.unwrap();
+            assert_eq!(
+                backend.verify_proof(&state).await.unwrap(),
+                proved,
+                "{source}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn test_metamath_parser_basic() {

@@ -22,14 +22,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::core::{
     Context as ProofContext, Definition, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
     Theorem,
 };
-use crate::provers::{ProverBackend, ProverConfig, ProverKind};
+use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
 
 /// Mizar prover backend
 pub struct MizarBackend {
@@ -124,6 +123,15 @@ impl MizarBackend {
             .unwrap_or_else(|| Path::new("/usr/local/bin"))
             .join("verifier");
 
+        // An error file left by an earlier run must not speak for this one.
+        let error_path = path.with_extension("err");
+        match fs::remove_file(&error_path).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).context("Failed to remove the old Mizar error file");
+            },
+            _ => {},
+        }
+
         let output = Command::new(&verifier_path)
             .arg(path)
             .env("MIZFILES", &self.mml_path)
@@ -137,9 +145,11 @@ impl MizarBackend {
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         let (errors, warnings) = self.parse_mizar_messages(&stdout, &stderr);
+        let error_file = fs::read_to_string(&error_path).await.ok();
+        let accepted = verifier_accepted(&stdout, error_file.as_deref());
 
         Ok(MizarPhaseOutput {
-            success: output.status.success() && errors.is_empty(),
+            success: output.status.success() && accepted && errors.is_empty(),
             errors,
             warnings,
         })
@@ -356,6 +366,43 @@ impl MizarBackend {
     }
 }
 
+/// Refuse an article that states nothing. The verifier accepts an empty text
+/// proper.
+fn check_article_text(article: &str) -> Result<()> {
+    let states_something = article
+        .lines()
+        .map(|line| line.split("::").next().unwrap_or(""))
+        .flat_map(|line| line.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .skip_while(|word| *word != "begin")
+        .skip(1)
+        .any(|word| !word.is_empty());
+    if states_something {
+        Ok(())
+    } else {
+        Err(anyhow!("Mizar: the article has no text to verify"))
+    }
+}
+
+/// Whether a finished `verifier` run accepted the article.
+///
+/// The verifier writes one `line column code` entry per error to the `.err`
+/// file beside the article, shows the running error count as `*N` in its
+/// progress lines, and ends with "Time of mizaring". All three must agree:
+/// the error file present and empty, no count, and the run finished.
+fn verifier_accepted(stdout: &str, error_file: Option<&str>) -> bool {
+    let finished = stdout
+        .lines()
+        .any(|line| line.starts_with("Time of mizaring:"));
+    // "Checker  [  11 *1]"
+    let counted = stdout.lines().any(|line| {
+        ["Parser", "MSM", "Analyzer", "Checker"]
+            .iter()
+            .any(|pass| line.starts_with(pass))
+            && line.contains(" *")
+    });
+    finished && !counted && error_file.is_some_and(|errors| errors.trim().is_empty())
+}
+
 #[async_trait]
 impl ProverBackend for MizarBackend {
     fn kind(&self) -> ProverKind {
@@ -507,15 +554,11 @@ impl ProverBackend for MizarBackend {
                     return Ok(TacticResult::QED);
                 }
 
-                let goal = &new_state.goals[0];
-                if term == &goal.target {
-                    new_state.goals.remove(0);
+                // `term` is the statement ("thus P"), not a proof of it. Only the
+                // verifier can close the goal, so it stays open.
+                if term == &new_state.goals[0].target {
                     new_state.proof_script.push(tactic.clone());
-                    if new_state.goals.is_empty() {
-                        Ok(TacticResult::QED)
-                    } else {
-                        Ok(TacticResult::Success(new_state))
-                    }
+                    Ok(TacticResult::Success(new_state))
                 } else {
                     Err(anyhow!("Exact term does not match goal"))
                 }
@@ -549,50 +592,28 @@ impl ProverBackend for MizarBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // Prefer the original .miz file — `export_to_mizar(state)` is
-        // lossy for anything beyond trivial theorems.  The previous
-        // `is_complete()` short-circuit produced spurious false results
-        // when parse_string left open goals (Mizar's own checker is the
-        // authority, not our IR).
-        if let Some(serde_json::Value::String(path)) = state.metadata.get("source_path") {
+        // Mizar's own checker is the authority, and it needs the article: the
+        // exporter gives every theorem the proof `thus thesis`, so a state
+        // without its source has no proof to check.
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let path = Path::new(path);
-            if path.exists() {
-                let result = self.verify_file(path).await?;
-                return Ok(result.success);
-            }
+            check_article_text(&super::bounded_read_proof_file(path).await?)?;
+            return Ok(self.verify_file(path).await?.success);
         }
 
-        if let Some(source) = state.metadata.get("mizar_source").and_then(|v| v.as_str()) {
-            let temp_dir = std::env::temp_dir();
-            let temp_file = temp_dir.join(format!("echidna_{}.miz", crate::ids::temp_token()));
-            let mut file = fs::File::create(&temp_file).await?;
-            file.write_all(source.as_bytes()).await?;
-            file.sync_all().await?;
-            drop(file);
-            let result = self.verify_file(&temp_file).await?;
-            let _ = fs::remove_file(&temp_file).await;
-            return Ok(result.success);
-        }
-
-        if !state.is_complete() {
-            return Ok(false);
-        }
-
-        let mizar_content = self.export_to_mizar(state)?;
-
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join(format!("echidna_{}.miz", crate::ids::temp_token()));
-
-        let mut file = fs::File::create(&temp_file).await?;
-        file.write_all(mizar_content.as_bytes()).await?;
-        file.sync_all().await?;
-        drop(file);
-
-        let result = self.verify_file(&temp_file).await?;
-
-        let _ = fs::remove_file(&temp_file).await;
-
-        Ok(result.success)
+        let source = verdict::required_source("Mizar", state, "mizar_source")?;
+        check_article_text(source)?;
+        // Mizar takes article names of at most eight characters, so the
+        // directory carries the unique part.
+        let dir = tempfile::Builder::new()
+            .prefix("echidna-mizar-")
+            .tempdir()
+            .context("Failed to create Mizar temp dir")?;
+        let article = dir.path().join("article.miz");
+        fs::write(&article, source)
+            .await
+            .context("Failed to write Mizar article")?;
+        Ok(self.verify_file(&article).await?.success)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -1439,6 +1460,79 @@ struct MizarError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Progress output of a real Mizar 8.1.14 `verifier`, with the carriage
+    /// returns it prints.
+    fn verifier_output(errors: &str) -> String {
+        format!(
+            "Verifier based on More Strict Mizar Processor, Mizar Ver. 8.1.14 (Linux/FPC)\n\
+             Processing: article.miz\n\n\
+             Parser  \rParser   [  12]   0:00\nMSM     \rMSM      [  11]   0:00\n\
+             Analyzer\rAnalyzer [  12]   0:00\n\
+             Checker \rChecker  [   9]\rChecker  [  12{errors}]   0:00\n\
+             Time of mizaring: 0:00\n"
+        )
+    }
+
+    #[test]
+    fn verdict_needs_an_empty_error_file_and_a_finished_run() {
+        let clean = verifier_output("");
+        assert!(verifier_accepted(&clean, Some("")));
+        assert!(!verifier_accepted(
+            &verifier_output(" *1"),
+            Some("11 13 4\n")
+        ));
+        assert!(!verifier_accepted(&verifier_output(" *1"), Some("")));
+        assert!(!verifier_accepted(&clean, Some("11 13 4\n")));
+        assert!(!verifier_accepted(&clean, None));
+        assert!(!verifier_accepted("Parser   [  12]   0:00\n", Some("")));
+        assert!(!verifier_accepted("", Some("")));
+    }
+
+    #[test]
+    fn verdict_an_empty_article_is_refused() {
+        assert!(check_article_text("environ\nbegin\n:: theorem True\n").is_err());
+        assert!(check_article_text("environ\n").is_err());
+        assert!(check_article_text("environ\nbegin\ntheorem not contradiction;\n").is_ok());
+    }
+
+    #[tokio::test]
+    async fn verdict_needs_a_source_and_a_checked_goal() {
+        let backend = MizarBackend::new(ProverConfig::default());
+        assert!(backend.verify_proof(&ProofState::default()).await.is_err());
+        // Restating the goal is not a proof of it.
+        let claim = Term::Const("contradiction".to_string());
+        let result = backend
+            .apply_tactic(&ProofState::new(claim.clone()), &Tactic::Exact(claim))
+            .await
+            .unwrap();
+        assert!(matches!(result, TacticResult::Success(s) if s.goals.len() == 1));
+    }
+
+    /// Needs `mizf` and `verifier` on PATH and `MIZFILES` set.
+    #[tokio::test]
+    #[ignore = "requires the Mizar binaries"]
+    async fn verdict_live_mizar() {
+        let backend = MizarBackend::new(ProverConfig {
+            executable: PathBuf::from("mizf"),
+            ..Default::default()
+        });
+        for (claim, proved) in [("X c= X", true), ("X c= {}", false)] {
+            let source = format!(
+                "environ\n vocabularies TARSKI, XBOOLE_0;\n notations TARSKI, XBOOLE_0;\n \
+                 constructors TARSKI, XBOOLE_0;\n registrations XBOOLE_0;\n theorems TARSKI;\n\
+                 begin\ntheorem for X being set holds {claim}\nproof\n  let X be set;\n  \
+                 thus thesis;\nend;\n"
+            );
+            let mut state = ProofState::default();
+            state.metadata.insert("mizar_source".into(), source.into());
+            assert_eq!(
+                backend.verify_proof(&state).await.unwrap(),
+                proved,
+                "{claim}"
+            );
+        }
+    }
 
     #[test]
     fn test_mizar_parser_basic() {
