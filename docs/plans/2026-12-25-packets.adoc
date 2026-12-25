@@ -31,7 +31,8 @@ without reading the rest. Base: `main` at `8d8e3af`.
 |===
 
 PRs #596 and #597 both edit `dispatch.rs`, `cvc5.rs`, `dreal.rs`, `z3.rs` and
-`server/verify.rs` (checked from the PR file lists). They are likely to conflict. See packet P01.
+`server/verify.rs`. A trial merge (`git merge-tree`, run 25 December) conflicts in three:
+`cvc5.rs`, `dreal.rs` and `z3.rs`. See packet P01.
 
 == Jobs dropped as already done
 
@@ -43,7 +44,7 @@ PRs #596 and #597 both edit `dispatch.rs`, `cvc5.rs`, `dreal.rs`, `z3.rs` and
 
 === P01 Merge order for the four open PRs
 * Goal: land #594, #595, #597, #596 without losing either side's change.
-* Files: the five Rust files named above.
+* Files: `src/rust/provers/cvc5.rs`, `dreal.rs`, `z3.rs` (the three that conflict).
 * Change: none to code. Write the proposed order for Jonathan: #594 and #595 first (no shared files), then #597, then rebase #596 onto it and keep #597's `smt_verdict.rs` as the one place that decides a verdict.
 * Command: `git fetch origin claude/smt-verdicts claude/zigzag-harness && git merge-tree --write-tree origin/claude/smt-verdicts origin/claude/zigzag-harness`
 * Done when: the command's conflicting files are listed, each with which side wins and why.
