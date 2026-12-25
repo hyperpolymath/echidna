@@ -329,10 +329,22 @@ impl DeclarationOctad {
             proof: self.semantic.proof.clone(),
             line: self.spatial.source_line,
             dependencies: self.graph.depends_on.clone(),
-            axiom_usage: axiom_usage_from_tensor(&self.tensor),
+            axiom_usage: super::AxiomUsage {
+                other: self
+                    .document
+                    .aspects
+                    .iter()
+                    .filter_map(|a| a.strip_prefix(OTHER_HAZARD))
+                    .map(str::to_string)
+                    .collect(),
+                ..axiom_usage_from_tensor(&self.tensor)
+            },
         }
     }
 }
+
+/// Prefix of the aspect that carries an adapter-specific hazard.
+const OTHER_HAZARD: &str = "hazard:other:";
 
 fn aspects_for(kind: &DeclKind, hz: &super::AxiomUsage) -> Vec<String> {
     let mut out: Vec<String> = match kind {
@@ -360,6 +372,15 @@ fn aspects_for(kind: &DeclKind, hz: &super::AxiomUsage) -> Vec<String> {
     if hz.trustme {
         out.push("hazard:trustme".into());
     }
+    // Adapter-specific hazards (ACL2 `skip-proofs`, Dafny `assume`, ...) have
+    // no flag, so the tag itself must travel. Discipline tags share the list
+    // but are recomputed by `reindex`.
+    out.extend(
+        hz.other
+            .iter()
+            .filter(|tag| !tag.starts_with("discipline:"))
+            .map(|tag| format!("{OTHER_HAZARD}{tag}")),
+    );
     out
 }
 

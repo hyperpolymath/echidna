@@ -1025,7 +1025,12 @@ impl World {
                         assert_total: hazard(2),
                         sorry: hazard(3),
                         trustme: hazard(4),
-                        other: vec![],
+                        // How the ACL2 and Dafny adapters record theirs.
+                        other: if hazard(5) {
+                            vec!["skip-proofs".into()]
+                        } else {
+                            vec![]
+                        },
                     },
                 });
                 self.corpus.modules[0].entries.push(i);
@@ -1485,10 +1490,17 @@ impl World {
 /// The fields of an entry that must survive persistence.
 fn essence(e: &CorpusEntry) -> Value {
     let h = &e.axiom_usage;
+    // `discipline:` tags share this list but are recomputed on load.
+    let other: Vec<_> = h
+        .other
+        .iter()
+        .filter(|t| !t.starts_with("discipline:"))
+        .collect();
     json!({
         "qualified": e.qualified, "statement": e.statement, "proof": e.proof,
         "kind": e.kind, "line": e.line, "deps": e.dependencies,
         "hazards": [h.postulate, h.believe_me, h.assert_total, h.admitted, h.sorry, h.trustme],
+        "other_hazards": other,
     })
 }
 
