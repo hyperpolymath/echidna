@@ -385,6 +385,17 @@ fn parse_dafny_file(raw: &str) -> ParsedFile {
     pf
 }
 
+/// Whether `line` closes a block or begins another declaration.
+fn starts_new_item(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    if line.trim_start().starts_with('}') {
+        return true;
+    }
+    words
+        .find(|w| !matches!(*w, "ghost" | "static" | "abstract" | "nonempty" | "extern"))
+        .is_some_and(|w| w == "module" || w == "import" || DECL_KEYWORDS.contains(&w))
+}
+
 /// Starting at `lines[start]` with the header starting at byte offset
 /// `name_after` within that line (after the keyword + name), capture
 /// the header up to the first `{` (body opens) or `;` (no body), then
@@ -402,6 +413,11 @@ fn collect_header_and_body(
     // Header phase.
     while j < lines.len() {
         let l = lines[j];
+        // A declaration with neither body nor `;` ends where the next one, or
+        // the end of the enclosing block, begins.
+        if j > start && starts_new_item(l) {
+            return (header, None, j);
+        }
         let mut clean = String::new();
         let mut stop = false;
         for c in l.chars() {
@@ -588,13 +604,7 @@ mod tests {
         assert!(pf.decls[0].axiom_usage.other.iter().any(|s| s == "assume"));
     }
 
-    // Known heuristic-adapter limitation 2026-06-01: body-less `extern method`
-    // declarations (no `{}` block) don't terminate the brace-balanced body
-    // collector cleanly, so `NativeCall` isn't extracted. Track upstream
-    // alongside the broader heuristic-vs-parser tradeoffs documented in
-    // docs/CORPUS-ADAPTERS.adoc.
     #[test]
-    #[ignore]
     fn detects_datatype_and_extern() {
         let src = "module M {\n  datatype Tree = Leaf | Node(left: Tree, right: Tree)\n  extern method NativeCall(x: int) returns (y: int)\n}\n";
         let pf = parse_dafny_file(src);
@@ -602,6 +612,8 @@ mod tests {
         assert_eq!(tree.kind, DeclKind::Data);
         let nc = pf.decls.iter().find(|d| d.name == "NativeCall").unwrap();
         assert!(nc.axiom_usage.other.iter().any(|s| s == "extern"));
+        assert_eq!(nc.proof, None);
+        assert!(!tree.axiom_usage.other.iter().any(|s| s == "extern"));
     }
 
     #[test]
