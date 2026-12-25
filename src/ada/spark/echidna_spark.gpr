@@ -19,6 +19,7 @@ project Echidna_Spark is
    package Compiler is
       for Default_Switches ("Ada") use
         ("-O2",          -- optimise for production
+         "-fPIC",        -- Rust links test and binary targets as PIE
          "-gnaty",       -- style checks
          "-gnatVa",      -- validity checks all
          "-gnat2022",    -- Ada 2022 dialect
