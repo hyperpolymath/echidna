@@ -421,12 +421,7 @@ impl ProverBackend for ProVerifBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_matching(
-            &self.config,
-            &["--help"],
-            &["ProVerif", "proverif", "version"],
-        )
-        .await
+        super::process::version_matching(&self.config, &["--help"], "proverif").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

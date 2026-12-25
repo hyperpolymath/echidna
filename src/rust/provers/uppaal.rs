@@ -230,8 +230,7 @@ impl ProverBackend for UppaalBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_matching(&self.config, &["-v"], &["UPPAAL", "verifyta", "version"])
-            .await
+        super::process::version_matching(&self.config, &["-v"], "uppaal").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

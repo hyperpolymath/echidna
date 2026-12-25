@@ -227,8 +227,8 @@ impl ProverBackend for NuSMVBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_matching(&self.config, &["-help"], &["NuSMV", "nuXmv", "version"])
-            .await
+        // "*** This is NuSMV 2.6.0", or nuXmv.
+        super::process::version_matching(&self.config, &["-help"], "this is nu").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

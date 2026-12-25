@@ -137,12 +137,7 @@ impl ProverBackend for MiniSatBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_matching(
-            &self.config,
-            &["--help"],
-            &["MiniSat", "minisat", "version"],
-        )
-        .await
+        super::process::version_matching(&self.config, &["--help"], "minisat").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

@@ -247,8 +247,7 @@ impl ProverBackend for TLCBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_matching(&self.config, &["-h"], &["TLC", "Version", "version"])
-            .await
+        super::process::version_matching(&self.config, &["-h"], "tlc").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

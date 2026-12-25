@@ -407,12 +407,7 @@ impl ProverBackend for AbcBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_matching(
-            &self.config,
-            &["-c", "version; quit"],
-            &["ABC", "abc", "version", "UC Berkeley"],
-        )
-        .await
+        super::process::version_matching(&self.config, &["-c", "version; quit"], "abc").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

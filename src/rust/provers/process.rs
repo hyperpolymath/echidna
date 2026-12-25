@@ -83,17 +83,21 @@ pub(crate) async fn version_line(config: &ProverConfig, flag: &str) -> Result<St
     Ok(first_line(&output.stdout, &output.stderr))
 }
 
-/// The first line a prover prints for `args` that has one of `words` in it, for a
-/// prover that shows its version only in a banner or its help text.
+/// The first line a prover prints for `args` that has `name` or "version" in it,
+/// in any letter case. For a prover that shows its version only in a banner or
+/// its help text.
 pub(crate) async fn version_matching(
     config: &ProverConfig,
     args: &[&str],
-    words: &[&str],
+    name: &str,
 ) -> Result<String> {
     let output = version_output(config, args).await?;
     Ok(super::verdict::combined(&output)
         .lines()
-        .find(|line| words.iter().any(|word| line.contains(word)))
+        .find(|line| {
+            let line = line.to_lowercase();
+            line.contains(name) || line.contains("version")
+        })
         .unwrap_or("unknown")
         .trim()
         .to_string())

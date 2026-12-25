@@ -252,12 +252,7 @@ impl ProverBackend for AlloyBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_matching(
-            &self.config,
-            &["--version"],
-            &["Alloy", "version", "Version"],
-        )
-        .await
+        super::process::version_matching(&self.config, &["--version"], "alloy").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

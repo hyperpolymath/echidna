@@ -224,12 +224,7 @@ impl ProverBackend for PrismBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_matching(
-            &self.config,
-            &["-version"],
-            &["PRISM", "version", "Version"],
-        )
-        .await
+        super::process::version_matching(&self.config, &["-version"], "prism").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

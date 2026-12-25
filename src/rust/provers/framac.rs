@@ -509,12 +509,7 @@ impl ProverBackend for FramaCBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_matching(
-            &self.config,
-            &["-version"],
-            &["Frama-C", "frama-c", "Version", "version"],
-        )
-        .await
+        super::process::version_matching(&self.config, &["-version"], "frama-c").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
