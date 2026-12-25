@@ -25,6 +25,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{check_text, version_or_note};
 use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -79,7 +80,7 @@ impl ProverBackend for AbellaBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        Ok(super::process::version_or_note(&self.binary(), "abella", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "abella", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -119,14 +120,8 @@ impl ProverBackend for AbellaBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = super::verdict::required_source("Abella", state, "abella_source")?;
-        let out = super::process::check_text(
-            "Abella",
-            &mut Command::new(self.binary()),
-            "check.thm",
-            source,
-            &self.config,
-        )
-        .await?;
+        let mut cmd = Command::new(self.binary());
+        let out = check_text("Abella", &mut cmd, "check.thm", source, &self.config).await?;
         Ok(out.status.success() && proof_completed(&super::verdict::combined(&out)))
     }
 

@@ -9,6 +9,7 @@
 //! Vendor: github.com/teyjus/teyjus or github.com/LPCIC/elpi
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
@@ -51,10 +52,7 @@ impl ProverBackend for LambdaPrologBackend {
         ProverKind::LambdaProlog
     }
     async fn version(&self) -> Result<String> {
-        Ok(
-            super::process::version_or_note(&self.binary(), "lambda-prolog", self.config.timeout)
-                .await,
-        )
+        Ok(version_or_note(&self.binary(), "lambda-prolog", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -94,14 +92,8 @@ impl ProverBackend for LambdaPrologBackend {
                 "λProlog: the source uses `{word}`, so its output is not evidence of an answer"
             ));
         }
-        let out = super::process::check_text(
-            "λProlog",
-            &mut Command::new(self.binary()),
-            "check.mod",
-            src,
-            &self.config,
-        )
-        .await?;
+        let mut cmd = Command::new(self.binary());
+        let out = check_text("λProlog", &mut cmd, "check.mod", src, &self.config).await?;
         Ok(out.status.success() && query_succeeded(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {

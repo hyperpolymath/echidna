@@ -27,6 +27,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{check_text, version_or_note};
 use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -71,7 +72,7 @@ impl ProverBackend for Lean3Backend {
     }
 
     async fn version(&self) -> Result<String> {
-        Ok(super::process::version_or_note(&self.binary(), "lean3", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "lean3", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -114,14 +115,9 @@ impl ProverBackend for Lean3Backend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = super::verdict::required_source("Lean 3", state, "lean3_source")?;
-        let out = super::process::check_text(
-            "Lean 3",
-            Command::new(self.binary()).arg("--make"),
-            "check.lean",
-            source,
-            &self.config,
-        )
-        .await?;
+        let mut cmd = Command::new(self.binary());
+        cmd.arg("--make");
+        let out = check_text("Lean 3", &mut cmd, "check.lean", source, &self.config).await?;
         // Lean 3 exits 0 on a `sorry` and only warns about it.
         Ok(out.status.success() && !reports_sorry(&super::verdict::combined(&out)))
     }

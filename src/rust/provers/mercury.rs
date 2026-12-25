@@ -9,6 +9,7 @@
 //! Vendor: www.mercurylang.org / github.com/Mercury-Language/mercury
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context as AnyhowContext, Result};
@@ -38,7 +39,7 @@ impl ProverBackend for MercuryBackend {
         ProverKind::Mercury
     }
     async fn version(&self) -> Result<String> {
-        Ok(super::process::version_or_note(&self.binary(), "mercury", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "mercury", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -70,14 +71,9 @@ impl ProverBackend for MercuryBackend {
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let src = super::verdict::required_source("Mercury", state, "mercury_source")?;
-        let out = super::process::check_text(
-            "Mercury",
-            Command::new(self.binary()).arg("--check"),
-            "check.m",
-            src,
-            &self.config,
-        )
-        .await?;
+        let mut cmd = Command::new(self.binary());
+        cmd.arg("--check");
+        let out = check_text("Mercury", &mut cmd, "check.m", src, &self.config).await?;
         Ok(out.status.success())
     }
     async fn export(&self, s: &ProofState) -> Result<String> {

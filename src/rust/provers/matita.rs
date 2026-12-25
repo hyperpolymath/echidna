@@ -8,6 +8,7 @@
 //! Vendor: github.com/matita-team/matita
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context as AnyhowContext, Result};
@@ -37,7 +38,7 @@ impl ProverBackend for MatitaBackend {
         ProverKind::Matita
     }
     async fn version(&self) -> Result<String> {
-        Ok(super::process::version_or_note(&self.binary(), "matita", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "matita", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -69,14 +70,8 @@ impl ProverBackend for MatitaBackend {
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let src = super::verdict::required_source("Matita", state, "matita_source")?;
-        let out = super::process::check_text(
-            "Matita",
-            &mut Command::new(self.binary()),
-            "check.ma",
-            src,
-            &self.config,
-        )
-        .await?;
+        let mut cmd = Command::new(self.binary());
+        let out = check_text("Matita", &mut cmd, "check.ma", src, &self.config).await?;
         Ok(out.status.success())
     }
     async fn export(&self, s: &ProofState) -> Result<String> {

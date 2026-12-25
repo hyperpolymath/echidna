@@ -8,6 +8,7 @@
 //! Vendor: github.com/naproche/naproche
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
@@ -52,7 +53,7 @@ impl ProverBackend for NaprocheBackend {
         ProverKind::Naproche
     }
     async fn version(&self) -> Result<String> {
-        Ok(super::process::version_or_note(&self.binary(), "naproche", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "naproche", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -89,14 +90,8 @@ impl ProverBackend for NaprocheBackend {
                 "Naproche: the text turns proving or checking off, so a pass is not a proof"
             ));
         }
-        let out = super::process::check_text(
-            "Naproche",
-            &mut Command::new(self.binary()),
-            "check.ftl",
-            src,
-            &self.config,
-        )
-        .await?;
+        let mut cmd = Command::new(self.binary());
+        let out = check_text("Naproche", &mut cmd, "check.ftl", src, &self.config).await?;
         Ok(out.status.success())
     }
     async fn export(&self, s: &ProofState) -> Result<String> {

@@ -14,6 +14,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{check_text, version_or_note};
 use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -47,7 +48,7 @@ impl ProverBackend for BoogieBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        Ok(super::process::version_or_note(&self.binary(), "boogie", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "boogie", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -86,14 +87,8 @@ impl ProverBackend for BoogieBackend {
         if verdict::assumes_a_claim(ProverKind::Boogie, source) {
             return Ok(false);
         }
-        let out = super::process::check_text(
-            "Boogie",
-            &mut Command::new(self.binary()),
-            "check.bpl",
-            source,
-            &self.config,
-        )
-        .await?;
+        let mut cmd = Command::new(self.binary());
+        let out = check_text("Boogie", &mut cmd, "check.bpl", source, &self.config).await?;
         // Boogie exits 0 after a failed verification and after a parse
         // error, so the summary line is the verdict.
         let answer = super::dafny::verifier_summary("Boogie", &verdict::combined(&out));

@@ -8,6 +8,7 @@
 //! Vendor: github.com/JetBrains/Arend
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context as AnyhowContext, Result};
@@ -50,7 +51,7 @@ impl ProverBackend for ArendBackend {
         ProverKind::Arend
     }
     async fn version(&self) -> Result<String> {
-        Ok(super::process::version_or_note(&self.binary(), "arend", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "arend", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -82,14 +83,8 @@ impl ProverBackend for ArendBackend {
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let src = super::verdict::required_source("Arend", state, "arend_source")?;
-        let out = super::process::check_text(
-            "Arend",
-            &mut Command::new(self.binary()),
-            "Check.ard",
-            src,
-            &self.config,
-        )
-        .await?;
+        let mut cmd = Command::new(self.binary());
+        let out = check_text("Arend", &mut cmd, "Check.ard", src, &self.config).await?;
         Ok(out.status.success() && !reports_a_problem(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {

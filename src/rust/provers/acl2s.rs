@@ -11,6 +11,7 @@
 
 #![allow(dead_code)]
 
+use super::process::version_or_note;
 use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -44,7 +45,7 @@ impl ProverBackend for Acl2sBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        Ok(super::process::version_or_note(&self.binary(), "acl2s", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "acl2s", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
