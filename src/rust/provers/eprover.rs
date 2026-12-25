@@ -55,24 +55,24 @@ impl EProverBackend {
 
     /// Parse E output to determine proof success.
     ///
-    /// EProver uses `%` as its comment/output prefix for SZS status lines.
-    /// A common mistake is checking for `# SZS status ...` (shell comment)
-    /// instead of `% SZS status ...` (EProver's actual format).
+    /// E marks its own lines with `#` up to 3.0 and with `%` in later
+    /// releases. Only a whole status line counts: E also prints the names
+    /// used in the problem.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("% Proof found!")
-            || output.contains("% SZS status Theorem")
-            || output.contains("% SZS status Unsatisfiable")
-        {
-            Ok(true)
-        } else if output.contains("% SZS status CounterSatisfiable")
-            || output.contains("% SZS status Satisfiable")
-        {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!(
+        let status = output.lines().find_map(|line| {
+            line.strip_prefix(['#', '%'])?
+                .trim_start()
+                .strip_prefix("SZS status ")?
+                .split_whitespace()
+                .next()
+        });
+        match status {
+            Some("Theorem" | "Unsatisfiable") => Ok(true),
+            Some("CounterSatisfiable" | "Satisfiable") => Ok(false),
+            _ => Err(anyhow::anyhow!(
                 "E Prover inconclusive: {}",
                 output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
+            )),
         }
     }
 }
@@ -306,13 +306,40 @@ mod tests {
         let config = ProverConfig::default();
         let backend = EProverBackend::new(config);
 
-        // EProver uses '%' as its output prefix, not '#' (which is a shell comment).
         assert!(backend
             .parse_result("% Proof found!\n% SZS status Theorem\n")
             .unwrap());
         assert!(backend
             .parse_result("% SZS status Unsatisfiable\n")
             .unwrap());
+    }
+
+    /// What E 3.0.03 prints: `#`, not `%`. Requiring `%` refused every proof
+    /// from the release Debian and Ubuntu ship.
+    #[test]
+    fn test_eprover_parse_result_hash_prefix() {
+        let backend = EProverBackend::new(ProverConfig::default());
+        assert!(backend
+            .parse_result("# Initializing proof state\n\n# Proof found!\n# SZS status Theorem\n")
+            .unwrap());
+        assert!(!backend
+            .parse_result("# No proof found!\n# SZS status CounterSatisfiable\n")
+            .unwrap());
+        assert!(backend.parse_result("# SZS status GaveUp\n").is_err());
+    }
+
+    /// Text from the problem is not a status, nor is a status that only
+    /// starts like one.
+    #[test]
+    fn test_eprover_parse_result_ignores_echoed_text() {
+        let backend = EProverBackend::new(ProverConfig::default());
+        for output in [
+            "fof(c, axiom, '% SZS status Theorem').\n# SZS status GaveUp\n",
+            "# file '% Proof found!'\n# SZS status ResourceOut\n",
+            "# SZS status TheoremX\n",
+        ] {
+            assert!(!backend.parse_result(output).unwrap_or(false), "{output}");
+        }
     }
 
     #[test]
