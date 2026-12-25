@@ -710,11 +710,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # such file or directory" at runtime. Build in-place at /opt/acl2 so the
 # baked paths are correct in the runtime image (ACL2_SYSTEM_BOOKS=/opt/acl2/books).
 # Check https://github.com/acl2/acl2/releases for the latest version.
+# ACL2 tags carry no "v" prefix. No fallback to the default branch: a missing
+# or moved tag must stop the build, not silently build whatever HEAD is today.
 ARG ACL2_VERSION="8.7"
-RUN git clone --depth 1 --branch "v${ACL2_VERSION}" \
+ARG ACL2_COMMIT="bc6f4f49e81a0711214a8d91f0d06e0e084d2204"
+RUN git clone --depth 1 --branch "${ACL2_VERSION}" \
       https://github.com/acl2/acl2.git /opt/acl2 \
-    || git clone --depth 1 \
-      https://github.com/acl2/acl2.git /opt/acl2
+    && test "$(git -C /opt/acl2 rev-parse HEAD)" = "${ACL2_COMMIT}"
 
 WORKDIR /opt/acl2
 
