@@ -1,4 +1,4 @@
-$( Minimal Metamath example for ECHIDNA )$
+$( Minimal Metamath example for ECHIDNA $)
 $c wff $.
 $v ph $.
-ph $f wff ph $.
+wph $f wff ph $.

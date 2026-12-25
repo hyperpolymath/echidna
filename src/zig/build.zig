@@ -23,21 +23,17 @@ pub fn build(b: *std.Build) void {
     const build_spark = b.option(bool, "spark", "Build SPARK axiom-policy bridge") orelse false;
 
     if (build_spark) {
-        const spark_lib_dir = b.pathFromRoot("../../lib/spark");
-
         const spark_static = b.addStaticLibrary(.{
             .name = "echidna_spark_zig",
             .root_source_file = b.path("ffi/axiom_spark_bridge.zig"),
             .target = target,
             .optimize = optimize,
+            .pic = true,
         });
 
         spark_static.linkLibC();
-        // Link against the GPRbuild-produced SPARK runtime library
-        spark_static.addLibraryPath(.{ .cwd_relative = spark_lib_dir });
-        spark_static.linkSystemLibrary("echidna_spark");
-        // GNAT runtime (required by all Ada programs)
-        spark_static.linkSystemLibrary("gnat");
+        // libechidna_spark.a and the GNAT runtime are linked by build.rs. A static
+        // library cannot link them: it would only store the archives as members.
 
         b.installArtifact(spark_static);
     }

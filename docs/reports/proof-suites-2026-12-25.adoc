@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Proof and test suites that are not plain Rust
+:toc: macro
+:toclevels: 2
+
+*Date*: 2026-12-25 +
+*Base*: `main` at `8d8e3afc78888541f3229d0b3162430f0828d7e5`; repairs on branch `claude/proof-suites` +
+*Machine*: Ubuntu 24.04, 4 cores, 15 GB
+
+Every row below was run on this machine. "Refuses" means a deliberately false
+statement or broken file was put into a copy of the suite and the suite's own
+command exited non-zero because of it. This is a local run, not a CI receipt:
+no token in `docs/PROOF-STATUS.adoc` was changed on the strength of it.
+
+toc::[]
+
+== What was wrong
+
+=== Suites that could not fail
+
+[cols="2,4,2",options="header"]
+|===
+|Command |What got through |Now
+
+|`just prove-spark`
+|`gnatprove` exits 0 with unproved checks. The project file was also rejected
+and three units did not compile, so no contract in `src/ada/spark` had been
+checked.
+|Fixed: `--checks-as-errors=on`
+
+|`just proofs-coq`
+|`Admitted` and `Axiom`: `coqc` exits 0
+|Fixed: `coqchk` lists assumptions
+
+|`just proofs-lean`, `just proofs-verif-lean`
+|`sorry` is a warning; `lake build` exits 0
+|Fixed: `lake build --wfail`
+
+|`just proofs-idris`, `just proofs-verif-idris`, `scripts/abi-fixtures.sh`
+|An open hole and a signature with no definition: Idris2 0.8.0 exits 0 and
+prints nothing
+|Fixed: `scripts/check-idris2-holes.sh`
+
+|`just proofs-mizar`
+|A failed `makeenv`: `verifier` then overwrote the error file with an empty one
+|Fixed
+
+|`just verify-spark-crosscheck`
+|Everything: the filter `crosscheck` matched 0 tests, and the recipe printed "passed"
+|Fixed: a crosscheck test exists
+
+|`tests/julia/smoke_test.jl`
+|Any syntax error: `Meta.parseall` returns errors instead of throwing them
+|Fixed; it then found two scripts in `scripts/` that did not parse
+
+|`src/idris` proof validator
+|Any goal. `Refl` was reported as a valid proof of `0 = S(0)`
+|Fixed, with eight compile-time checks
+|===
+
+A second gap was in the build files, not a suite. The root `Justfile` holds the
+live recipes; `just/*.just` say they are imported but are not, so an edit there
+has no effect. Both copies were changed together. Choosing one is left open.
+
+=== Broken suites, now repaired
+
+* *Isabelle `GroupTheory.thy`* (#280). It did not parse, and several statements
+  were false as written, because HOL-Algebra laws hold on `carrier G` and not on
+  the whole element type. Each lemma now names the carrier membership it needs.
+  `center_closed` is proved for a plain group; it no longer relies on
+  `comm_group`. Lemma names are kept. The theory has its own session, built by
+  `just proofs-isabelle`.
+* *Mizar* (#280). Three of four articles failed, almost entirely because of
+  their `environ` sections. No theorem statement changed.
+* *`src/ada/spark`*. Name clash between the package and the type
+  `Axiom_Policy`, and invalid project attributes. Postconditions are unchanged;
+  one loop invariant is stronger.
+* *SPARK library in Rust*. `--features spark` could not link: the Ada archive was
+  not position-independent, and the Zig archive had whole libraries stored inside
+  it. Both build files are fixed.
+* *`src/zig`*. Three compile errors. The tests also accepted a build that
+  returned `Ok` for an invalid handle, so a check for that was added.
+* *Julia corpus loader*. The `disciplines` field its test expects was missing.
+* *ACL2*. Four of six files had failing events. Two needed a helper lemma, two
+  redefined a built-in name.
+* *Metamath `basic.mm`*. An unterminated comment hid the whole file.
+* *`spark/axiom_tracker`*. Postcondition (d) covered only the empty input; its
+  comment also claims the all-`Safe` input. It now covers both and proves.
+
+== Results
+
+Counts are what the tool reported. Times are wall clock with other suites
+running, so they are upper bounds.
+
+=== Suites with a command in the repository
+
+[cols="2,2,3,1,2,1",options="header"]
+|===
+|Suite |Tool |Command |Exit |Checked |Refuses
+
+|Agda meta-checker
+|Agda 2.7.0.1, stdlib 2.1
+|`scripts/ci/check-agda.sh`, `test-agda-cone-receipt.sh`, `agda-cone-receipt.sh`
+|0
+|11 of 11 modules, 211 in the import cone; 252 s
+|Yes: false equation, postulate, and the 3 built-in controls
+
+|Agda corpus `proofs/agda`
+|Agda 2.6.3 (apt), stdlib 1.7.3
+|`just proofs-agda`
+|0
+|12 of 12 files
+|Yes
+
+|Idris2 ABI
+|Idris2 0.8.0
+|`idris2 --build echidnaabi.ipkg`, `scripts/abi-fixtures.sh`
+|0
+|22 of 22 modules, 2 of 2 fixtures, no holes
+|Yes: false, hole, undefined
+
+|Idris2 validator `src/idris`
+|Idris2 0.8.0
+|`just proofs-idris`
+|0
+|2 of 2 modules, no holes
+|Yes: false, hole, undefined
+
+|Idris2 verification
+|Idris2 0.8.0
+|`just proofs-verif-idris`
+|0
+|10 of 10 modules, no holes
+|Yes: false, hole, undefined
+
+|Coprocessor tags
+|bash
+|`scripts/ci/check-coprocessor-tags.sh`
+|0
+|1 of 1 comparison
+|Yes
+
+|Coq corpus
+|Coq 8.18.0
+|`just proofs-coq`
+|0
+|5 of 5 files; `propositional.v` assumes excluded middle
+|Yes: false, `Admitted`, `Axiom`
+
+|Lean corpus
+|Lean 4.13.0
+|`just proofs-lean`
+|0
+|7 of 7 roots
+|Yes: false, `sorry`
+
+|Lean verification
+|Lean 4.13.0
+|`just proofs-verif-lean`
+|0
+|5 of 5 roots
+|Yes: false, `sorry`
+
+|Isabelle, both sessions
+|Isabelle2025-2
+|`just proofs-isabelle`
+|0
+|5 of 5 theories; HOL-Algebra takes about 13 min the first time
+|Yes: false, `sorry`
+
+|Mizar
+|Mizar 8.1.15, MML 5.106.1517
+|`just proofs-mizar`
+|0
+|4 of 4 articles
+|Yes, all 4
+
+|SPARK `src/ada/spark`
+|gnatprove 14.1.1
+|`just prove-spark`
+|0
+|19 of 19 checks; `Axiom_C_Bridge` is `SPARK_Mode => Off`
+|Yes
+
+|SPARK `axiom_tracker`, `solver_integrity`, `certificates`
+|gnatprove 14.1.1
+|`gnatprove --mode=prove --level=1 --checks-as-errors=on -P …`
+|0
+|19, 11 and 10 checks, 0 unproved
+|Yes, all 3
+
+|Zig `ffi/zig`
+|Zig 0.15.2
+|`zig fmt --check`, `zig build test`
+|0
+|45 of 45 tests
+|Yes
+
+|Zig `src/zig_ffi`, stub mode
+|Zig 0.14.0
+|`zig build`, `zig build test`
+|0
+|19 of 19 tests
+|Yes
+
+|Zig `src/zig`
+|Zig 0.14.0
+|`zig build test`
+|0
+|3 of 3 tests
+|Yes
+
+|SPARK library called from Rust
+|GNAT 14.2.1, Zig 0.14.0
+|the steps of `just verify-spark-crosscheck`, with the GNAT library directory on the linker path
+|0
+|1 crosscheck over all 1365 danger-level sequences up to length 5, and 8 of 8 bridge tests
+|Yes: a wrong Ada verdict
+
+|Chapel library and smoke
+|Chapel 2.8.0, ubuntu24 package
+|`just chapel-build`, `just chapel-smoke`
+|0
+|6 of 6 exports, 1 of 1 smoke program
+|Yes (smoke)
+
+|Chapel linked into Rust
+|Chapel 2.8.0, Zig 0.14.0
+|`just chapel-test-real`
+|0
+|14 of 14 selected tests; 292 s
+|Not tried
+
+|Julia smoke
+|Julia 1.12.6
+|`julia tests/julia/smoke_test.jl`
+|0
+|111 of 111 tests
+|Yes
+
+|Julia corpus loader
+|Julia 1.12.6
+|`julia --project=src/julia tests/julia_corpus_loader_smoke.jl`
+|0
+|3 of 3 tests
+|Yes
+
+|Hetzner stopgap script
+|bash
+|`tests/deploy/stopgap-apply.test.sh`
+|0
+|89 of 89 checks
+|Yes
+
+|Creusot crate, plain tests
+|stable Rust
+|`cargo test -p echidna-core-creusot`
+|0
+|72 of 72 tests. These are Rust tests, not proofs
+|Not tried
+
+|*Shell validation*
+|bash
+|`tests/shell/validate_scripts.sh`
+|*1*
+|317 of 330 checks pass, 10 fail, 3 skipped
+|Yes: it is failing
+|===
+
+=== Corpora with no command in the repository
+
+[cols="2,2,4,2",options="header"]
+|===
+|Corpus |Tool |Result |Refuses
+
+|`proofs/acl2`
+|ACL2 8.5
+|6 of 6 files, no failed event. ACL2 exits 0 either way, so the log was read
+|Yes, in the log only
+
+|`proofs/fstar`
+|F* 2025.12.15
+|5 of 5 modules verified
+|Yes
+
+|`proofs/tptp`
+|Vampire 5.0.0
+|7 of 7 `Theorem` files proved; `contradiction.p` gives `ContradictoryAxioms`,
+which its header allows
+|Not tried
+
+|`proofs/z3`, `proofs/cvc5`, `proofs/smt-lib-mined`
+|Z3 4.8.12, cvc5 1.1.2
+|17 of 17 files, both solvers agree. The files carry no `:status`, so there is no
+expected answer to compare with
+|No expected answers
+
+|`proofs/dimacs`
+|CaDiCaL, MiniSat
+|5 of 5 files match the answer their comments state; both solvers agree
+|Not tried
+
+|`proofs/metamath`
+|Metamath 0.195
+|`tiny.mm` verifies (1 of 1 proof); `basic.mm` has no proof to check;
+`broken.mm` is refused, as intended
+|Yes: `broken.mm`
+
+|`tests/chapel_fixtures`
+|Coq, Lean, Idris2, Agda
+|4 of 4 check, under the filenames the Chapel runner gives them
+|Not tried
+|===
+
+== Failing
+
+* *`tests/shell/validate_scripts.sh`*, 10 checks:
+** 7 scripts have no SPDX header: `mvp-smoke.sh`, `balance_corpus_fast.sh`,
+   `invariant-path.sh`, `balance_smtlib.sh`, `balance_smtlib_optimized.sh`,
+   `install-provers.sh`, `balance_corpus.sh`. Licence headers were out of scope.
+** 3 scripts use `http://` with `curl`: `expand_training_data.sh`,
+   `test-integration.sh`, `test_integration.sh`. All addresses are loopback.
+   Exempting loopback would loosen the check, so that is the owner's decision.
+
+== Not run
+
+[cols="2,5",options="header"]
+|===
+|Suite |Why
+
+|Creusot proofs
+|They cannot run as documented. `cargo install creusot` fails: there is no such
+crate on crates.io. This breaks both `CREUSOT-SETUP.adoc` step 2 and the manual
+job in `formal-verification.yml`. The crate also has no dependency on
+`creusot_contracts`, so `--features creusot` does not compile. Its contracts
+have never been checked by a verifier.
+
+|`tests/integration_test.sh`, `tests/julia/gnn_rank_smoke.jl`
+|Both need the Julia server. It stops at start-up because
+`models/neural/final_model/vocabulary.bson` is not in the repository.
+
+|`proofs/hol4`, `proofs/pvs`
+|HOL4 and PVS were not installed: neither is packaged for this system.
+
+|`proofs/hol_light/basic.hl`
+|One comment, no statement.
+|===
+
+== Claims to read with care
+
+A search for postulates, `believe_me`, `sorry`, `admit`, `pragma Assume` and
+unit-typed theorems in the proof sources found none used as evidence. Three things
+are weaker than they look:
+
+* `verification/proofs/idris2/DispatchOrdering.idr`: the types are `LT 0 1` and
+  so on. They do not mention `Stage`, so they are facts about numbers.
+* `verification/proofs/lean4/IntegrityVerification.lean`: the two hash functions
+  are `opaque`, so the theorems hold for any function of that type.
+* `src/ada/spark/axiom_policy.ads`: the postconditions only separate `Rejected` from
+  the rest. `Classical` returned as `Clean` would still prove; the crosscheck
+  catches it. `spark/axiom_tracker` states all four cases.
+
+== For other lanes
+
+* No workflow runs `gnatprove`, the crosscheck, the `src/zig` tests, the Julia tests, Mizar, or
+  the corpora in the second table.
+* The `mizar` job can now be added to `verification-proofs-cron.yml` (#280).
+* `idris2-abi-ci.yml` type-checks `src/idris` directly. The hole check still
+  reaches it, through `scripts/abi-fixtures.sh`.
+* The Chapel ubuntu22 package does not run on Ubuntu 24.04; the ubuntu24 package
+  does. CI pins the former on an ubuntu-22.04 runner.
+* The link failure in #408 did not occur here: the real Chapel library linked
+  and its tests ran.

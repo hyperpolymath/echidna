@@ -20,10 +20,7 @@
     (and (<= (car xs) (cadr xs))
          (ordered (cdr xs)))))
 
-(defun member-equal (x xs)
-  (cond ((endp xs) nil)
-        ((equal x (car xs)) t)
-        (t (member-equal x (cdr xs)))))
+;; Membership is ACL2's built-in member-equal; it cannot be redefined.
 
 (defthm insert-ordered
   (implies (ordered xs)

@@ -8,6 +8,20 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — proof suites that accepted unproved statements, 2026-12-25
+
+* `+just prove-spark+`, `+proofs-coq+`, `+proofs-lean+`, `+proofs-verif-lean+`,
+`+proofs-idris+`, `+proofs-verif-idris+`, `+proofs-mizar+` and
+`+verify-spark-crosscheck+` each exited 0 with a planted unproved statement or
+with nothing checked. Each now refuses it.
+* The Idris 2 proof validator (`+src/idris+`) reported `+Refl+` as a valid proof
+of `+0 = S(0)+`. It now checks the term against the goal.
+* `+src/ada/spark+` did not compile, so its SPARK contracts had never been
+checked, and `+--features spark+` could not link. Both work.
+* Repaired: Isabelle group theory and Mizar corpora (#280), four ACL2 files,
+`+src/zig+`, the Julia corpus loader and the Julia syntax test.
+* Results, and what was not run: `+docs/reports/proof-suites-2026-12-25.adoc+`.
+
 ==== Fixed — a comment before `+Admitted+`, and Isabelle `+quick_and_dirty+`, 2026-12-24
 
 * The axiom scan skipped every line that *started* with a comment opener.

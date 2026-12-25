@@ -10,12 +10,8 @@
   List collides with HOL's own theories of those names (duplicate fact
   declarations such as Nat.le_refl / List.append_assoc).
 
-  NOTE: algebra/GroupTheory.thy is intentionally NOT in a gated session. It is
-  "ML training corpus" material (per its own header) that does not verify on
-  Isabelle2025-2: several lemmas omit their `assumes "group G"` while using
-  `assms`, and `center_closed` invokes `group.m_comm` which does not hold for a
-  bare `group` locale (only `comm_group`). Gating it would make the weekly cron
-  permanently red; it should be repaired as a separate task before being added.
+  algebra/GroupTheory.thy has its own session because it needs HOL-Algebra,
+  which the base-HOL theories do not.
 *)
 
 session "Echidna_Isabelle" = "HOL" +
@@ -25,3 +21,8 @@ session "Echidna_Isabelle" = "HOL" +
     EchidnaList
     EchidnaNat
     Propositional
+
+session "Echidna_Isabelle_Algebra" in "algebra" = "HOL-Algebra" +
+  description \<open>ECHIDNA Isabelle/HOL group-theory corpus (HOL-Algebra).\<close>
+  theories
+    GroupTheory

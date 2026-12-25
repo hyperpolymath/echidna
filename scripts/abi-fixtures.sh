@@ -59,4 +59,7 @@ for f in "$root"/tests/abi/reject/*.idr; do
   fi
 done
 
+# Neither exit code nor output reveals an open hole or an undefined name.
+bash "$root/scripts/check-idris2-holes.sh" "$root/src/abi" "$root/src/idris" || status=1
+
 exit "$status"

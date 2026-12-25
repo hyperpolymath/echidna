@@ -296,6 +296,32 @@ mod tests {
         assert_eq!(result, DangerLevel::Reject);
     }
 
+    /// `just verify-spark-crosscheck` selects tests by the name `crosscheck`;
+    /// before this one existed it ran none and still reported success.
+    #[test]
+    fn crosscheck_agrees_on_every_short_sequence() {
+        const LEVELS: [DangerLevel; 4] = [
+            DangerLevel::Safe,
+            DangerLevel::Noted,
+            DangerLevel::Warning,
+            DangerLevel::Reject,
+        ];
+        let tracker = crate::verification::axiom_tracker::AxiomTracker::new();
+        let mut checked = 0;
+        for len in 0..=5u32 {
+            for code in 0..4usize.pow(len) {
+                let usages: Vec<AxiomUsage> = (0..len)
+                    .map(|i| make_usage(LEVELS[code / 4usize.pow(i) % 4]))
+                    .collect();
+                tracker
+                    .enforce_policy_with_spark_crosscheck(&usages)
+                    .unwrap_or_else(|e| panic!("length {len}, sequence {code}: {e}"));
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 1365);
+    }
+
     #[test]
     fn spark_capacity_is_1024() {
         assert_eq!(spark_capacity(), 1024);

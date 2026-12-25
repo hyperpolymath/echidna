@@ -19,6 +19,7 @@ project Echidna_Spark is
    package Compiler is
       for Default_Switches ("Ada") use
         ("-O2",          -- optimise for production
+         "-fPIC",        -- Rust links test and binary targets as PIE
          "-gnaty",       -- style checks
          "-gnatVa",      -- validity checks all
          "-gnat2022",    -- Ada 2022 dialect
@@ -27,7 +28,7 @@ project Echidna_Spark is
 
    package Prove is
       for Proof_Dir use "proof";
-      for Switches use
+      for Proof_Switches ("Ada") use
         ("--mode=prove",        -- full proof mode (not just flow)
          "--level=2",           -- medium effort
          "--prover=z3,cvc5,altergo",
@@ -39,9 +40,5 @@ project Echidna_Spark is
    package Binder is
       for Switches ("Ada") use ("-static");
    end Binder;
-
-   package Linker is
-      for Switches use ("-static-libgnat", "-static-libgcc");
-   end Linker;
 
 end Echidna_Spark;

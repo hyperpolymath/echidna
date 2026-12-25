@@ -46,42 +46,57 @@ end
 
 Return true if all top-level expressions in `path` parse without error.
 This is a lightweight check that does not evaluate the code.
+
+`Meta.parseall` does not throw on a syntax error: it returns an expression that
+contains an `:error` or `:incomplete` node, so the result has to be searched.
 """
 function syntax_ok(path::String)::Bool
-    src = read(path, String)
-    try
-        Meta.parseall(src)
-        return true
-    catch e
-        @warn "Syntax error in $path" exception=e
-        return false
+    bad = first_parse_error(Meta.parseall(read(path, String); filename = path))
+    bad === nothing && return true
+    @warn "Syntax error in $path" bad
+    return false
+end
+
+first_parse_error(_) = nothing
+function first_parse_error(ex::Expr)
+    ex.head in (:error, :incomplete) && return ex
+    for arg in ex.args
+        bad = first_parse_error(arg)
+        bad === nothing || return bad
     end
+    return nothing
 end
 
 # ---------------------------------------------------------------------------
 # Suite 1: Syntax validation for all top-level Julia scripts
 # ---------------------------------------------------------------------------
 
+@testset "syntax_ok refuses broken source" begin
+    mktempdir() do dir
+        for (name, src) in ("unclosed" => "function f()\n  1\n", "stray" => "x = )\n")
+            path = joinpath(dir, "$name.jl")
+            write(path, src)
+            @test !syntax_ok(path)
+        end
+    end
+end
+
 @testset "Julia ML — Syntax validation" begin
     scripts = [
         "api_server.jl",
         "run_server.jl",
         "run_training.jl",
-        "train_models.jl",
-        "train_final_models.jl",
-        "train_complete_final.jl",
-        "train_advanced_models.jl",
+        "archive/train_models.jl",
+        "archive/train_final_models.jl",
+        "archive/train_complete_final.jl",
+        "archive/train_advanced_models.jl",
         "extract_training_data.jl",
         "extract_all_proofs.jl",
     ]
     for script in scripts
         path = joinpath(JULIA_SRC, script)
-        if isfile(path)
-            @testset "$script" begin
-                @test syntax_ok(path)
-            end
-        else
-            @warn "Script not found, skipping: $path"
+        @testset "$script" begin
+            @test isfile(path) && syntax_ok(path)
         end
     end
 end
