@@ -686,6 +686,8 @@ test "prover lifecycle" {
 
     try std.testing.expectEqual(Status.Ok, echidna_prover_create(.Idris2, &config, &handle));
     try std.testing.expectEqual(Status.Ok, echidna_prover_destroy(handle));
+    // The handle is gone, so a second destroy must be refused.
+    try std.testing.expectEqual(Status.ErrorInvalidHandle, echidna_prover_destroy(handle));
 }
 
 test "version query" {
