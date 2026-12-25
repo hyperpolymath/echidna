@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! MiniZinc constraint modelling backend
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 pub struct MiniZincBackend {
     config: ProverConfig,
@@ -27,17 +26,7 @@ impl MiniZincBackend {
         Ok(s)
     }
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        if l.contains("unsatisfiable")
-            || l.contains("=====unsatisfiable=====")
-            || l.contains("error")
-        {
-            Ok(false)
-        } else if l.contains("----------") || l.contains("=====") || l.contains("satisfied") {
-            Ok(true)
-        } else {
-            Err(anyhow::anyhow!("MiniZinc inconclusive"))
-        }
+        verdict::flatzinc_verdict("MiniZinc", output)
     }
 }
 #[async_trait]
@@ -96,57 +85,23 @@ impl ProverBackend for MiniZincBackend {
         ))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg("--solver")
-                    .arg("gecode")
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("MiniZinc timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        let input = if let Some(src) = state
-            .metadata
-            .get("minizinc_source")
-            .and_then(|v| v.as_str())
-        {
-            src.to_string()
-        } else {
-            self.to_input_format(state)?
-        };
-        let mut child = Command::new(&self.config.executable)
-            .arg("--solver")
-            .arg("gecode")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn MiniZinc")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
-        }
+        let (path, _guard) = verdict::source_file("MiniZinc", state, "minizinc_source", ".mzn")?;
         let output = tokio::time::timeout(
             tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+            Command::new(&self.config.executable)
+                .arg("--solver")
+                .arg("gecode")
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output(),
         )
         .await
-        .context("MiniZinc timed out")??;
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+        .context("MiniZinc timed out")?
+        .context("Failed to run MiniZinc")?;
+        let answer = self.parse_result(&String::from_utf8_lossy(&output.stdout));
+        verdict::confirmed("MiniZinc", &output, answer)
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)
@@ -235,5 +190,41 @@ mod tests {
         });
         assert!(b.parse_result("----------\nx = 5").unwrap());
         assert!(!b.parse_result("=====UNSATISFIABLE=====").unwrap());
+    }
+
+    /// Real MiniZinc 2.8 output for `trace("----------\n", true)` in a model
+    /// with no solution.
+    #[test]
+    fn verdict_ignores_a_traced_separator() {
+        let b = MiniZincBackend::new(ProverConfig::default());
+        assert!(!b
+            .parse_result("----------\n=====UNSATISFIABLE=====\n")
+            .unwrap());
+        assert!(!b.parse_result("=====UNKNOWN=====\n").unwrap());
+        assert!(b.parse_result("satisfied = 3;\n").is_err());
+    }
+
+    /// The exporter writes the goal as a comment above `solve satisfy`, which
+    /// every solver satisfies, so a state without a model must be refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_needs_a_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("minizinc");
+        crate::provers::test_fixture::write_executable(&executable, "#!/bin/sh\necho ----------\n");
+        let b = MiniZincBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        let mut state = ProofState::default();
+        state.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("false".to_string()),
+            hypotheses: vec![],
+        });
+        assert!(b.verify_proof(&state).await.is_err());
+        let model = b.parse_string("solve satisfy;").await.unwrap();
+        assert!(b.verify_proof(&model).await.unwrap());
     }
 }
