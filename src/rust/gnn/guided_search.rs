@@ -226,6 +226,12 @@ impl GnnGuidedSearch {
                 .ranked_premises
                 .into_iter()
                 .zip(gnn_result.scores)
+                // Scores are 0.0 to 1.0 by contract, but they come off the
+                // wire: one out of range would outrank every other premise.
+                .map(|(name, score)| {
+                    let score = if score.is_finite() { score } else { 0.0 };
+                    (name, score.clamp(0.0, 1.0))
+                })
                 .collect()
         } else {
             self.stats.fallback_calls += 1;
@@ -315,13 +321,22 @@ impl GnnGuidedSearch {
 
         // Score each premise by cosine similarity to the goal
         for theorem in premises {
-            let is_cache_hit = self.premise_embedding_cache.contains_key(&theorem.name);
-
-            let premise_emb = self
+            // A name is not an identity: another module, or a later edit,
+            // can put a different statement under it. The cached embedding
+            // counts only for the statement it was computed from.
+            let label = theorem.statement.to_string();
+            let cached = self
                 .premise_embedding_cache
-                .entry(theorem.name.clone())
-                .or_insert_with(|| TermEmbedding::from_term(&theorem.statement))
-                .clone();
+                .get(&theorem.name)
+                .filter(|e| e.term_label == label)
+                .cloned();
+            let is_cache_hit = cached.is_some();
+            let premise_emb = cached.unwrap_or_else(|| {
+                let fresh = TermEmbedding::from_term(&theorem.statement);
+                self.premise_embedding_cache
+                    .insert(theorem.name.clone(), fresh.clone());
+                fresh
+            });
 
             if is_cache_hit {
                 cache_hits += 1;

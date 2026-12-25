@@ -358,6 +358,36 @@ fn build_dispatcher(manifest: &std::path::Path) -> Result<ProverDispatcher> {
     Ok(ProverDispatcher::new().with_integrity_checker(checker))
 }
 
+/// Server state for handler tests: `z3` is the only pinned solver, and the
+/// solver time limit is `limit_secs`.
+#[cfg(all(test, target_os = "linux"))]
+fn state_for_tests(z3: &std::path::Path, limit_secs: u64) -> AppState {
+    use echidna::dispatch::DispatchConfig;
+    use echidna::integrity::solver_integrity::{SolverManifest, SolverManifestEntry};
+    let entry = SolverManifestEntry {
+        version: "test".to_string(),
+        shake3_512: IntegrityChecker::compute_shake3_512(z3).unwrap(),
+        path: z3.display().to_string(),
+        fallback_paths: vec![],
+        components: vec![],
+    };
+    let checker = IntegrityChecker::new(SolverManifest {
+        solvers: HashMap::from([("z3".to_string(), entry)]),
+    });
+    let config = DispatchConfig {
+        timeout: limit_secs,
+        ..DispatchConfig::default()
+    };
+    AppState {
+        sessions: Arc::new(RwLock::new(HashMap::new())),
+        ml_client: Client::new(),
+        ml_api_url: DEFAULT_ML_API_URL.to_string(),
+        meta_controller: Arc::new(MetaController::new()),
+        stats: Arc::new(RwLock::new(StatisticsTracker::new())),
+        dispatcher: Arc::new(ProverDispatcher::with_config(config).with_integrity_checker(checker)),
+    }
+}
+
 #[cfg(test)]
 mod build_dispatcher_tests {
     use super::build_dispatcher;

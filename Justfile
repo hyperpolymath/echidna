@@ -262,12 +262,22 @@ proofs-coq:
     for f in $(find . -name '*.v' | sort); do
         echo "coqc $f"
         coqc -q "$f"
+        # coqc accepts Admitted and Axiom, so ask the kernel checker what the
+        # compiled file assumes. -norec lists every axiom of the loaded standard
+        # library too; anything assumed outside it was added by this corpus.
+        ctx="$(coqchk -silent -o -R "$(dirname "$f")" "" -norec "$(basename "$f" .v)" 2>&1 | tr -s ' \n' ' ')"
+        axioms="$(sed -nE 's/.*\* Axioms: (.*) \* Constants\/Inductives relying on type-in-type: <none> .*fixpoints: <none> .*assumed: <none>.*/\1/p' <<<"$ctx")"
+        if [ -z "$axioms" ] || tr ' ' '\n' <<<"$axioms" | grep -qvE '^(<none>|(Coq|Stdlib|Corelib)\..*)$'; then
+            printf 'coqchk refused %s: %s\n' "$f" "$ctx" >&2
+            exit 1
+        fi
     done
     echo "Coq corpus: all files type-check"
 
+# --wfail: Lean reports `sorry` as a warning, and a plain `lake build` exits 0.
 # Build the Lean 4 proof corpus via Lake (proofs/lean).
 proofs-lean:
-    cd proofs/lean && lake build
+    cd proofs/lean && lake build --wfail
 
 # Type-check the Agda proof corpus (proofs/agda/*.agda).
 proofs-agda:
@@ -285,6 +295,7 @@ proofs-agda:
 # Type-check the Idris2 validator (src/idris) — --typecheck needs no codegen backend.
 proofs-idris:
     cd src/idris && idris2 --typecheck echidna-validator.ipkg
+    bash scripts/check-idris2-holes.sh src/idris
 
 # Distinct from proofs-lean: the verification-pipeline *property* proofs
 # (ConfidenceLattice, ParetoMaximality, ParetoStrongMaximality, IntegrityVerification,
@@ -292,7 +303,7 @@ proofs-idris:
 # proofs/lean. No mathlib dependency (lake-manifest packages: []), so the build is light.
 # Build the Lean 4 trust-pipeline property proofs via Lake (verification/proofs/lean4).
 proofs-verif-lean:
-    cd verification/proofs/lean4 && lake build
+    cd verification/proofs/lean4 && lake build --wfail
 
 # DispatchCorrectness imports EchidnaABI.Types, so the echidnaabi package
 # (src/abi) is installed first (--install builds it on the way); the ipkg then
@@ -311,6 +322,7 @@ proofs-verif-idris:
         echo "Idris2 verification corpus: TYPE ERRORS DETECTED" >&2
         exit 1
     fi
+    bash ../../../scripts/check-idris2-holes.sh .
     echo "Idris2 verification corpus: all files type-check"
 
 # Accept fixtures must type-check, reject fixtures must be refused (tests/abi).
@@ -320,10 +332,10 @@ abi-fixtures:
 
 # Heavy (downloads the ~500MB Isabelle release), so this is gated by the weekly
 # verification-proofs-cron workflow, not the per-PR `proofs` rollup. Covers the
-# base-HOL theories; algebra/GroupTheory.thy is excluded (see proofs/isabelle/ROOT).
+# base-HOL theories and the HOL-Algebra group-theory session.
 # Verify the Isabelle/HOL self-proof corpus (proofs/isabelle) via `isabelle build`.
 proofs-isabelle:
-    cd proofs/isabelle && isabelle build -d . -v Echidna_Isabelle
+    cd proofs/isabelle && isabelle build -d . -v Echidna_Isabelle Echidna_Isabelle_Algebra
 
 # Mizar is not packaged for apt and ships only from mizar.org (Tier-4 in this
 # project); like Isabelle it is gated by the weekly cron, not per-PR. MIZFILES
@@ -341,8 +353,13 @@ proofs-mizar:
     for f in *.miz; do
         base="${f%.miz}"
         echo "=== $f ==="
-        makeenv "$f" || echo "(makeenv exit $?)"
-        verifier "$f" || echo "(verifier exit $?)"
+        # verifier rewrites the .err file, so a makeenv error has to be caught here.
+        if ! makeenv "$f"; then
+            echo "(makeenv failed)"
+            cat "$base.err" 2>/dev/null
+            rc=1
+        fi
+        verifier "$f" || { echo "(verifier exit $?)"; rc=1; }
         if [ -s "$base.err" ]; then
             echo "--- $base.err (line col code) ---"
             cat "$base.err"
@@ -578,7 +595,7 @@ mvp:
 
 # MVP 1.0 dependency checklist (best-effort)
 mvp-env:
-    ./scripts/mvp-smoke.sh || true
+    ./scripts/mvp-smoke.sh
 
 # Build minimal container image (Z3, CVC5, Lean, Idris2)
 container-build:
@@ -769,10 +786,12 @@ build-spark-ada:
     gprbuild -P src/ada/spark/echidna_spark.gpr -j0
     @echo "SPARK library built at lib/spark/libechidna_spark.a"
 
-# Step 2: run GNATprove to formally verify the SPARK contracts
+# Step 2: run GNATprove to formally verify the SPARK contracts.
+# gnatprove exits 0 with unproved checks unless --checks-as-errors=on is given.
 prove-spark:
     gnatprove -P src/ada/spark/echidna_spark.gpr --level=2 \
-        --prover=z3,cvc5,altergo --timeout=30 --report=fail -j0
+        --prover=z3,cvc5,altergo --timeout=30 --report=fail \
+        --checks-as-errors=on -j0
     @echo "GNATprove: all SPARK contracts discharged"
 
 # Step 3: compile Zig bridge (links against libechidna_spark.a)

@@ -8,10 +8,10 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+# The build job compiles and runs another repository's code, so it gets no
+# write token: only deploy may publish.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: "pages"
   cancel-in-progress: false
@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: hyperpolymath/ddraig-ssg
+          ref: 6781191131583d94a5e86d640c1d9e3af84cf280 # main 2026-12-24
           path: .ddraig-ssg
       - name: Compile Ddraig
         working-directory: .ddraig-ssg
@@ -39,10 +40,13 @@ jobs:
           mkdir -p _site/playground
           cp echidna-playground/index.html echidna-playground/styles.css _site/playground/
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v5.0.0
+        uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: '_site'
   deploy:
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
