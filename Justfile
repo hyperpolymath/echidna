@@ -578,7 +578,7 @@ mvp:
 
 # MVP 1.0 dependency checklist (best-effort)
 mvp-env:
-    ./scripts/mvp-smoke.sh || true
+    ./scripts/mvp-smoke.sh
 
 # Build minimal container image (Z3, CVC5, Lean, Idris2)
 container-build:
