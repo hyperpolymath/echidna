@@ -49,8 +49,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -84,33 +82,26 @@ impl KoncludeBackend {
         ofn
     }
 
-    /// Parse Konclude's output to a boolean verdict.
+    /// Read an entailment answer. Only a whole `Entailment: true` or
+    /// `Entailment: false` line counts. An inconsistent ontology entails
+    /// everything, so it is reported as an error, not as a proof; a consistent
+    /// one says nothing about the goal.
     fn parse_result(output: &str) -> Result<bool> {
-        let lower = output.to_ascii_lowercase();
-        let positive = [
-            "entailment: true",
-            "entailed: true",
-            "is entailed",
-            "consistent: false",
-            "is inconsistent",
-        ];
-        let negative = [
-            "entailment: false",
-            "entailed: false",
-            "not entailed",
-            "consistent: true",
-            "is consistent",
-        ];
-        if positive.iter().any(|m| lower.contains(m)) {
-            return Ok(true);
+        let answer = |wanted: &str| {
+            output
+                .lines()
+                .any(|line| line.trim().eq_ignore_ascii_case(wanted))
+        };
+        if answer("entailment: false") {
+            Ok(false)
+        } else if answer("entailment: true") {
+            Ok(true)
+        } else {
+            Err(anyhow::anyhow!(
+                "Konclude output inconclusive: {}",
+                super::verdict::excerpt(output)
+            ))
         }
-        if negative.iter().any(|m| lower.contains(m)) {
-            return Ok(false);
-        }
-        Err(anyhow::anyhow!(
-            "Konclude output inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ))
     }
 }
 
@@ -191,37 +182,13 @@ impl ProverBackend for KoncludeBackend {
         ))
     }
 
-    async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let ofn = Self::to_ofn(state);
-        let mut child = Command::new(&self.config.executable)
-            .arg("classify")
-            .arg("-i")
-            .arg("/dev/stdin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn konclude")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open konclude stdin"))?;
-            stdin
-                .write_all(ofn.as_bytes())
-                .await
-                .context("Failed to write to konclude stdin")?;
-        }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for konclude")?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Self::parse_result(&combined)
+    /// Always refuses. `Konclude classify` takes no entailment query (its SPARQL
+    /// mode can ask one, which is not wired up here), and the export can only carry the goal as a comment,
+    /// so no run of it says anything about the goal.
+    async fn verify_proof(&self, _state: &ProofState) -> Result<bool> {
+        Err(anyhow::anyhow!(
+            "unsupported entailment goal: Konclude never sees it, so it cannot prove it"
+        ))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -277,13 +244,13 @@ mod tests {
     }
 
     #[test]
-    fn test_konclude_parse_result_inconsistent_is_proof() {
-        assert!(KoncludeBackend::parse_result("Consistent: false").expect("parse"));
+    fn test_konclude_parse_result_inconsistent_is_not_a_proof() {
+        assert!(KoncludeBackend::parse_result("Consistent: false").is_err());
     }
 
     #[test]
     fn test_konclude_parse_result_consistent_no_proof() {
-        assert!(!KoncludeBackend::parse_result("Consistent: true").expect("parse"));
+        assert!(KoncludeBackend::parse_result("Consistent: true").is_err());
     }
 
     #[test]
@@ -299,5 +266,38 @@ mod tests {
         let state = backend.parse_string(owl).await.expect("parse_string");
         assert_eq!(state.context.axioms.len(), 2);
         assert_eq!(state.goals.len(), 1);
+    }
+
+    #[test]
+    fn verdict_is_a_whole_entailment_line() {
+        for (proved, output) in [
+            (Some(true), "Entailment: true\n"),
+            (Some(false), "Entailment: false\n"),
+            (None, "Entailment: true for 0 of 3 axioms\n"),
+            (None, "it is not yet known whether the goal is entailed\n"),
+            // A real `Konclude consistency` line; about the premises only.
+            (
+                None,
+                "{info} 07:20:10:234 >> Ontology 'is entailed' is consistent.\n",
+            ),
+        ] {
+            assert_eq!(
+                KoncludeBackend::parse_result(output).ok(),
+                proved,
+                "{output}"
+            );
+        }
+    }
+
+    /// The reasoner is never given the goal, so there is no verdict.
+    #[tokio::test]
+    async fn verdict_is_refused_for_a_goal_the_reasoner_never_sees() {
+        let b = KoncludeBackend::new(ProverConfig::default());
+        let state = b
+            .parse_string("SubClassOf(:Cat :Animal)\n# Goal: SubClassOf(:Animal :Cat)\n")
+            .await
+            .unwrap();
+        let error = b.verify_proof(&state).await.unwrap_err();
+        assert!(error.to_string().contains("unsupported"), "{error}");
     }
 }

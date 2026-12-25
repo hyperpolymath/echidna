@@ -50,8 +50,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -87,38 +85,26 @@ impl ElkBackend {
         ofn
     }
 
-    /// Parse ELK's stdout/stderr to a boolean proof verdict.
-    ///
-    /// `Ok(true)` when ELK reports the entailment holds or the
-    /// ontology is inconsistent (which entails everything).  `Ok(false)`
-    /// when ELK explicitly disproves the entailment.  `Err` when the
-    /// output is uninterpretable.
+    /// Read an entailment answer. Only a whole `Entailment: true` or
+    /// `Entailment: false` line counts. An inconsistent ontology entails
+    /// everything, so it is reported as an error, not as a proof; a consistent
+    /// one says nothing about the goal.
     fn parse_result(output: &str) -> Result<bool> {
-        let lower = output.to_ascii_lowercase();
-        let positive = [
-            "entailment: true",
-            "entailment holds",
-            "inconsistent",
-            "is unsatisfiable",
-            "result: entailed",
-        ];
-        let negative = [
-            "entailment: false",
-            "entailment does not hold",
-            "is consistent",
-            "result: not entailed",
-            "no entailment",
-        ];
-        if positive.iter().any(|m| lower.contains(m)) {
-            return Ok(true);
+        let answer = |wanted: &str| {
+            output
+                .lines()
+                .any(|line| line.trim().eq_ignore_ascii_case(wanted))
+        };
+        if answer("entailment: false") {
+            Ok(false)
+        } else if answer("entailment: true") {
+            Ok(true)
+        } else {
+            Err(anyhow::anyhow!(
+                "ELK output inconclusive: {}",
+                super::verdict::excerpt(output)
+            ))
         }
-        if negative.iter().any(|m| lower.contains(m)) {
-            return Ok(false);
-        }
-        Err(anyhow::anyhow!(
-            "ELK output inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ))
     }
 }
 
@@ -197,38 +183,12 @@ impl ProverBackend for ElkBackend {
         ))
     }
 
-    async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let ofn = Self::to_ofn(state);
-        let mut child = Command::new(&self.config.executable)
-            .arg("--classify")
-            .arg("--input-format=ofn")
-            .arg("-i")
-            .arg("/dev/stdin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn elk")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open elk stdin"))?;
-            stdin
-                .write_all(ofn.as_bytes())
-                .await
-                .context("Failed to write to elk stdin")?;
-        }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for elk")?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Self::parse_result(&combined)
+    /// Always refuses. `--classify` takes no entailment query, and the export can only carry the goal as a comment,
+    /// so no run of it says anything about the goal.
+    async fn verify_proof(&self, _state: &ProofState) -> Result<bool> {
+        Err(anyhow::anyhow!(
+            "unsupported entailment goal: ELK never sees it, so it cannot prove it"
+        ))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -288,8 +248,8 @@ mod tests {
     }
 
     #[test]
-    fn test_elk_parse_result_inconsistent_implies_entailed() {
-        assert!(ElkBackend::parse_result("Ontology is inconsistent").expect("parse"));
+    fn test_elk_parse_result_inconsistent_is_not_a_proof() {
+        assert!(ElkBackend::parse_result("Ontology is inconsistent").is_err());
     }
 
     #[test]
@@ -310,5 +270,34 @@ mod tests {
         let state = backend.parse_string(owl).await.expect("parse_string");
         assert_eq!(state.context.axioms.len(), 2);
         assert_eq!(state.goals.len(), 1);
+    }
+
+    #[test]
+    fn verdict_is_a_whole_entailment_line() {
+        for (proved, output) in [
+            (Some(true), "Entailment: true\n"),
+            (Some(false), "Entailment: false\n"),
+            (None, "Entailment: true for 0 of 3 axioms\n"),
+            (None, "it is not yet known whether the goal is entailed\n"),
+            // A real `Konclude consistency` line; about the premises only.
+            (
+                None,
+                "{info} 07:20:10:234 >> Ontology 'is entailed' is consistent.\n",
+            ),
+        ] {
+            assert_eq!(ElkBackend::parse_result(output).ok(), proved, "{output}");
+        }
+    }
+
+    /// The reasoner is never given the goal, so there is no verdict.
+    #[tokio::test]
+    async fn verdict_is_refused_for_a_goal_the_reasoner_never_sees() {
+        let b = ElkBackend::new(ProverConfig::default());
+        let state = b
+            .parse_string("SubClassOf(:Cat :Animal)\n# Goal: SubClassOf(:Animal :Cat)\n")
+            .await
+            .unwrap();
+        let error = b.verify_proof(&state).await.unwrap_err();
+        assert!(error.to_string().contains("unsupported"), "{error}");
     }
 }
