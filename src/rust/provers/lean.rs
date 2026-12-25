@@ -58,6 +58,16 @@ fn lean_output_reports_sorry(stdout: &str, stderr: &str) -> bool {
         .any(|line| line.contains("declaration uses") && line.contains("sorry"))
 }
 
+/// A Lean option in `source` that hides a `sorry` or skips the kernel. With
+/// `set_option warn.sorry false`, Lean 4.24 accepts a `sorry` and exits 0
+/// without the warning that [`lean_output_reports_sorry`] looks for.
+fn lean_silencing_option(source: &str) -> Option<&'static str> {
+    let plain: String = source.chars().filter(|c| !matches!(c, '«' | '»')).collect();
+    ["warn.sorry", "debug.skipKernelTC"]
+        .into_iter()
+        .find(|option| plain.contains(option))
+}
+
 /// Whether one `lean` check of a submitted file is evidence of a proof.
 ///
 /// The exit status alone is not: Lean exits 0 on a `sorry`. A run is
@@ -1399,6 +1409,13 @@ impl ProverBackend for LeanBackend {
         // tactic structure that Lean's elaborator depends on.
         // Either way the verdict is `check_lean_file`: exit 0 with no
         // "declaration uses 'sorry'" report.
+        if state.metadata.contains_key("lean_source") {
+            let source = super::verdict::required_source("Lean", state, "lean_source")?;
+            if let Some(option) = lean_silencing_option(source) {
+                tracing::warn!(option, "Lean source turns a check off; not a proof");
+                return Ok(false);
+            }
+        }
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             return Ok(self.check_lean_file(path).await);
         }
@@ -1415,8 +1432,10 @@ impl ProverBackend for LeanBackend {
             return Ok(accepted);
         }
 
+        // No tactic leaves a state without goals (closing the last one is
+        // `TacticResult::QED`), so this state never stated anything.
         if state.goals.is_empty() {
-            return Ok(true);
+            return Err(anyhow!("Lean: no Lean source and no goal to check"));
         }
 
         // Without Lean source, the remaining goals can only be exported as
@@ -1863,5 +1882,56 @@ mod tests {
         let input2 = "  /- block -/ def";
         let result2 = skip_whitespace_and_comments(input2);
         assert!(result2.starts_with("def"));
+    }
+
+    /// `(source, proved)`. Real Lean 4.24.0 exits 0, silently, on every row.
+    const VERDICT_SOURCES: &[(&str, bool)] = &[
+        ("theorem t : 1 = 1 := rfl\n", true),
+        (
+            "set_option warn.sorry false\ntheorem t : 1 = 2 := by sorry\n",
+            false,
+        ),
+        (
+            "set_option «warn».sorry false in\ntheorem t : 1 = 2 := by sorry\n",
+            false,
+        ),
+        ("", false),
+    ];
+
+    /// Run `verify_proof` on each row with a stand-in prover that exits 0.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_exit_zero_is_not_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("prover");
+        super::super::test_fixture::write_executable(&exe, "#!/bin/sh\nexit 0\n");
+        let backend = LeanBackend::new(ProverConfig {
+            executable: exe,
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in VERDICT_SOURCES {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a string: {source:?}");
+            let file = dir.path().join("Check.lean");
+            std::fs::write(&file, source).unwrap();
+            let state = backend.parse_file(file).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a file: {source:?}");
+        }
+        // States without source: nothing stated, and one or two open goals.
+        let goal = |name: &str| Goal {
+            id: name.to_string(),
+            target: Term::Const(name.to_string()),
+            hypotheses: vec![],
+        };
+        for goals in [vec![], vec![goal("a")], vec![goal("a"), goal("b")]] {
+            let state = ProofState {
+                goals,
+                ..ProofState::default()
+            };
+            assert!(!backend.verify_proof(&state).await.unwrap_or(false));
+        }
     }
 }

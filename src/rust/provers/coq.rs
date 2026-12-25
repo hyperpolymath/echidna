@@ -38,6 +38,32 @@ fn coq_unproved_marker(source: &str) -> Option<AxiomUsage> {
         .find(|u| u.danger_level >= DangerLevel::Warning)
 }
 
+/// A switch in Coq `source` that turns a kernel check off. `coqc` then accepts
+/// `Fixpoint f (n : nat) : False := f n.` and exits 0, without a word in its
+/// output.
+fn coq_disabled_check(source: &str) -> Option<&'static str> {
+    const SWITCHES: [&str; 4] = [
+        "Unset Guard Checking",
+        "Unset Positivity Checking",
+        "Unset Universe Checking",
+        "bypass_check",
+    ];
+    let words = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    SWITCHES.into_iter().find(|switch| words.contains(switch))
+}
+
+/// Why Coq `source` cannot count as a proof even when `coqc` exits 0, or
+/// `None`. Shared with the Rocq backend.
+pub(super) fn coq_refusal(source: &str) -> Option<String> {
+    if let Some(usage) = coq_unproved_marker(source) {
+        return Some(match usage.line {
+            Some(line) => format!("`{}` on line {line}", usage.construct),
+            None => format!("`{}`", usage.construct),
+        });
+    }
+    coq_disabled_check(source).map(|switch| format!("`{switch}`"))
+}
+
 /// Coq theorem prover backend
 pub struct CoqBackend {
     config: ProverConfig,
@@ -969,11 +995,15 @@ impl ProverBackend for CoqBackend {
             let source = super::bounded_read_proof_file(std::path::Path::new(path))
                 .await
                 .context("Failed to read Coq file")?;
-            if let Some(usage) = coq_unproved_marker(&source) {
+            if source.trim().is_empty() {
+                return Err(anyhow!(
+                    "Coq: {path} is empty, so there is nothing to prove"
+                ));
+            }
+            if let Some(construct) = coq_refusal(&source) {
                 tracing::warn!(
                     file = %path,
-                    construct = %usage.construct,
-                    line = ?usage.line,
+                    %construct,
                     "Coq file closes a proof without proving it; not a proof"
                 );
                 return Ok(false);
@@ -986,11 +1016,11 @@ impl ProverBackend for CoqBackend {
                 .context("Failed to run coqc")?;
             return Ok(output.status.success());
         }
-        if let Some(source) = state.metadata.get("coq_source").and_then(|v| v.as_str()) {
-            if let Some(usage) = coq_unproved_marker(source) {
+        if state.metadata.contains_key("coq_source") {
+            let source = super::verdict::required_source("Coq", state, "coq_source")?;
+            if let Some(construct) = coq_refusal(source) {
                 tracing::warn!(
-                    construct = %usage.construct,
-                    line = ?usage.line,
+                    %construct,
                     "Coq source closes a proof without proving it; not a proof"
                 );
                 return Ok(false);
@@ -1011,12 +1041,28 @@ impl ProverBackend for CoqBackend {
         }
 
         // Fallback: reconstruct from IR. Lossy; only hit for synthetic states
-        // that were never parsed from real Coq source.
+        // that were never parsed from real Coq source. `export` writes the
+        // theorems that carry a proof and nothing about the open goals, so
+        // coqc accepting its text says nothing about those.
+        if !state.goals.is_empty() {
+            return Err(anyhow!(
+                "Coq: {} open goal(s) and no Coq source to check",
+                state.goals.len()
+            ));
+        }
+        if state.context.theorems.is_empty()
+            || state.context.theorems.iter().any(|t| t.proof.is_none())
+        {
+            return Err(anyhow!(
+                "Coq: no Coq source, and no complete theorem to check"
+            ));
+        }
         let proof_script = self.export(state).await?;
-        if coq_unproved_marker(&proof_script).is_some() {
+        if coq_refusal(&proof_script).is_some() {
             return Ok(false);
         }
-        let temp_file = std::env::temp_dir().join("echidna_coq_verify.v");
+        let temp_file =
+            std::env::temp_dir().join(format!("echidna_coq_verify_{}.v", crate::ids::temp_token()));
         tokio::fs::write(&temp_file, proof_script)
             .await
             .context("Failed to write temp file")?;
@@ -1271,5 +1317,65 @@ Qed.
                 "Expected non-empty version string from coqc"
             );
         }
+    }
+
+    /// `(source, proved)`. Real `coqc` 8.18 exits 0, silently, on every row.
+    const VERDICT_SOURCES: &[(&str, bool)] = &[
+        ("Theorem t : True.\nProof. exact I. Qed.\n", true),
+        ("Theorem t : 1 = 2.\nAdmitted.\n", false),
+        (
+            "Unset Guard Checking.\nFixpoint f (n : nat) : False := f n.\n",
+            false,
+        ),
+        ("", false),
+    ];
+
+    /// Run `verify_proof` on each row with a stand-in prover that exits 0.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_exit_zero_is_not_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("prover");
+        super::super::test_fixture::write_executable(&exe, "#!/bin/sh\nexit 0\n");
+        let backend = CoqBackend::new(ProverConfig {
+            executable: exe,
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in VERDICT_SOURCES {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a string: {source:?}");
+            let file = dir.path().join("Check.v");
+            std::fs::write(&file, source).unwrap();
+            let state = backend.parse_file(file).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a file: {source:?}");
+        }
+        // States without source: nothing stated, and one or two open goals.
+        let goal = |name: &str| Goal {
+            id: name.to_string(),
+            target: Term::Const(name.to_string()),
+            hypotheses: vec![],
+        };
+        for goals in [vec![], vec![goal("a")], vec![goal("a"), goal("b")]] {
+            let state = ProofState {
+                goals,
+                ..ProofState::default()
+            };
+            assert!(!backend.verify_proof(&state).await.unwrap_or(false));
+        }
+    }
+
+    #[test]
+    fn verdict_disabled_kernel_checks_are_refused() {
+        for source in [
+            "Unset\n  Guard Checking.",
+            "Local Unset Universe Checking.",
+            "#[bypass_check(guard)] Fixpoint f (n : nat) : False := f n.",
+        ] {
+            assert!(coq_refusal(source).is_some(), "{source}");
+        }
+        assert!(coq_refusal("Set Guard Checking.").is_none());
     }
 }

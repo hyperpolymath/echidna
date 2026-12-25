@@ -76,13 +76,14 @@ impl ProverBackend for RocqBackend {
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let temp_path = "/tmp/echidna_rocq.v";
-        tokio::fs::write(temp_path, content).await?;
         Ok(ProofState {
             goals: vec![],
             context: crate::core::Context::default(),
             proof_script: vec![],
-            metadata: std::collections::HashMap::new(),
+            metadata: std::collections::HashMap::from([(
+                "rocq_source".to_string(),
+                serde_json::Value::String(content.to_string()),
+            )]),
         })
     }
 
@@ -93,33 +94,31 @@ impl ProverBackend for RocqBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if state.proof_script.is_empty() {
+        // Tactics applied to a state cannot be written back as Rocq text, so
+        // only the original source is evidence. It gets a directory of its
+        // own: a shared path let one run check another run's file.
+        let source = super::verdict::required_source("Rocq", state, "rocq_source")?;
+        if let Some(construct) = super::coq::coq_refusal(source) {
+            tracing::warn!(%construct, "Rocq source closes a proof without proving it");
             return Ok(false);
         }
-        let content = state
-            .proof_script
-            .iter()
-            .map(|t| format!("{:?}", t))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let temp_path = "/tmp/echidna_rocq.v";
-        tokio::fs::write(temp_path, &content).await?;
-
+        let dir = tempfile::Builder::new()
+            .prefix("echidna-rocq-")
+            .tempdir()
+            .context("Rocq: tempdir")?;
+        let input = dir.path().join("Check.v");
+        tokio::fs::write(&input, source)
+            .await
+            .context("Rocq: writing input")?;
         let output = Command::new(&self.config.executable)
             .arg("compile")
-            .arg(temp_path)
+            .arg(&input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
             .await
             .context("Failed to run Rocq")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let combined = format!("{}\n{}", stdout, stderr);
-        let success = output.status.success();
-
-        self.parse_result(success, &combined)
+        self.parse_result(output.status.success(), &super::verdict::combined(&output))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -264,5 +263,56 @@ mod tests {
         let backend = RocqBackend::new(config);
         let output = "Error: type mismatch\n";
         assert!(!backend.parse_result(true, output).unwrap());
+    }
+    /// `(source, output, exit status, proved)`; statuses of real `coqc` 8.18
+    /// runs, which exits 0 on the `Admitted` and `Guard Checking` rows.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        ("Theorem t : True.\nProof. exact I. Qed.\n", "", 0, true),
+        ("Theorem t : 1 = 2.\nAdmitted.\n", "", 0, false),
+        (
+            "Unset  Guard Checking.\nFixpoint f (n:nat) : False := f n.\n",
+            "",
+            0,
+            false,
+        ),
+        (
+            "Theorem t : 1 = 2.\n",
+            "Error: There are pending proofs in file ./cb.v: t.\n",
+            1,
+            false,
+        ),
+        ("", "", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\ncat '{}'\nexit {exit}\n", text.display()),
+            );
+            let backend = RocqBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = RocqBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }
