@@ -63,7 +63,6 @@ async fn test_acl2_basic_theorem() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore] // Requires ACL2 binary
 async fn test_acl2_hint_system() -> Result<()> {
     let config = ProverConfig {
         executable: PathBuf::from("acl2"),
@@ -122,7 +121,6 @@ fn test_acl2_sexp_parser() -> Result<()> {
 // ============================================================================
 
 #[tokio::test]
-#[ignore] // Requires PVS binary
 async fn test_pvs_basic_theory() -> Result<()> {
     let config = ProverConfig {
         executable: PathBuf::from("pvs"),
@@ -154,7 +152,6 @@ END simple_theory
 }
 
 #[tokio::test]
-#[ignore] // Requires PVS binary
 async fn test_pvs_parametric_theory() -> Result<()> {
     let config = ProverConfig {
         executable: PathBuf::from("pvs"),
@@ -195,19 +192,11 @@ END list_theory
     Ok(())
 }
 
-#[test]
-fn test_pvs_tcc_generation() {
-    // Test that TCCs are properly identified
-    // (This would test the PVS backend's TCC extraction logic)
-    // Placeholder for now
-}
-
 // ============================================================================
 // HOL4 Integration Tests
 // ============================================================================
 
 #[tokio::test]
-#[ignore] // Requires HOL4 binary
 async fn test_hol4_basic_theorem() -> Result<()> {
     let config = ProverConfig {
         executable: PathBuf::from("hol"),
@@ -236,7 +225,6 @@ val append_nil = Q.store_thm(
 }
 
 #[tokio::test]
-#[ignore] // Requires HOL4 binary
 async fn test_hol4_datatype() -> Result<()> {
     let config = ProverConfig {
         executable: PathBuf::from("hol"),
@@ -272,13 +260,6 @@ val tree_size_positive = Q.store_thm(
 
     assert!(!state.goals.is_empty(), "Should have datatype theorems");
     Ok(())
-}
-
-#[test]
-fn test_hol4_tactic_parsing() {
-    // Test HOL4 tactic parser
-    // (Would test the 35+ tactics are properly recognized)
-    // Placeholder for now
 }
 
 // ============================================================================
@@ -357,7 +338,6 @@ fn test_file_extension_detection() {
 // ============================================================================
 
 #[tokio::test]
-#[ignore] // Requires prover binaries
 async fn test_acl2_examples() -> Result<()> {
     let example_files = vec![
         "proofs/acl2/associativity.lisp",
@@ -377,23 +357,21 @@ async fn test_acl2_examples() -> Result<()> {
 
     for file in example_files {
         let path = PathBuf::from(file);
-        if path.exists() {
-            let state = backend
-                .parse_file(path.clone())
-                .await
-                .context(format!("Failed to parse {}", file))?;
-            assert!(
-                !state.goals.is_empty(),
-                "Example {} should have goals",
-                file
-            );
-        }
+        let state = backend
+            .parse_file(path.clone())
+            .await
+            .context(format!("Failed to parse {}", file))?;
+        assert!(
+            !state.goals.is_empty(),
+            "Example {} should have goals",
+            file
+        );
     }
     Ok(())
 }
 
 #[tokio::test]
-#[ignore] // Requires prover binaries
+#[ignore = "the PVS parser cannot read all of proofs/pvs yet; needs no pvs binary"]
 async fn test_pvs_examples() -> Result<()> {
     let example_files = vec![
         "proofs/pvs/list_theory.pvs",
@@ -413,23 +391,20 @@ async fn test_pvs_examples() -> Result<()> {
 
     for file in example_files {
         let path = PathBuf::from(file);
-        if path.exists() {
-            let state = backend
-                .parse_file(path.clone())
-                .await
-                .context(format!("Failed to parse {}", file))?;
-            assert!(
-                !state.goals.is_empty(),
-                "Example {} should have goals",
-                file
-            );
-        }
+        let state = backend
+            .parse_file(path.clone())
+            .await
+            .context(format!("Failed to parse {}", file))?;
+        assert!(
+            !state.goals.is_empty(),
+            "Example {} should have goals",
+            file
+        );
     }
     Ok(())
 }
 
 #[tokio::test]
-#[ignore] // Requires prover binaries
 async fn test_hol4_examples() -> Result<()> {
     let example_files = vec![
         "proofs/hol4/list_append.sml",
@@ -449,17 +424,15 @@ async fn test_hol4_examples() -> Result<()> {
 
     for file in example_files {
         let path = PathBuf::from(file);
-        if path.exists() {
-            let state = backend
-                .parse_file(path.clone())
-                .await
-                .context(format!("Failed to parse {}", file))?;
-            assert!(
-                !state.goals.is_empty(),
-                "Example {} should have goals",
-                file
-            );
-        }
+        let state = backend
+            .parse_file(path.clone())
+            .await
+            .context(format!("Failed to parse {}", file))?;
+        assert!(
+            !state.goals.is_empty(),
+            "Example {} should have goals",
+            file
+        );
     }
     Ok(())
 }

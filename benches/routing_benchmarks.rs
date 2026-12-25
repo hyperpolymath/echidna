@@ -83,11 +83,12 @@ fn bench_routing_decision_latency(c: &mut Criterion) {
 fn bench_axiom_scan_throughput(c: &mut Criterion) {
     let mut group = c.benchmark_group("axiom_scan_throughput");
 
-    let sizes = [64, 256, 1024, 4096];
+    let sizes = [64, 256, 1024, 4096, 65536];
 
     for size in sizes {
-        // Generate a proof content string of approximately `size` bytes.
-        let content: String = std::iter::repeat("(assert (= x x))\n")
+        // Lean, not SMT-LIB: the tracker has no patterns for Z3, so scanning
+        // SMT-LIB times an early return, whatever its length.
+        let content: String = std::iter::repeat("theorem t (x : Nat) : x = x := rfl\n")
             .flat_map(|s| s.chars())
             .take(size)
             .collect();
@@ -96,9 +97,9 @@ fn bench_axiom_scan_throughput(c: &mut Criterion) {
             BenchmarkId::new("scan_bytes", size),
             &content,
             |b, content| {
+                let tracker = AxiomTracker::new();
                 b.iter(|| {
-                    let tracker = AxiomTracker::new();
-                    let result = tracker.scan(ProverKind::Z3, black_box(content));
+                    let result = tracker.scan(ProverKind::Lean, black_box(content));
                     black_box(result)
                 })
             },

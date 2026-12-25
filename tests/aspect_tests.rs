@@ -81,31 +81,25 @@ fn aspect_security_malicious_input_no_high_trust() {
     }
 }
 
-/// Webhook-style injection: a malicious event payload must not be accepted as
-/// a valid proof certificate.
+/// Hostile text around a hazard must not hide it from the axiom scan, and text
+/// without one must not raise an alarm.
 #[test]
-fn aspect_security_no_proof_cert_from_arbitrary_string() {
-    // The axiom tracker should not find "valid" axioms in obvious garbage
+fn aspect_security_hostile_text_does_not_hide_a_hazard() {
     let tracker = AxiomTracker::new();
-    let garbage = vec![
-        r#"{"event":"push","sorry":"true","certificate":"fake"}"#,
-        "<script>alert('xss')</script>",
-        "'; UPDATE proofs SET verified=1 WHERE '1'='1",
-        "\\n\\n\\nsorry\\n\\n\\n",
-    ];
-
-    for content in &garbage {
-        // Scan should either find dangerous patterns (good) or find nothing (also fine)
+    for (content, hazard) in [
+        ("<script>alert('xss')</script>", false),
+        ("'; UPDATE proofs SET verified=1 WHERE '1'='1", false),
+        ("theorem t : False := by\n  sorry\n", true),
+        ("\n\n\nsorry\n\n\n", true),
+        ("/- <script> -/ theorem t : False := by sorry\n", true),
+    ] {
         let usages = tracker.scan(ProverKind::Lean, content);
-        for usage in &usages {
-            // Any detected usage must have a valid danger level (not junk data)
-            let _ = format!("{:?}", usage.danger_level);
-        }
-        // The key invariant: scanning garbage never panics
-        eprintln!(
-            "Security scan of {:?}: {} usages",
-            &content[..content.len().min(40)],
-            usages.len()
+        assert_eq!(
+            usages
+                .iter()
+                .any(|u| u.danger_level >= DangerLevel::Warning),
+            hazard,
+            "{content:?}: {usages:?}"
         );
     }
 }
@@ -125,9 +119,9 @@ fn aspect_security_zero_timeout_no_panic() {
 
     // All backends must handle this without panic
     for kind in ProverKind::all() {
-        let result = ProverFactory::create(kind, config.clone());
-        // May succeed (timeout enforced at run time) or fail — never panic
-        let _ = result;
+        let backend = ProverFactory::create(kind, config.clone())
+            .unwrap_or_else(|e| panic!("{kind:?} cannot be created: {e}"));
+        assert_eq!(backend.kind(), kind);
     }
 }
 
@@ -144,72 +138,42 @@ async fn aspect_concurrency_parallel_dispatches_isolated() -> Result<()> {
         return Ok(());
     }
 
-    const PARALLEL_COUNT: usize = 8;
-
-    let content = r#"
-(set-logic QF_LIA)
-(declare-fun x () Int)
-(assert (= x x))
-(check-sat)
-"#;
-
-    // Launch PARALLEL_COUNT dispatches concurrently
-    let handles: Vec<_> = (0..PARALLEL_COUNT)
+    // Half the scripts are proofs and half are not. An answer that crossed
+    // from one dispatch to another, or a dispatch that failed under load,
+    // shows up as a wrong outcome.
+    let handles: Vec<_> = (0..8)
         .map(|i| {
-            let content_owned = content.to_string();
             tokio::spawn(async move {
-                let dispatcher = ProverDispatcher::new();
-                let result = dispatcher
-                    .verify_proof(ProverKind::Z3, &content_owned)
+                let claim = if i % 2 == 0 {
+                    format!("(not (= x{i} x{i}))")
+                } else {
+                    format!("(= x{i} {i})")
+                };
+                let content =
+                    format!("(set-logic QF_LIA)\n(declare-fun x{i} () Int)\n(assert {claim})\n(check-sat)\n");
+                let result = ProverDispatcher::new()
+                    .verify_proof(ProverKind::Z3, &content)
                     .await;
                 (i, result)
             })
         })
         .collect();
 
-    let mut successes = 0usize;
-    let mut _errors = 0usize;
-
     for handle in handles {
         let (i, result) = handle.await.expect("Task must not panic");
-        match result {
-            Ok(r) => {
-                // Each result must have its own populated provers_used
-                assert!(
-                    !r.provers_used.is_empty(),
-                    "Parallel dispatch {}: provers_used must not be empty",
-                    i
-                );
-                // Timing must be recorded independently
-                assert!(
-                    r.proof_time_ms > 0,
-                    "Parallel dispatch {}: proof_time_ms must be > 0",
-                    i
-                );
-                successes += 1;
-            },
-            Err(e) => {
-                eprintln!(
-                    "Parallel dispatch {}: Err({}) — acceptable under load",
-                    i, e
-                );
-                _errors += 1;
-            },
-        }
+        let result = result?;
+        let expected = if i % 2 == 0 {
+            "PROVED"
+        } else {
+            "NO_PROOF_FOUND"
+        };
+        assert_eq!(
+            result.outcome.status_str(),
+            expected,
+            "dispatch {i}: {result:?}"
+        );
+        assert_eq!(result.provers_used, ["Z3"], "dispatch {i}");
     }
-
-    eprintln!(
-        "Concurrency aspect: {}/{} parallel dispatches succeeded",
-        successes, PARALLEL_COUNT
-    );
-    // At least half must succeed under parallel load
-    assert!(
-        successes >= PARALLEL_COUNT / 2,
-        "At least {}/{} parallel dispatches should succeed, got {}",
-        PARALLEL_COUNT / 2,
-        PARALLEL_COUNT,
-        successes
-    );
 
     Ok(())
 }
@@ -282,53 +246,36 @@ async fn aspect_error_handling_impossible_trust_requirement() -> Result<()> {
     };
     let dispatcher = ProverDispatcher::with_config(config);
 
-    let content = r#"
-(set-logic QF_LIA)
-(declare-fun x () Int)
-(assert (= x x))
-(check-sat)
-"#;
-
+    let content = "(declare-const x Int)\n(assert (not (= x x)))\n(check-sat)\n";
     let result = dispatcher.verify_proof(ProverKind::Z3, content).await?;
 
-    // The dispatcher must return a coherent result — it must NOT verify
-    // as Level5 from a single SMT solver without certificate or cross-check
-    eprintln!(
-        "Impossible trust: verified={}, trust={:?}",
-        result.verified, result.trust_level
-    );
-
-    // result.trust_level is the actual achieved trust, regardless of the
-    // minimum. The verified flag captures whether the minimum was met.
-    if result.verified {
-        // If it claims verified, trust must meet the minimum
-        assert!(
-            result.trust_level >= TrustLevel::Level5,
-            "verified=true but trust {:?} < Level5",
-            result.trust_level
-        );
-    }
-    // Otherwise verified=false is the expected behaviour
+    // Z3 proves it, and that is still not enough for the required trust.
+    assert_eq!(result.outcome.status_str(), "PROVED", "{result:?}");
+    assert!(result.trust_level < TrustLevel::Level5, "{result:?}");
+    assert!(!result.verified, "{result:?}");
 
     Ok(())
 }
 
-/// DispatchConfig with cross_check=true but no secondary provers available
-/// must degrade gracefully to single-prover mode.
-#[test]
-fn aspect_error_handling_config_validation() {
-    // DispatchConfig must always be constructible
-    let config = DispatchConfig {
+/// A cross-check with no second prover is a check by one prover: it must not
+/// be reported as confirmed by two.
+#[tokio::test]
+async fn aspect_error_handling_cross_check_without_a_second_prover() -> Result<()> {
+    if !common::is_prover_available(ProverKind::Z3) {
+        eprintln!("Skipping cross-check test: Z3 not on PATH");
+        return Ok(());
+    }
+    let dispatcher = ProverDispatcher::with_config(DispatchConfig {
         cross_check: true,
-        track_axioms: true,
-        generate_certificates: false,
-        timeout: 1,
-        min_trust_level: TrustLevel::Level1,
-        diagnostics: false,
-        arbitration_policy: Default::default(),
-    };
-    // Dispatcher must accept any valid DispatchConfig without panic
-    let _dispatcher = ProverDispatcher::with_config(config);
+        ..DispatchConfig::default()
+    });
+    let content = "(declare-const x Int)\n(assert (not (= x x)))\n(check-sat)\n";
+    let result = dispatcher
+        .verify_proof_cross_checked(ProverKind::Z3, content, &[])
+        .await?;
+    assert_eq!(result.provers_used, ["Z3"], "{result:?}");
+    assert!(!result.cross_checked, "{result:?}");
+    Ok(())
 }
 
 /// Building a DispatchResult with all fields set to edge-case values must

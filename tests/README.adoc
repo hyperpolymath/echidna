@@ -24,11 +24,12 @@ tests/
 │   └── assertions.rs        # Custom assertion helpers
 ├── integration_tests.rs     # Integration tests for all provers
 ├── property_tests.rs        # Property-based tests with proptest
-└── test_agda_backend.rs     # Agda-specific tests
+├── test_agda_backend.rs     # Agda-specific tests
+└── ...                      # `cargo test -- --list` names every test
 
 benches/
-├── parser_bench.rs          # Parser performance benchmarks
-└── verification_bench.rs    # Verification performance benchmarks
+├── proof_benchmarks.rs      # Parsing, trust pipeline and dispatch benchmarks
+└── routing_benchmarks.rs    # Prover selection and routing benchmarks
 
 scripts/
 └── test-proofs.sh           # Proof validation script
@@ -79,8 +80,13 @@ Run integration tests:
 cargo test --test integration_tests
 ----
 
-*Note:* Tests automatically skip provers that are not installed on your
-system.
+*Note:* a test whose prover is not installed skips itself, and a skipped test
+looks like a pass. To make a missing prover a failure, name its executable:
+
+[source,bash]
+----
+ECHIDNA_REQUIRE_PROVERS=z3,cvc5 cargo test
+----
 
 ==== Property-Based Tests
 
@@ -110,8 +116,8 @@ Run specific benchmark suite:
 
 [source,bash]
 ----
-cargo bench parser_bench
-cargo bench verification_bench
+cargo bench --bench proof_benchmarks
+cargo bench --bench routing_benchmarks
 ----
 
 View benchmark reports:
