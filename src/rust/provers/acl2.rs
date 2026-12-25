@@ -1452,7 +1452,9 @@ impl ProverBackend for ACL2Backend {
 
         // If we have goals, try to prove with the hint
         if state.goals.is_empty() {
-            return Ok(TacticResult::QED);
+            return Ok(TacticResult::Error(
+                "No goal to apply a tactic to".to_string(),
+            ));
         }
 
         let goal = &state.goals[0];

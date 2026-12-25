@@ -488,14 +488,18 @@ impl ProverBackend for MizarBackend {
         match tactic {
             Tactic::Apply(_theorem_name) => {
                 if new_state.goals.is_empty() {
-                    return Ok(TacticResult::QED);
+                    return Ok(TacticResult::Error(
+                        "No goal to apply a tactic to".to_string(),
+                    ));
                 }
                 new_state.proof_script.push(tactic.clone());
                 Ok(TacticResult::Success(new_state))
             },
             Tactic::Intro(name) => {
                 if new_state.goals.is_empty() {
-                    return Ok(TacticResult::QED);
+                    return Ok(TacticResult::Error(
+                        "No goal to apply a tactic to".to_string(),
+                    ));
                 }
 
                 let goal = &mut new_state.goals[0];
@@ -524,14 +528,18 @@ impl ProverBackend for MizarBackend {
             },
             Tactic::Cases(_term) => {
                 if new_state.goals.is_empty() {
-                    return Ok(TacticResult::QED);
+                    return Ok(TacticResult::Error(
+                        "No goal to apply a tactic to".to_string(),
+                    ));
                 }
                 new_state.proof_script.push(tactic.clone());
                 Ok(TacticResult::Success(new_state))
             },
             Tactic::Assumption => {
                 if new_state.goals.is_empty() {
-                    return Ok(TacticResult::QED);
+                    return Ok(TacticResult::Error(
+                        "No goal to apply a tactic to".to_string(),
+                    ));
                 }
 
                 let goal = &new_state.goals[0];
@@ -551,7 +559,9 @@ impl ProverBackend for MizarBackend {
             },
             Tactic::Exact(term) => {
                 if new_state.goals.is_empty() {
-                    return Ok(TacticResult::QED);
+                    return Ok(TacticResult::Error(
+                        "No goal to apply a tactic to".to_string(),
+                    ));
                 }
 
                 // `term` is the statement ("thus P"), not a proof of it. Only the

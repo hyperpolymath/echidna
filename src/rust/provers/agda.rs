@@ -367,17 +367,12 @@ impl ProverBackend for AgdaBackend {
 
     async fn apply_tactic(&self, state: &ProofState, tactic: &Tactic) -> Result<TacticResult> {
         match tactic {
-            Tactic::Exact(_) => {
-                let mut new_state = state.clone();
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
-            },
+            // Agda never sees the term, so the goal stays open: closing it here
+            // would report a proof nobody checked.
+            Tactic::Exact(_) | Tactic::Reflexivity => Ok(TacticResult::Error(
+                "Agda: a tactic cannot close a goal without a check; verify the file instead"
+                    .to_string(),
+            )),
             Tactic::Intro(name) => {
                 let mut new_state = state.clone();
                 if let Some(goal) = new_state.goals.first_mut() {
@@ -390,17 +385,6 @@ impl ProverBackend for AgdaBackend {
                     });
                 }
                 Ok(TacticResult::Success(new_state))
-            },
-            Tactic::Reflexivity => {
-                let mut new_state = state.clone();
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
             },
             _ => Err(anyhow!("Tactic not supported in Agda")),
         }
@@ -844,5 +828,25 @@ mod tests {
         assert!(agda_refusal("-- TERMINATING, --type-in-type\nmodule A where").is_none());
         assert_eq!(module_name("-- x\nmodule A.B where\n"), Some("A.B"));
         assert_eq!(module_name("y : Set\n"), None);
+    }
+
+    /// No tactic is run here, so none may close a goal; the agent takes QED
+    /// for a proof.
+    #[tokio::test]
+    async fn verdict_an_unchecked_tactic_closes_nothing() {
+        let backend = AgdaBackend::new(ProverConfig::default());
+        let mut state = ProofState::default();
+        state.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("Void".to_string()),
+            hypotheses: vec![],
+        });
+        for tactic in [
+            Tactic::Reflexivity,
+            Tactic::Exact(Term::Const("nonsense".to_string())),
+        ] {
+            let result = backend.apply_tactic(&state, &tactic).await.unwrap();
+            assert!(matches!(result, TacticResult::Error(_)), "{tactic:?}");
+        }
     }
 }

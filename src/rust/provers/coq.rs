@@ -736,12 +736,11 @@ impl CoqBackend {
 
     /// Parse goals from SerAPI response
     fn parse_goals_response(&self, _resp: SExp) -> Result<Vec<Goal>> {
-        // Simplified goal parsing
-        // In a real implementation, this would parse the full S-expression
-        // structure returned by SerAPI
-
-        // For now, return a placeholder
-        Ok(vec![])
+        // SerAPI's S-expression reply is not read yet. "No goals" would claim a
+        // finished proof, so the honest answer is an error.
+        Err(anyhow!(
+            "Coq: reading the goals left by a tactic is not supported"
+        ))
     }
 
     /// Parse a Coq tactic string to universal Tactic
@@ -967,7 +966,10 @@ impl ProverBackend for CoqBackend {
         match self.exec_coq(&coq_cmd).await {
             Ok(_) => {
                 // Get new goals
-                let new_goals = self.get_goals().await.unwrap_or_default();
+                let new_goals = match self.get_goals().await {
+                    Ok(goals) => goals,
+                    Err(e) => return Ok(TacticResult::Error(e.to_string())),
+                };
 
                 let mut new_state = state.clone();
                 new_state.goals = new_goals.clone();
@@ -1377,5 +1379,14 @@ Qed.
             assert!(coq_refusal(source).is_some(), "{source}");
         }
         assert!(coq_refusal("Set Guard Checking.").is_none());
+    }
+
+    /// The reply was dropped and read as "no goals", so every tactic SerAPI
+    /// accepted finished the proof.
+    #[test]
+    fn verdict_unread_goals_are_not_no_goals() {
+        let backend = CoqBackend::new(ProverConfig::default());
+        let reply = SExp::list(vec![SExp::atom("Answer")]);
+        assert!(backend.parse_goals_response(reply).is_err());
     }
 }

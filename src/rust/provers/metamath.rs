@@ -434,7 +434,9 @@ impl ProverBackend for MetamathBackend {
         debug!("Applying tactic: {:?}", tactic);
 
         if state.goals.is_empty() {
-            return Ok(TacticResult::QED);
+            return Ok(TacticResult::Error(
+                "No goal to apply a tactic to".to_string(),
+            ));
         }
 
         // Metamath checks finished proofs only. A tactic names proof steps, but

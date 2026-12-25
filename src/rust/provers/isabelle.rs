@@ -463,7 +463,9 @@ impl IsabelleBackend {
 
     async fn execute_tactic(&self, state: &ProofState) -> Result<TacticResult> {
         if state.goals.is_empty() {
-            return Ok(TacticResult::QED);
+            return Ok(TacticResult::Error(
+                "No goal to apply a tactic to".to_string(),
+            ));
         }
         // A tactic has no Isabelle session to run in, so nothing can say that
         // it closed a goal.
@@ -597,7 +599,9 @@ impl ProverBackend for IsabelleBackend {
                     new_state.goals = vec![base_case, ind_case];
                     Ok(TacticResult::Success(new_state))
                 } else {
-                    Ok(TacticResult::QED)
+                    Ok(TacticResult::Error(
+                        "No goal to apply a tactic to".to_string(),
+                    ))
                 }
             },
             Tactic::Custom {

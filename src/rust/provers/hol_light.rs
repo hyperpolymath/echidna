@@ -608,7 +608,9 @@ impl ProverBackend for HolLightBackend {
         debug!("Applying tactic: {:?}", tactic);
 
         if state.goals.is_empty() {
-            return Ok(TacticResult::QED);
+            return Ok(TacticResult::Error(
+                "No goal to apply a tactic to".to_string(),
+            ));
         }
 
         let hol_tactic = self.tactic_to_hol(tactic)?;

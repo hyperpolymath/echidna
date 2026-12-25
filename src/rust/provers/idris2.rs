@@ -480,6 +480,16 @@ impl Idris2Backend {
         *counter += 1;
         id
     }
+
+    /// The answer to a tactic that would close a goal. Idris 2 never sees the
+    /// term, so the goal stays open: closing it here would report a proof
+    /// nobody checked.
+    fn unchecked_close() -> Result<TacticResult> {
+        Ok(TacticResult::Error(
+            "Idris 2: a tactic cannot close a goal without a check; verify the file instead"
+                .to_string(),
+        ))
+    }
 }
 
 #[async_trait]
@@ -640,18 +650,7 @@ impl ProverBackend for Idris2Backend {
 
     async fn apply_tactic(&self, state: &ProofState, tactic: &Tactic) -> Result<TacticResult> {
         match tactic {
-            Tactic::Exact(_term) => {
-                let mut new_state = state.clone();
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                    new_state.proof_script.push(tactic.clone());
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
-            },
+            Tactic::Exact(_term) => Self::unchecked_close(),
             Tactic::Intro(name) => {
                 let mut new_state = state.clone();
                 if let Some(goal) = new_state.goals.first_mut() {
@@ -677,8 +676,6 @@ impl ProverBackend for Idris2Backend {
                 Ok(TacticResult::Success(new_state))
             },
             Tactic::Apply(theorem_name) => {
-                let mut new_state = state.clone();
-
                 // Find the theorem
                 let theorem = state
                     .context
@@ -687,15 +684,7 @@ impl ProverBackend for Idris2Backend {
                     .find(|t| &t.name == theorem_name);
 
                 if theorem.is_some() {
-                    if !new_state.goals.is_empty() {
-                        new_state.goals.remove(0);
-                        new_state.proof_script.push(tactic.clone());
-                    }
-                    if new_state.goals.is_empty() {
-                        Ok(TacticResult::QED)
-                    } else {
-                        Ok(TacticResult::Success(new_state))
-                    }
+                    Self::unchecked_close()
                 } else {
                     Ok(TacticResult::Error(format!(
                         "Unknown theorem: {}",
@@ -703,29 +692,7 @@ impl ProverBackend for Idris2Backend {
                     )))
                 }
             },
-            Tactic::Reflexivity => {
-                let mut new_state = state.clone();
-                if let Some(goal) = new_state.goals.first() {
-                    // Check if goal is an equality that can be solved by Refl
-                    if let Term::App { func, args } = &goal.target {
-                        if let Term::Const(name) = func.as_ref() {
-                            if (name == "Equal" || name == "=" || name == "(=)") && args.len() >= 2
-                            {
-                                // Could check if args are equal here
-                            }
-                        }
-                    }
-                }
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                    new_state.proof_script.push(tactic.clone());
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
-            },
+            Tactic::Reflexivity => Self::unchecked_close(),
             Tactic::Cases(_scrutinee) => {
                 let mut new_state = state.clone();
                 // Generate case split - creates new goals for each constructor
@@ -750,25 +717,7 @@ impl ProverBackend for Idris2Backend {
                 new_state.proof_script.push(tactic.clone());
                 Ok(TacticResult::Success(new_state))
             },
-            Tactic::Assumption => {
-                let mut new_state = state.clone();
-                // Try to solve with a hypothesis
-                if let Some(goal) = new_state.goals.first() {
-                    for _hyp in &goal.hypotheses {
-                        // Check if hypothesis type matches goal
-                        // Simplified: would need proper unification
-                    }
-                }
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                    new_state.proof_script.push(tactic.clone());
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
-            },
+            Tactic::Assumption => Self::unchecked_close(),
             Tactic::Custom {
                 prover,
                 command,
@@ -780,17 +729,7 @@ impl ProverBackend for Idris2Backend {
 
                 // Handle Idris 2 specific tactics
                 match command.as_str() {
-                    "trivial" => {
-                        let mut new_state = state.clone();
-                        if !new_state.goals.is_empty() {
-                            new_state.goals.remove(0);
-                        }
-                        if new_state.goals.is_empty() {
-                            Ok(TacticResult::QED)
-                        } else {
-                            Ok(TacticResult::Success(new_state))
-                        }
-                    },
+                    "trivial" => Self::unchecked_close(),
                     "search" => {
                         // Auto-search for proof
                         let mut new_state = state.clone();
@@ -1385,5 +1324,25 @@ mod tests {
     fn verdict_holes_are_found_outside_comments() {
         assert!(idris2_refusal("x = (?rhs 1)").is_some());
         assert!(idris2_refusal("x = 1 -- really? ?maybe").is_none());
+    }
+
+    /// No tactic is run here, so none may close a goal; the agent takes QED
+    /// for a proof.
+    #[tokio::test]
+    async fn verdict_an_unchecked_tactic_closes_nothing() {
+        let backend = Idris2Backend::new(ProverConfig::default());
+        let mut state = ProofState::default();
+        state.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("Void".to_string()),
+            hypotheses: vec![],
+        });
+        for tactic in [
+            Tactic::Reflexivity,
+            Tactic::Exact(Term::Const("nonsense".to_string())),
+        ] {
+            let result = backend.apply_tactic(&state, &tactic).await.unwrap();
+            assert!(matches!(result, TacticResult::Error(_)), "{tactic:?}");
+        }
     }
 }
