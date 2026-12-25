@@ -8,6 +8,7 @@ use anyhow::Result;
 use axum::extract::State;
 use axum::Json;
 use echidna::dispatch::IntegrityCheck;
+use echidna::provers::smt_verdict::{script_verdict, ScriptVerdict};
 use echidna::ProverKind;
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument};
@@ -30,7 +31,8 @@ pub(super) async fn verify_handler(
 
         // A completed SMT query is not necessarily a discharged obligation.
         // Only unsat closes a query interpreted as the negated obligation.
-        let verified = raw.valid && discharged_smt_queries(&req.content, &raw.stdout);
+        let verified =
+            raw.valid && script_verdict(&req.content, &raw.stdout) == ScriptVerdict::Discharged;
         let goals_remaining = if verified { 0 } else { 1 };
         let outcome_str = if verified { "PROVED" } else { "NO_PROOF_FOUND" };
         return Ok(Json(VerifyResponse {
@@ -295,118 +297,6 @@ fn extract_smt_status(text: &str) -> Option<String> {
         .into_iter()
         .find(|status| statuses.contains(status))
         .map(str::to_owned)
-}
-
-fn discharged_smt_queries(source: &str, stdout: &str) -> bool {
-    let Some(commands) = smt_commands(source) else {
-        return false;
-    };
-    // Z3 emits echo strings without quotes. Never authenticate an echoed
-    // "unsat" as a solver answer, including echo+exit before a query.
-    if commands
-        .iter()
-        .any(|command| matches!(*command, "echo" | "exit"))
-    {
-        return false;
-    }
-    let queries = commands
-        .iter()
-        .filter(|command| matches!(**command, "check-sat" | "check-sat-assuming"))
-        .count();
-    let statuses: Vec<_> = stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| matches!(*line, "sat" | "unsat" | "unknown"))
-        .collect();
-    queries > 0 && statuses.len() == queries && statuses.iter().all(|status| *status == "unsat")
-}
-
-/// Read command names only; the real solver still validates SMT-LIB terms.
-/// Strings, quoted symbols and line comments cannot introduce commands.
-fn smt_commands(source: &str) -> Option<Vec<&str>> {
-    let bytes = source.as_bytes();
-    let mut commands = Vec::new();
-    let (mut index, mut depth) = (0, 0usize);
-    while index < bytes.len() {
-        match bytes[index] {
-            b';' => {
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-            },
-            b'"' | b'|' => {
-                if depth == 0 {
-                    return None;
-                }
-                let delimiter = bytes[index];
-                index += 1;
-                loop {
-                    if index == bytes.len() {
-                        return None;
-                    }
-                    if bytes[index] == delimiter {
-                        index += 1;
-                        if delimiter == b'"' && bytes.get(index) == Some(&b'"') {
-                            index += 1;
-                        } else {
-                            break;
-                        }
-                    } else {
-                        index += 1;
-                    }
-                }
-            },
-            b'(' => {
-                if depth == 0 {
-                    index += 1;
-                    // Whitespace and comments are legal before the command.
-                    loop {
-                        while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-                            index += 1;
-                        }
-                        if bytes.get(index) != Some(&b';') {
-                            break;
-                        }
-                        while index < bytes.len() && bytes[index] != b'\n' {
-                            index += 1;
-                        }
-                    }
-                    let start = index;
-                    while bytes
-                        .get(index)
-                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'-')
-                    {
-                        index += 1;
-                    }
-                    if index == start
-                        || !bytes
-                            .get(index)
-                            .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b')' | b';'))
-                    {
-                        return None;
-                    }
-                    commands.push(&source[start..index]);
-                } else {
-                    index += 1;
-                }
-                depth += 1;
-            },
-            b')' => {
-                depth = depth.checked_sub(1)?;
-                index += 1;
-            },
-            byte if byte.is_ascii_whitespace() => {
-                index += 1;
-            },
-            _ => {
-                if depth == 0 {
-                    return None;
-                }
-                index += 1;
-            },
-        }
-    }
-    (depth == 0).then_some(commands)
 }
 
 // ========== Request/Response Types ==========

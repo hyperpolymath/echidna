@@ -20,7 +20,8 @@
 //! installed, and `which`/`PATH` fallbacks cannot reach one that is.
 //!
 //! Environment: `ZIGZAG_SEED` (first seed), `ZIGZAG_ROUTES` (how many),
-//! `ZIGZAG_REPORT` (write the machine report there).
+//! `ZIGZAG_JOBS` (routes run at once), `ZIGZAG_REPORT` (write the machine
+//! report there).
 //!
 //! No grade is computed here (policy 5.3).
 #![cfg(target_os = "linux")]
@@ -193,9 +194,6 @@ impl Expr {
             Expr::Implies(a, b) => format!("(=> {} {})", a.smt(), b.smt()),
         }
     }
-    fn valid(&self) -> bool {
-        (0..8).all(|m| self.eval(m))
-    }
 }
 
 /// One SMT-LIB problem: one to three assertions over three Booleans.
@@ -216,9 +214,6 @@ impl Problem {
     }
     fn conj_unsat(&self) -> bool {
         (0..8).all(|m| !self.0.iter().all(|e| e.eval(m)))
-    }
-    fn all_valid(&self) -> bool {
-        self.0.iter().all(Expr::valid)
     }
 }
 
@@ -576,11 +571,8 @@ fn says_unsat(mode: Mode, unsat: bool) -> Option<bool> {
 
 /// The outcome echidna must report, given what the solver will say.
 ///
-/// Two readings of `(assert F)` are in force, and the model follows each
-/// backend's own: Z3's `check` proves each asserted formula valid by refuting
-/// its negation, while CVC5 and dReal send the text as it stands and count
-/// `unsat` as proved. `open_defect_smt_backends_read_the_same_text_oppositely`
-/// records that they disagree.
+/// A script is a refutation for every SMT backend: it asserts the negation of
+/// the claim, and `unsat` proves it.
 fn expected_outcome(p: P, bin: Binary, mode: Mode, f: &Problem) -> &'static str {
     if bin == Binary::Missing {
         return SYSTEM_ERROR;
@@ -595,13 +587,7 @@ fn expected_outcome(p: P, bin: Binary, mode: Mode, f: &Problem) -> &'static str 
     }
     let answer = |unsat| says_unsat(mode, unsat).unwrap_or(false);
     let proved = match p {
-        P::Z3 => {
-            if f.0.len() > 1 && answer(f.conj_unsat()) {
-                return INCONSISTENT;
-            }
-            answer(f.all_valid())
-        },
-        P::Cvc5 | P::DReal => answer(f.conj_unsat()),
+        P::Z3 | P::Cvc5 | P::DReal => answer(f.conj_unsat()),
         P::Idris2 => true,
     };
     if proved {
@@ -1820,7 +1806,7 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::new());
     std::thread::scope(|s| {
-        for _ in 0..3 {
+        for _ in 0..env("ZIGZAG_JOBS", 3) {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(item) = items.get(i) else { break };
@@ -2051,15 +2037,11 @@ fn zigzag_regressions_stay_fixed() {
     );
 }
 
-/// OPEN DEFECT, pinned so that a change to it is noticed: Z3 and CVC5 read
-/// the same SMT-LIB text in opposite senses. For `(assert F)`, Z3's `check`
-/// answers "is F valid?" while CVC5 (and dReal) answer "is F
-/// unsatisfiable?". So a Z3 + CVC5 cross-check of one text cannot agree on a
-/// proof: a valid F and an unsatisfiable F both end in disagreement. Which
-/// reading is right is the owner's ruling. When it is made, this test fails
-/// and `expected_outcome` changes with it.
+/// Z3 and CVC5 give one text one meaning, so a cross-check can agree on a
+/// proof. They used to read `(assert F)` in opposite senses, and no text could
+/// be proved by both.
 #[tokio::test]
-async fn open_defect_smt_backends_read_the_same_text_oppositely() {
+async fn smt_backends_read_the_same_text_the_same_way() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("bin")).unwrap();
     let (p, not_p) = (Expr::Var(0), Expr::Not(Box::new(Expr::Var(0))));
@@ -2067,17 +2049,18 @@ async fn open_defect_smt_backends_read_the_same_text_oppositely() {
     let absurd = Problem(vec![Expr::And(Box::new(p), Box::new(not_p))]);
     install_solvers(tmp.path());
     let d = dispatcher(tmp.path(), 0);
-    for (f, z3, cvc5) in [(valid, PROVED, NO_PROOF), (absurd, NO_PROOF, PROVED)] {
+    for (f, want) in [(valid, NO_PROOF), (absurd, PROVED)] {
         let text = f.text();
         let a = d.verify_proof(ProverKind::Z3, &text).await.unwrap();
         let b = d.verify_proof(ProverKind::CVC5, &text).await.unwrap();
-        assert_eq!(a.outcome.status_str(), z3, "{text}");
-        assert_eq!(b.outcome.status_str(), cvc5, "{text}");
+        assert_eq!(a.outcome.status_str(), want, "{text}");
+        assert_eq!(b.outcome.status_str(), want, "{text}");
         let both = d
             .verify_proof_cross_checked(ProverKind::Z3, &text, &[ProverKind::CVC5])
             .await
             .unwrap();
-        assert!(!both.verified && both.needs_review, "{both:?}");
+        assert_eq!(both.verified, want == PROVED, "{both:?}");
+        assert!(both.cross_checked && !both.needs_review, "{both:?}");
     }
 }
 
