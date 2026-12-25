@@ -553,6 +553,21 @@ impl<'a> PVSParser<'a> {
         Ok(self.input[start..self.position].to_string())
     }
 
+    /// A name, or an operator such as `<=` where PVS allows one as a name.
+    fn parse_name_or_operator(&mut self) -> Result<String> {
+        self.skip_whitespace_and_comments();
+        let operator: String = self
+            .remaining()
+            .chars()
+            .take_while(|c| "<>=+-*/".contains(*c))
+            .collect();
+        if operator.is_empty() {
+            return self.parse_identifier();
+        }
+        self.position += operator.len();
+        Ok(operator)
+    }
+
     fn parse_number(&mut self) -> Result<i64> {
         self.skip_whitespace_and_comments();
         let start = self.position;
@@ -1116,13 +1131,17 @@ impl<'a> PVSParser<'a> {
 
         self.expect_char('(')?;
         loop {
-            let name = self.parse_identifier()?;
+            // `l1, l2: list` gives both names the one type.
+            let mut names = vec![self.parse_identifier()?];
+            while self.try_consume(",") {
+                names.push(self.parse_identifier()?);
+            }
             self.expect_char(':')?;
             let var_type = self.parse_type()?;
-            bindings.push(PVSBinding {
+            bindings.extend(names.into_iter().map(|name| PVSBinding {
                 name,
-                var_type: Box::new(var_type),
-            });
+                var_type: Box::new(var_type.clone()),
+            }));
 
             if !self.try_consume(",") {
                 break;
@@ -1278,7 +1297,7 @@ impl<'a> PVSParser<'a> {
             self.consume_char();
             // Parse formal parameters
             while self.peek_char() != Some(']') {
-                let param_name = self.parse_identifier()?;
+                let param_name = self.parse_name_or_operator()?;
                 self.expect_char(':')?;
 
                 let kind = if self.try_consume("TYPE") {
@@ -1469,7 +1488,13 @@ impl<'a> PVSParser<'a> {
                 PVSExpr::Name("_".to_string())
             };
             let measure = if self.try_consume("MEASURE") {
-                Some(self.parse_expr()?)
+                let measure = self.parse_expr()?;
+                // `BY <<` names the well-founded order; PVS itself reads it
+                // from the source, so it is only stepped over here.
+                if self.try_consume("BY") {
+                    self.parse_name_or_operator()?;
+                }
+                Some(measure)
             } else {
                 None
             };

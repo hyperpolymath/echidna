@@ -12,8 +12,11 @@
 // - Tests that only exercise in-process data structures: NOT #[ignore]
 // - Tests that require a live prover binary installed: #[ignore]
 
+mod common;
+
 #[cfg(test)]
 mod stage1_integration {
+    use super::common;
     use anyhow::Result;
 
     use echidna::dispatch::{DispatchConfig, DispatchResult, ProverDispatcher};
@@ -152,27 +155,25 @@ mod stage1_integration {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // Test 4 — End-to-end Z3 mock (requires live z3 binary)
+    // Test 4 — End-to-end Z3 (skips without a z3 binary)
     // ─────────────────────────────────────────────────────────────────────────
 
-    /// Stage 1 Step 4: real dispatch pipeline exercised with a trivially
-    /// satisfiable SMT-LIB2 string.
-    ///
-    /// Marked `#[ignore]` because it requires a `z3` binary on `$PATH`.
-    /// Run with: `cargo test stage1_end_to_end_z3_mock -- --ignored`
-    #[ignore]
+    /// Stage 1 Step 4: the Z3 backend against a real `z3`. A script proves its
+    /// claim by refuting the negation, so `unsat` verifies and `sat` does not.
     #[tokio::test]
-    async fn stage1_end_to_end_z3_mock() -> Result<()> {
-        let prover = ProverFactory::create(ProverKind::Z3, ProverConfig::default())?;
-
-        // The simplest satisfiable SMT-LIB2 input
-        let smt2 = "(assert true)\n(check-sat)\n";
-        let state = prover.parse_string(smt2).await?;
-        let verified = prover.verify_proof(&state).await?;
-
-        println!("✓ Z3 end-to-end: verified={verified}");
-        // Z3 should confirm `true` is satisfiable
-        assert!(verified, "trivially satisfiable SMT-LIB2 should verify");
+    async fn stage1_end_to_end_z3() -> Result<()> {
+        if !common::is_prover_available(ProverKind::Z3) {
+            eprintln!("Skipping stage1_end_to_end_z3: z3 not on PATH");
+            return Ok(());
+        }
+        let prover =
+            ProverFactory::create(ProverKind::Z3, common::test_prover_config(ProverKind::Z3))?;
+        for (claim, proved) in [("false", true), ("true", false)] {
+            let state = prover
+                .parse_string(&format!("(assert {claim})\n(check-sat)\n"))
+                .await?;
+            assert_eq!(prover.verify_proof(&state).await?, proved, "assert {claim}");
+        }
 
         Ok(())
     }

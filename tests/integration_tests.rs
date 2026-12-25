@@ -446,10 +446,11 @@ mod export_tests {
         let state = common::simple_proof_state();
         let result = backend.export(&state).await;
 
-        // Export should succeed (may produce empty string if coqc is not fully
-        // configured, or Coq-formatted code if it is)
-        assert!(result.is_ok(), "Export failed: {:?}", result.err());
-        let _code = result?;
+        let code = result?;
+        assert!(
+            code.contains("Goal true."),
+            "the goal is missing from the export: {code}"
+        );
         Ok(())
     }
 }
@@ -473,20 +474,9 @@ mod error_tests {
         let invalid_content = "This is not valid Coq syntax!!!";
         let result = backend.parse_string(invalid_content).await;
 
-        // Backend may return Ok with empty goals or Err depending on whether
-        // coqc is installed and actually invoked. Either outcome is acceptable.
-        match result {
-            Ok(state) => {
-                // If parsing succeeded, the state should reflect the input was not meaningful
-                // (e.g. no goals extracted from invalid syntax)
-                assert!(
-                    state.goals.is_empty() || state.goals.len() <= 1,
-                    "Invalid syntax should not produce multiple meaningful goals"
-                );
-            },
-            Err(_) => {
-                // Error is the expected outcome for invalid syntax
-            },
+        // The parser is lenient, so the text may parse. Coq must then refuse it.
+        if let Ok(state) = result {
+            assert!(!backend.verify_proof(&state).await.unwrap_or(false));
         }
         Ok(())
     }

@@ -798,7 +798,11 @@ impl SmtParser {
                     self.next();
                     self.expect(")")?;
 
-                    for (idx, assertion) in assertions.iter().enumerate() {
+                    // Only the assertions new since the last query: copying
+                    // all of them each time makes a script of n queries
+                    // cost n squared goals.
+                    let known = state.goals.len();
+                    for (idx, assertion) in assertions.iter().enumerate().skip(known) {
                         state.goals.push(Goal {
                             id: format!("goal_{}", idx),
                             target: self.smt_to_term(assertion),

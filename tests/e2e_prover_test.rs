@@ -335,6 +335,10 @@ async fn e2e_z3_full_dispatch_workflow() -> Result<()> {
         "Single-prover dispatch should not set cross_checked"
     );
 
+    // x = x is satisfiable, so the script, read as a refutation, proves nothing.
+    assert_eq!(result.outcome.status_str(), "NO_PROOF_FOUND", "{result:?}");
+    assert!(!result.verified, "{result:?}");
+
     eprintln!(
         "E2E Z3: verified={}, trust={}, time={}ms, msg={}",
         result.verified, result.trust_level, result.proof_time_ms, result.message
@@ -367,21 +371,10 @@ async fn e2e_malformed_input_returns_error_not_panic() -> Result<()> {
     ];
 
     for input in malformed_inputs {
-        // The result may be Ok (verified=false) or Err — both are acceptable.
-        // What is NOT acceptable: a panic.
-        let result = dispatcher.verify_proof(ProverKind::Z3, input).await;
-        // We don't assert success; we just assert the call returns (no panic).
-        match result {
-            Ok(r) => eprintln!(
-                "E2E malformed[{}..]: Ok(verified={})",
-                input.chars().take(20).collect::<String>(),
-                r.verified
-            ),
-            Err(e) => eprintln!(
-                "E2E malformed[{}..]: Err({})",
-                input.chars().take(20).collect::<String>(),
-                e
-            ),
+        let shown: String = input.chars().take(20).collect();
+        if let Ok(r) = dispatcher.verify_proof(ProverKind::Z3, input).await {
+            assert!(!r.verified, "{shown:?}: {r:?}");
+            assert!(!r.outcome.is_proved(), "{shown:?}: {r:?}");
         }
     }
     Ok(())
@@ -407,24 +400,9 @@ async fn e2e_missing_binary_returns_error() -> Result<()> {
         let dispatcher = ProverDispatcher::new();
         let content = "theorem test : 1 = 1 := rfl";
 
-        let result = dispatcher.verify_proof(kind, content).await;
-
-        match result {
-            Ok(r) => {
-                // If it returns Ok, it must NOT claim the proof is verified
-                // (since the binary wasn't available to actually run)
-                eprintln!(
-                    "  {:?}: Ok(verified={}), acceptable if verified=false",
-                    kind, r.verified
-                );
-                // We do NOT assert verified=false here because some backends
-                // may return mock/stub results in CI — that's the backend's
-                // responsibility to handle. We just verify no panic.
-            },
-            Err(e) => {
-                eprintln!("  {:?}: Err({}) — expected when binary absent", kind, e);
-                // This is the expected case
-            },
+        if let Ok(r) = dispatcher.verify_proof(kind, content).await {
+            assert!(!r.verified, "{kind:?} was not run: {r:?}");
+            assert!(!r.outcome.is_proved(), "{kind:?} was not run: {r:?}");
         }
     }
     Ok(())
