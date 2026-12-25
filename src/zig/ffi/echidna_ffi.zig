@@ -95,8 +95,8 @@ pub const OwnedString = extern struct {
     len: usize,
     capacity: usize,
 
-    pub fn fromAllocated(allocator: Allocator, str: []const u8) !OwnedString {
-        const buf = try allocator.alloc(u8, str.len);
+    pub fn fromAllocated(alloc: Allocator, str: []const u8) !OwnedString {
+        const buf = try alloc.alloc(u8, str.len);
         @memcpy(buf, str);
         return .{
             .ptr = buf.ptr,
@@ -105,9 +105,9 @@ pub const OwnedString = extern struct {
         };
     }
 
-    pub fn deinit(self: *OwnedString, allocator: Allocator) void {
+    pub fn deinit(self: *OwnedString, alloc: Allocator) void {
         if (self.capacity > 0) {
-            allocator.free(self.ptr[0..self.capacity]);
+            alloc.free(self.ptr[0..self.capacity]);
         }
         self.* = .{ .ptr = undefined, .len = 0, .capacity = 0 };
     }
@@ -278,7 +278,7 @@ export fn echidna_prover_create(
 /// Destroy a prover instance.
 export fn echidna_prover_destroy(handle: ProverHandle) Status {
     const handle_id = @intFromPtr(handle);
-    if (prover_registry.remove(handle_id)) |_| {
+    if (prover_registry.remove(handle_id)) {
         return .Ok;
     }
     return .ErrorInvalidHandle;
