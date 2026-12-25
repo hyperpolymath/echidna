@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= CI/CD audit, 2026-12-25
+:toc:
+
+Scope: every file in `.github/workflows/` (37 workflows and `actions.lock`), read
+at `8d8e3af`, the head of `main`. Claims come from a run log, a run page, or a
+script run locally. Where neither was available the row says _not probed_.
+
+Tools used: actionlint 1.7.7 and shellcheck (no errors; only info, style and warning
+findings, none of which changes a verdict), mikefarah yq 4.55.1, Docker (standing in for
+Podman).
+
+== Headline
+
+* Six workflows are red on `main`. One is fixed by this branch; five need the
+  owner or another repository.
+* Several green checks cannot fail, or pass with nothing to check. Three are
+  fixed here.
+* The merge requirement is narrower than the workflows suggest. The rulesets
+  require eight contexts: `scan / gitleaks`, `scan / rust-secrets`,
+  `scan / shell-secrets`, `rust-ci / Cargo check + clippy + fmt`,
+  `rust-ci / Cargo test`, `rust-ci / Cargo audit (security)`,
+  `rust-ci / llvm-cov line coverage` and `CodeQL`. Not required:
+  `proven / verdict` (its own header calls it the one required check),
+  `CI/gate` (the Rust aggregator), MSRV, cargo-deny, rustdoc, `Proven lock
+  gate`, the proof jobs and the Idris2 ABI check.
+
+== Red on main
+
+[cols="2,5,4",options="header"]
+|===
+|Workflow |Root cause (evidence) |State and next step
+
+|Container Build Verification (weekly, `Tier-3 / acl2`)
+|The clone asked for tag `v8.7`; the tag is `8.7`. A fallback then built the
+default branch, which fails at `make` ("Remote branch v8.7 not found").
+|*Fixed here.* The builder stage builds in `debian:bookworm-slim`, proves a true
+theorem, rejects a false one, and stops on a wrong commit. The full
+`--target acl2` image was not built.
+
+|Security Scan (`startup_failure` since 2026-11-27)
+|Run annotation: `swatinem/rust-cache@d1527c8…` "is not allowed in
+hyperpolymath/echidna". The action is used by the reusable workflow in
+`panic-attack`.
+|*Owner.* Either allow `swatinem/rust-cache@*` (Settings, Actions, General,
+"Allow select actions"), or replace it in `panic-attack` with `actions/cache`
+and bump the pin here. The second adds no third-party action. Expect the dead
+`VERISIMDB_PAT` (HTTP 401, #310) to be the next failure.
+
+|GitHub Pages (`build`)
+|`ddraig: DDR0301 no non-draft Markdown pages in site`. `site/` holds AsciiDoc
+only; Ddraig reads Markdown only. The builder added this error on 2026-12-24.
+The last _green_ run (12-19) logged `Found 0 markdown file(s)` and published a
+5956-byte artifact, so the deployed site had no pages.
+|*Decision needed* (see below). Stays red. This branch only pins the builder.
+
+|Proven (`proven / unit-shell`, `proven / verdict`)
+|`scripts/ci/check-proven-coverage.sh` rejects 35 rows of `.proven/coverage.tsv`
+marked `planned` (DEBT C8). The check works as written.
+|*Owner.* Cover the IDs (tests, another lane), or remove the `planned` rows until
+their sweep; `.proven.toml [taxonomy]` already records planned dates. Do not
+mark them `covered` without a reference.
+
+|S4 Loop Closure (weekly)
+|`ghcr.io/hyperpolymath/verisimdb-api:latest: not found`. The same image pulled
+on 2026-12-14 (digest `sha256:f970a0bf…`) and not on 12-21.
+|*Owner.* In the package settings of `verisimdb-api`, restore or republish the
+image, or grant this repository read access. Then pin it by digest here.
+
+|Mirror to Git Forges
+|disroot, gitea, sourcehut: the approved fingerprint variable is empty (gitea
+also has no host). bitbucket: "You may not have access to this repository"
+for `hyperpolymath-dev/echidna`. GitLab, Codeberg and Radicle pass.
+|*Owner*, under Settings, Secrets and variables, Actions, Variables: set
+`DISROOT_SSH_FINGERPRINT`, `SOURCEHUT_SSH_FINGERPRINT`, `GITEA_HOST`,
+`GITEA_SSH_FINGERPRINT` from each forge's published fingerprint page (not from
+`ssh-keyscan`). In Bitbucket, create `hyperpolymath-dev/echidna` or add the
+deploy key with write access. Or set `<FORGE>_MIRROR_ENABLED` to `false` for a
+forge that is not wanted.
+|===
+
+== Checks that cannot fail, or pass on nothing
+
+[cols="3,6,3",options="header"]
+|===
+|Check |Proof |State
+
+|`just mvp-env` (MVP Smoke)
+|Recipe ended in `\|\| true`; with a script that exits 1, `just` returned 0.
+|Fixed here
+
+|Tier-3 image smoke and stub sentinel
+|The sentinel accepts `acl2: not found` and empty output. The HOL4 cell passed
+on 12-20 with empty version output.
+|Fixed here: each image must contain its prover
+
+|Dogfood: Groove manifest
+|Invalid JSON printed `::error` and exited 0.
+|Fixed here
+
+|Dogfood: invisible characters
+|A file with U+200B: warning, exit 0. Advisory by construction.
+|Open: decide whether to block
+
+|`rust-ci` line coverage (required)
+|`FLOOR: "0"`; 0 % passes. Measured on `main`: 69.53 %.
+|Open: set the floor (suggest 68)
+
+|Live Provers, T2 `hol-light`
+|`0 passed; 29 filtered out`: no such test exists, and the cell is green.
+|Open: remove the cell or add a test (other lane)
+
+|Live Provers, T2 and T3
+|A missing binary prints `SKIP` and returns Ok; `ECHIDNA_REQUIRE_LIVE_PROVER`
+is set only for T1. The `--version` calls in provisioning end in `\|\| true`.
+T3 `hol4`, `acl2`, `scip`, `imandra` install nothing by design.
+|Open: see experiment 1
+
+|`tests/s4_loop_closure.rs`
+|With no server: `2 passed`. CI is partly protected by the service health
+check.
+|Open (test file, other lane)
+
+|Mirror, GitLab push
+|`continue-on-error: true` in the shared workflow: a rejected push stays green.
+|Open (`standards`)
+
+|CodeQL (required)
+|Analyses `javascript-typescript` and `actions` only. No Rust.
+|Open: add `rust`
+
+|SLSA generator
+|Attests two files containing `artifact1` and `artifact2`.
+|Open: attest real artefacts or remove
+
+|`bridge-gate`
+|Runs only for `dependabot/` and `renovate/` branches; skipped otherwise. Not
+required.
+|Recorded
+
+|Label Triage, Labels
+|Swallow errors by design; automation, not gates.
+|Recorded
+|===
+
+The #416 allow-fail inventory is now empty: the checker reports 0
+`continue-on-error` units in this repository, and it rejects an unmarked one.
+
+== All workflows
+
+Result is the latest run seen. "T" is whether jobs set `timeout-minutes`
+("callee" means the reusable workflow sets them). Actions are referenced by tag
+and pinned through `actions.lock`; reusable workflows are pinned by full SHA.
+`perm` lists write permissions; "read" means none. Req = required by a ruleset.
+
+[cols="3,3,5,4,1,2,1,2",options="header"]
+|===
+|File |Trigger |What it checks |Can it fail? |T |perm |Req |Last
+
+|advisory-autofix |daily, manual |Opens fixes for dependency advisories |Automation; not probed |callee |issues |no |success
+|agda-meta-checker |push, PR, daily |Type-checks `meta-checker/`, receipts |Yes; no-op pass on unrelated PRs (says NOT APPLICABLE). Compiler not run here |yes |read |no |success
+|bridge-gate |PR (bot branches) |CVE bridge triage |Only on bot branches |yes |read |no |skipped
+|cargo-audit |PR, push, daily |`cargo audit` on both lockfiles |Yes (probed: missing tool exits 2) |yes |read |no (the rust-ci copy is) |success
+|cflite_batch |weekly |30 min fuzzing |Crash or build failure; not probed |yes |read |no |success
+|cflite_pr |PR |5 min fuzzing of changed code |Same; not probed |yes |read |no |success
+|chapel-ci |push, PR (paths) |Chapel library, Zig bridge, real link |Yes; not probed |yes |read |no |success
+|codeql |push, PR, monthly |CodeQL, JS and Actions |New alerts via the `CodeQL` check; no Rust |yes |security-events |yes |success
+|container-ci |push, PR (paths), weekly |Image build, reproducibility, solver pin; Tier-3 images |Yes; Tier-3 hole fixed here |yes |read |no |red (schedule)
+|dogfood-gate |PR, push |Manifests, K9, unicode, groove, eclexiaiser, banned runtimes |Manifests and `ban-npm` fail (probed); unicode cannot |yes |read |no |success
+|dogfood-proofs-ci |push, PR (paths) |Coq, Lean, Idris2, Agda corpora |Yes; not probed (proof lane) |yes |read |no |success
+|formal-verification |push, PR (paths), manual |Invariant tests; Creusot only by hand |Tests yes; *no automatic formal verification* |yes |read |no |success
+|generator-generic-ossf-slsa3-publish |release, manual |SLSA provenance |Attests placeholders |partly |id-token, contents |no |failure (2026-08-02)
+|ghcr-publish |release, manual |Publishes images |Yes; not probed |yes |packages, id-token, attestations |no |success (1 run)
+|governance |push, PR, manual |Estate policy bundle |Yes; the live Actions-policy job is not evaluated (`HYPATIA_SCAN_PAT` not supplied, per its log), so it could not see the allowlist block |callee |read |no |success
+|hypatia-scan |push, PR, weekly |Hypatia scan and baseline |Baseline gate blocks; "critical issues" step is advisory |callee |security-events |no |success
+|idris2-abi-ci |push (paths), PR |Idris2 ABI, fixtures, banned patterns |Yes; not probed (no idris2). It does not look for holes (`?name`); untested |yes |read |no |success
+|label-triage |issues, manual |Labels new issues |Never, by design |yes |issues |no |success
+|labels |monthly, push, manual |Syncs labels |Only if every change fails |yes |issues |no |success
+|live-provers |push, PR, nightly, weekly |Prover `--version` reachability |T1 yes; T2 and T3 skip when absent |yes |read |no |success
+|mirror |push, manual |Pushes to six forges and Radicle |Yes, except the GitLab push |callee |read |no |red
+|mvp-smoke |push, PR |Gate self-tests, build, `list-provers` |Fixed here |yes |read |no |success
+|pages |push, manual |Builds and deploys the site |Now yes; passed empty before |yes |deploy job only (fixed here) |no |red
+|proof-safety |push, PR |Accept and reject proofs through the service |Yes; not probed (tests lane) |yes |read |no |success
+|proven-lock-gate |push, PR, merge queue |Judges `actions.lock` |Yes, fails closed by construction; not probed |yes |read |no |success
+|proven |push, PR, merge queue |Estate test umbrella |Yes (probed coverage check both ways) |callee |read |no |red
+|rust-ci |push, PR |check, clippy, fmt, test, doc, MSRV, deny, audit, coverage |Yes, except the coverage floor |yes |read |4 jobs |success
+|s4-loop |weekly, manual |VeriSimDB round trip |Image and health yes; tests skip |yes |read |no |red (schedule)
+|scorecard |daily, manual |OpenSSF Scorecard to code scanning |Tool failures only; no score threshold |callee |security-events, id-token |no |success
+|secret-scanner |push, PR |gitleaks, Rust and shell secrets |Yes; not probed |callee |read |3 jobs |success
+|security-scan |push, weekly, manual |panic-attack scan |Never starts. Caller leaves `fail_on_severity: none`, so *findings would not fail it either* |callee |read |no |startup_failure
+|server-boot-gate |push, PR |Boots server, probes four routes |Yes; not probed |yes |read |no |success
+|spark-theatre-gate |push, PR |SPARK proof claims |T1 hard; T2 warning only (`enforce_zero_contract: false`) |callee |read |no |success
+|static-analysis-gate |push, PR |panic-attack, Hypatia, CVE bridge |Critical findings and missing receipts fail (probed) |yes |read |no |success
+|verification-proofs-cron |weekly, PR (paths) |Isabelle corpus |Yes; not probed (proof lane) |yes |read |no |success
+|workflow-linter |push, PR (paths) |Policy regressions, allow-fail dates |Yes (probed) |yes |read |no |success
+|zig-ffi-ci |push, PR |`zig fmt`, tests, adapter purity |Yes; not probed |yes |read |no |success
+|===
+
+`actions.lock` was not edited. `gh actions-lock` is not installed in the audit
+session, and no action reference changed. Its entry for `security-scan.yml` is
+empty, unlike the other reusable callers; it was also empty while the scan was
+green, so this is not the present failure.
+
+== Decisions, with options
+
+=== Pages
+
+. *Convert the six `site/` pages to Markdown* (recommended). Smallest and most
+  dependable; the builder is already pinned. Cost: the site leaves AsciiDoc.
+. *Teach Ddraig AsciiDoc.* The most complete fix, keeps one authoring format,
+  and helps every consumer; it is real parser work in `ddraig-ssg`.
+. *Different path:* stop building a site here and publish only the playground,
+  with an explicit landing page, until the content has an owner (`docs-site/`
+  is already unbuilt, DEBT D12).
+
+Most elegant and correct: 2, then 1, then 3. Most dependable and secure: 1,
+then 3, then 2.
+
+Rejected: pinning the older builder, which turns Pages green by publishing an
+empty site.
+
+=== Security Scan
+
+. *Replace `rust-cache` with `actions/cache` in `panic-attack`* (recommended):
+  most correct and most secure, one fewer third-party action for every consumer.
+. *Allow `swatinem/rust-cache@*` here:* one settings change, quickest; it widens
+  what any workflow in this repository may run.
+. *Different path:* publish the scanner as a released, checksummed binary, so
+  consumers build nothing and cache nothing.
+
+=== Making gates non-vacuous
+
+The recurring trope is a two-valued verdict where three are needed: pass, fail,
+*not run*. It is the same property the trust pipeline claims for proofs. A
+candidate worth a proof-route experiment: model a gate as
+`Verdict = Pass \| Fail \| NotRun`, require that the aggregate is `Pass` only if
+every input is `Pass`, and require each gate to carry a rejected fixture (a
+witness that `Fail` is reachable), as `scripts/abi-fixtures.sh` already does for
+the ABI.
+
+Proposed experiments, before committing to the larger work:
+
+. Set `ECHIDNA_REQUIRE_LIVE_PROVER=1` for the T2 cells that install a prover,
+  dispatch once, and count the cells that turn red. That number is the current
+  false-green rate.
+. List negative controls for the eight required contexts and time one run of
+  each. Adopt a manifest only if the cost stays under a few minutes per PR.
+
+== Beyond this repository
+
+Keep these on an estate list:
+
+* `panic-attack`: third-party `rust-cache` blocks allowlisted consumers.
+* `standards`: GitLab mirror push is `continue-on-error`; live Actions policy
+  job passes unevaluated without an Admin credential.
+* `ddraig-ssg`: AsciiDoc support; consumers should pin a SHA.
+* `verisimdb`: image publication and visibility.
+* `proven-cicd-and-workflows`: whether `planned` should be a legal coverage
+  status with an expiry, as allow-fail units have.
+* Every repository with `\|\| true` in a `just` recipe that CI calls.
