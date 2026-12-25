@@ -22,11 +22,10 @@
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// UPPAAL timed automata model checker backend
@@ -126,45 +125,27 @@ impl UppaalBackend {
         queries
     }
 
-    /// Parse verifyta verification output to determine success or failure
-    ///
-    /// verifyta outputs "-- Property is satisfied." or
-    /// "-- Property is NOT satisfied." for each query.
+    /// Verdict of a `verifyta` run: every formula must be satisfied.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let mut found_result = false;
+        verifyta_verdict(output, &[])
+    }
 
-        for line in output.lines() {
-            let trimmed = line.trim();
-
-            // Property satisfied
-            if trimmed.contains("Property is satisfied")
-                || trimmed.contains("-- Formula is satisfied")
-            {
-                found_result = true;
-            }
-
-            // Property not satisfied
-            if trimmed.contains("Property is NOT satisfied")
-                || trimmed.contains("NOT satisfied")
-                || trimmed.contains("Formula is NOT satisfied")
-            {
-                return Ok(false);
-            }
-
-            // Syntax error or invalid model
-            if trimmed.contains("syntax error") || trimmed.contains("Parse error") {
-                return Err(anyhow!("UPPAAL error: {}", trimmed));
-            }
+    /// Run `verifyta` and read the verdict.
+    async fn run_verifyta(&self, model: &Path, queries: Option<&Path>) -> Result<bool> {
+        let mut cmd = Command::new(&self.config.executable);
+        cmd.arg(model).args(queries);
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout),
+            cmd.kill_on_drop(true).output(),
+        )
+        .await
+        .map_err(|_| anyhow!("UPPAAL timed out after {} seconds", self.config.timeout))?
+        .context("Failed to execute verifyta")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("UPPAAL", &output)?;
         }
-
-        if found_result {
-            Ok(true)
-        } else {
-            Err(anyhow!(
-                "UPPAAL inconclusive: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
-        }
+        Ok(proved)
     }
 
     /// Parse UPPAAL XML model to extract templates, locations,
@@ -220,6 +201,34 @@ impl UppaalBackend {
 
         Ok(state)
     }
+}
+
+/// Verdict of `verifyta` output, shared with the Stratego backend: proved
+/// when every formula it started on is satisfied. `also_proved` lists further
+/// lines that settle a formula. `Formula MAY be satisfied` and statistical
+/// estimates settle nothing.
+pub(super) fn verifyta_verdict(output: &str, also_proved: &[&str]) -> Result<bool> {
+    let mut started = 0;
+    let mut proved = 0;
+    for line in output.lines().map(str::trim) {
+        if line.starts_with("Verifying formula") || line.starts_with("Verifying property") {
+            started += 1;
+        } else if matches!(
+            line,
+            "-- Property is satisfied." | "-- Formula is satisfied."
+        ) || also_proved.contains(&line)
+        {
+            proved += 1;
+        } else if line.contains("NOT satisfied") || line.starts_with("Unrealizable") {
+            return Ok(false);
+        } else if line.contains("syntax error") || line.contains("Parse error") {
+            return Err(anyhow!("UPPAAL error: {}", line));
+        }
+    }
+    if proved == 0 || proved < started {
+        return Err(anyhow!("UPPAAL inconclusive: {}", verdict::excerpt(output)));
+    }
+    Ok(true)
 }
 
 #[async_trait]
@@ -333,28 +342,35 @@ impl ProverBackend for UppaalBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| anyhow!("UPPAAL timed out after {} seconds", self.config.timeout))?
-            .context("Failed to execute verifyta")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+            return self.run_verifyta(Path::new(path), None).await;
         }
-        let xml_code =
-            if let Some(src) = state.metadata.get("uppaal_source").and_then(|v| v.as_str()) {
-                src.to_string()
-            } else {
-                self.to_uppaal_xml(state)?
-            };
+        let xml_code = if state.metadata.contains_key("uppaal_source") {
+            let source = verdict::required_source("UPPAAL", state, "uppaal_source")?;
+            // The query file replaces the queries inside the model, so it must
+            // hold all of them; the line-based parser can miss some.
+            let formulas = source
+                .split("<formula>")
+                .skip(1)
+                .filter(|f| {
+                    f.split("</formula>")
+                        .next()
+                        .is_some_and(|f| !f.trim().is_empty())
+                })
+                .count();
+            if formulas > state.goals.len() {
+                return Err(anyhow!(
+                    "UPPAAL: the model has {} queries but only {} were read; put each <formula> on its own line",
+                    formulas,
+                    state.goals.len()
+                ));
+            }
+            source.to_string()
+        } else {
+            self.to_uppaal_xml(state)?
+        };
+        if state.goals.is_empty() {
+            return Err(anyhow!("UPPAAL: there is no query to verify"));
+        }
         let query_code = self.to_query_file(state);
 
         // Write model and queries to temporary files
@@ -362,33 +378,13 @@ impl ProverBackend for UppaalBackend {
             tempfile::tempdir().context("Failed to create temporary directory for UPPAAL")?;
         let xml_file = tmp_dir.path().join("model.xml");
         let query_file = tmp_dir.path().join("queries.q");
-
         tokio::fs::write(&xml_file, &xml_code)
             .await
             .context("Failed to write temporary UPPAAL XML file")?;
         tokio::fs::write(&query_file, &query_code)
             .await
             .context("Failed to write temporary UPPAAL query file")?;
-
-        // Run verifyta on the model with queries
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            Command::new(&self.config.executable)
-                .arg(&xml_file)
-                .arg(&query_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .map_err(|_| anyhow!("UPPAAL timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute verifyta")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        self.parse_result(&combined)
+        self.run_verifyta(&xml_file, Some(&query_file)).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -587,5 +583,35 @@ mod tests {
 
         let state = backend.parse_string("").await.unwrap();
         assert!(state.goals.is_empty());
+    }
+
+    /// `verifyta` prints `Verifying formula N at line M` and then one verdict
+    /// line per query (UPPAAL documentation; the prover is not freely
+    /// downloadable, so this was not run against it).
+    #[test]
+    fn verdict_every_formula_must_be_satisfied() {
+        let backend = UppaalBackend::new(ProverConfig::default());
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved(
+            "Verifying formula 1 at line 1\n -- Formula is satisfied.\nVerifying formula 2 at line 2\n -- Formula is satisfied.\n"
+        ));
+        for refuted in [
+            "Verifying formula 1 at line 1\n -- Formula is satisfied.\nVerifying formula 2 at line 2\n -- Formula is NOT satisfied.\n",
+            "Verifying formula 1 at line 1\n -- Formula is satisfied.\nVerifying formula 2 at line 2\n -- Formula MAY be satisfied.\n",
+            "Verifying formula 1 at line 1\n -- Formula is satisfied.\nVerifying formula 2 at line 2\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    #[tokio::test]
+    async fn verdict_a_query_the_parser_missed_is_refused() {
+        let backend = UppaalBackend::new(ProverConfig::default());
+        let state = backend
+            .parse_string("<nta>\n<formula>A[] true</formula>\n<query><formula>A[] false</formula></query>\n</nta>")
+            .await
+            .unwrap();
+        let error = backend.verify_proof(&state).await.unwrap_err().to_string();
+        assert!(error.contains("2 queries"), "{error}");
     }
 }

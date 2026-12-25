@@ -19,11 +19,10 @@
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// SPIN model checker backend
@@ -97,35 +96,77 @@ impl SpinBackend {
         Ok(promela)
     }
 
-    /// Parse SPIN verification output to determine success or failure
+    /// Verdict of a `spin -run`: proved when the verifier searched the whole
+    /// state space and reported `errors: 0`.
     ///
-    /// SPIN reports "errors: 0" when verification succeeds.
-    /// Any non-zero error count or the presence of "error" markers
-    /// indicates a counterexample was found.
+    /// `spin -run` exits 0 whatever the verifier found. The count is read from
+    /// the `State-vector ..., errors: N` line, not from text a model can hold.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        // Check for successful verification
-        if output.contains("errors: 0") {
-            return Ok(true);
+        let mut clean = false;
+        for line in output.lines().map(str::trim) {
+            let count = line.strip_prefix("errors: ").or_else(|| {
+                line.strip_prefix("State-vector ")
+                    .and_then(|l| l.split_once(", errors: "))
+                    .map(|(_, n)| n)
+            });
+            match count {
+                Some("0") => clean = true,
+                Some(_) => return Ok(false),
+                None => {},
+            }
         }
-
-        // Check for explicit failure markers
-        if output.contains("assertion violated")
-            || output.contains("errors: ")
-            || output.contains("pan: invalid end state")
-        {
-            return Ok(false);
+        if !clean {
+            return Err(anyhow!(
+                "SPIN inconclusive or error: {}",
+                verdict::excerpt(output)
+            ));
         }
-
-        // Check for acceptance cycle (LTL violation)
-        if output.contains("acceptance cycle") {
-            return Ok(false);
+        // The search stopped early: depth bound or memory.
+        if let Some(line) = output.lines().map(str::trim).find(|l| {
+            l.starts_with("error: ")
+                || l.starts_with("Warning: Search not completed")
+                || l.starts_with("pan: reached -DMEMLIM")
+                || l.starts_with("pan: out of memory")
+        }) {
+            return Err(anyhow!("SPIN did not complete the search: {}", line));
         }
+        if output.contains("only one claim is used in a verification run") {
+            return Err(anyhow!(
+                "SPIN checked only one of the model's ltl formulae; state one per model"
+            ));
+        }
+        Ok(true)
+    }
 
-        // If SPIN completed without errors marker, treat as inconclusive
-        Err(anyhow!(
-            "SPIN inconclusive or error: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ))
+    /// Run SPIN's verifier on a model and read the verdict.
+    async fn run_model(&self, model: &Path) -> Result<bool> {
+        // SPIN writes `pan.c` and `pan` to the current directory and runs
+        // them, so two runs that share a directory can swap verifiers.
+        let work_dir =
+            tempfile::tempdir().context("Failed to create working directory for SPIN")?;
+        let model = std::path::absolute(model).context("SPIN: model path")?;
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout + 10),
+            Command::new(&self.config.executable)
+                .arg("-run")
+                .arg(&model)
+                .current_dir(work_dir.path())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "SPIN verification timed out after {} seconds",
+                self.config.timeout
+            )
+        })?
+        .context("Failed to execute SPIN")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("SPIN", &output)?;
+        }
+        Ok(proved)
     }
 
     /// Parse Promela source to extract proctype names, channel declarations,
@@ -298,35 +339,39 @@ impl ProverBackend for SpinBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 10),
-                Command::new(&self.config.executable)
-                    .arg("-run")
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "SPIN verification timed out after {} seconds",
-                    self.config.timeout
-                )
-            })?
-            .context("Failed to execute SPIN")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+        if state.goals.is_empty() {
+            return Err(anyhow!(
+                "SPIN: the model has no assertion and no ltl formula to verify"
+            ));
         }
-        let promela_code =
-            if let Some(src) = state.metadata.get("spin_source").and_then(|v| v.as_str()) {
-                src.to_string()
-            } else {
-                self.to_promela(state)?
-            };
+        // With an ltl formula SPIN checks assertions only while the formula's
+        // automaton can still move, so one run does not settle both.
+        let has_ltl = state.goals.iter().any(|g| g.id.starts_with("ltl_"));
+        let has_assert = state.goals.iter().any(|g| g.id.starts_with("assert_"));
+        if has_ltl && has_assert {
+            return Err(anyhow!(
+                "SPIN: the model has both assertions and an ltl formula; verify them separately"
+            ));
+        }
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            return self.run_model(Path::new(path)).await;
+        }
+        let promela_code = if state.metadata.contains_key("spin_source") {
+            verdict::required_source("SPIN", state, "spin_source")?.to_string()
+        } else {
+            let model = self.to_promela(state)?;
+            // Next to a raw process the goals are exported as comments only.
+            if state
+                .goals
+                .iter()
+                .any(|g| !model.contains(&format!("    assert({});\n", g.target)))
+            {
+                return Err(anyhow!(
+                    "SPIN: the goals cannot be stated beside a raw process; put them in the model"
+                ));
+            }
+            model
+        };
 
         // Write Promela to a temporary file (spin -run requires a file)
         let tmp_dir =
@@ -335,33 +380,7 @@ impl ProverBackend for SpinBackend {
         tokio::fs::write(&tmp_file, &promela_code)
             .await
             .context("Failed to write temporary Promela file")?;
-
-        // Run spin -run which generates, compiles, and runs the verifier
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
-            Command::new(&self.config.executable)
-                .arg("-run")
-                .arg(&tmp_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "SPIN verification timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to execute SPIN")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // Combine stdout and stderr for parsing (SPIN uses both)
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        self.parse_result(&combined)
+        self.run_model(&tmp_file).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -635,5 +654,69 @@ ltl p1 { []<> ready }
 
         let tactics = backend.suggest_tactics(&state, 2).await.unwrap();
         assert_eq!(tactics.len(), 2);
+    }
+
+    /// Output copied from real runs of SPIN 6.5.2.
+    #[test]
+    fn verdict_needs_a_complete_search_without_errors() {
+        let backend = SpinBackend::new(ProverConfig::default());
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved("State-vector 20 byte, depth reached 3, errors: 0\n"));
+        for refuted in [
+            "pan:1: assertion violated (x==2) (at depth 0)\nWarning: Search not completed\nState-vector 16 byte, depth reached 0, errors: 1\n",
+            "State-vector 20 byte, depth reached 3, errors: 10\n",
+            // `spin -run -m5`: the search was cut off.
+            "error: max search depth too small\nState-vector 24 byte, depth reached 4, errors: 0\n",
+            // Two ltl formulae, one checked.
+            "State-vector 20 byte, depth reached 3, errors: 0\n  the model contains 2 never claims: b, a\n  only one claim is used in a verification run\n",
+            "spin: s.pml:1, Error: undeclared variable: foo\tsaw 'an identifier' near 'bar'\n",
+            "printf(\"errors: 0\")\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    /// Against the real SPIN; skipped where it is not installed.
+    #[tokio::test]
+    async fn verdict_real_spin() {
+        let backend = SpinBackend::new(ProverConfig {
+            executable: PathBuf::from("spin"),
+            timeout: 30,
+            ..Default::default()
+        });
+        const P: &str = "bool p; active proctype q(){ do :: p=true :: p=false od }\n";
+        for (source, want) in [
+            ("init { int x=1; assert(x==1) }".to_string(), true),
+            ("init { int x=1; assert(x==2) }".to_string(), false),
+            (format!("{P}ltl a {{ [](p||!p) }}\n"), true),
+            (format!("{P}ltl b {{ []<>p }}\n"), false),
+            (
+                format!("{P}ltl a {{ [](p||!p) }}\nltl b {{ []<>p }}\n"),
+                false,
+            ),
+            (P.to_string(), false),
+        ] {
+            let state = backend.parse_string(&source).await.unwrap();
+            match backend.verify_proof(&state).await {
+                Err(e) if format!("{e:#}").contains("No such file") => {
+                    eprintln!("spin not installed, skipping");
+                    return;
+                },
+                answer => assert_eq!(answer.unwrap_or(false), want, "{source}"),
+            }
+        }
+        // Goals that the export would leave in a comment.
+        let mut state = ProofState::default();
+        state.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("1 == 2".to_string()),
+            hypotheses: vec![],
+        });
+        assert!(!backend.verify_proof(&state).await.unwrap());
+        state
+            .context
+            .axioms
+            .push("active proctype q(){ skip }".to_string());
+        assert!(backend.verify_proof(&state).await.is_err());
     }
 }

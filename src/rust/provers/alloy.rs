@@ -22,11 +22,10 @@
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Alloy relational model finder backend
@@ -92,44 +91,90 @@ impl AlloyBackend {
         Ok(als)
     }
 
-    /// Parse Alloy Analyzer output to determine success or failure
+    /// Verdict of an Alloy run: proved (within the scope) when at least one
+    /// `check` ran and none has a counterexample.
     ///
-    /// Alloy reports "No counterexample found" when an assertion holds
-    /// within the given scope, or "Counterexample found" when it fails.
+    /// Reads the table `alloy exec` prints, `00. check ok  0  UNSAT`, and the
+    /// sentences of the Analyzer window. A `run` command states no obligation,
+    /// so its result never counts as a proof.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        // Check for no counterexample (assertion holds within scope)
-        if output.contains("No counterexample found")
-            || output.contains("no counterexample")
-            || output.contains("0 counterexample")
-        {
-            return Ok(true);
+        let mut checks = 0;
+        for line in output.lines().map(str::trim) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let numbered = words.first().is_some_and(|w| {
+                w.strip_suffix('.')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            });
+            if numbered && words.get(1) == Some(&"check") {
+                match words.last() {
+                    Some(&"UNSAT") => checks += 1,
+                    Some(&"SAT") => return Ok(false),
+                    _ => return Err(anyhow!("Alloy did not settle a check: {}", line)),
+                }
+            } else if line.starts_with("No counterexample found") {
+                checks += 1;
+            } else if line.starts_with("Counterexample found") || line.starts_with("Instance found")
+            {
+                return Ok(false);
+            } else if line.contains("Syntax error") || line.contains("Type error") {
+                return Err(anyhow!("Alloy error: {}", verdict::excerpt(output)));
+            }
         }
-
-        // Check for counterexample found (assertion violated)
-        if output.contains("Counterexample found")
-            || output.contains("counterexample found")
-            || output.contains("Instance found")
-        {
-            return Ok(false);
-        }
-
-        // Check for unsatisfiable (no instance exists)
-        if output.contains("No instance found") || output.contains("Unsatisfiable") {
-            return Ok(true);
-        }
-
-        // Check for error
-        if output.contains("Syntax error") || output.contains("Type error") {
+        if checks == 0 {
             return Err(anyhow!(
-                "Alloy error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                "Alloy inconclusive, no check was reported: {}",
+                verdict::excerpt(output)
             ));
         }
+        Ok(true)
+    }
 
-        Err(anyhow!(
-            "Alloy inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ))
+    /// Run every command of an Alloy model and read the verdict.
+    async fn run_model(&self, model: &Path) -> Result<bool> {
+        // `alloy exec` writes its solutions to a directory; `-f` lets it use
+        // one that exists.
+        let solutions = tempfile::tempdir().context("Alloy: output directory")?;
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout),
+            Command::new(&self.config.executable)
+                .args(["exec", "-f", "-o"])
+                .arg(solutions.path())
+                .arg(model)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| anyhow!("Alloy timed out after {} seconds", self.config.timeout))?
+        .context("Failed to execute Alloy")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("Alloy", &output)?;
+        }
+        Ok(proved)
+    }
+
+    /// Refuse a model that asserts something no `check` command covers:
+    /// Alloy runs commands, not assertions.
+    fn require_checked_assertions(state: &ProofState) -> Result<()> {
+        let names = |prefix: &str| -> Vec<String> {
+            state
+                .goals
+                .iter()
+                .filter(|g| g.id.starts_with(prefix))
+                .filter_map(|g| {
+                    g.target
+                        .to_string()
+                        .split(|c: char| c.is_whitespace() || c == '{')
+                        .next()
+                        .map(str::to_string)
+                })
+                .collect()
+        };
+        let checked = names("check_");
+        match names("assert_").iter().find(|a| !checked.contains(a)) {
+            Some(name) => Err(anyhow!("Alloy: no `check` command covers assertion {name}")),
+            None => Ok(()),
+        }
     }
 
     /// Parse Alloy source to extract signatures, facts, predicates,
@@ -305,57 +350,26 @@ impl ProverBackend for AlloyBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         // Prefer the original .als source; `to_alloy(state)` round-trips
         // through the generic Term IR and cannot reconstruct real models.
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| anyhow!("Alloy timed out after {} seconds", self.config.timeout))?
-            .context("Failed to execute Alloy")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+        let has_source = state.metadata.contains_key("alloy_source");
+        if has_source {
+            Self::require_checked_assertions(state)?;
         }
-
-        let alloy_code =
-            if let Some(src) = state.metadata.get("alloy_source").and_then(|v| v.as_str()) {
-                src.to_string()
-            } else {
-                self.to_alloy(state)?
-            };
-
-        // Write Alloy to a temporary file
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            return self.run_model(Path::new(path)).await;
+        }
+        let alloy_code = if has_source {
+            verdict::required_source("Alloy", state, "alloy_source")?.to_string()
+        } else {
+            // Every goal gets its own `check` command.
+            self.to_alloy(state)?
+        };
         let tmp_dir =
             tempfile::tempdir().context("Failed to create temporary directory for Alloy")?;
         let tmp_file = tmp_dir.path().join("model.als");
         tokio::fs::write(&tmp_file, &alloy_code)
             .await
             .context("Failed to write temporary Alloy file")?;
-
-        // Run Alloy Analyzer in command-line mode
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            Command::new(&self.config.executable)
-                .arg(&tmp_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .map_err(|_| anyhow!("Alloy timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute Alloy")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        self.parse_result(&combined)
+        self.run_model(&tmp_file).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -495,8 +509,9 @@ check NoSelfLoop for 5
         let config = ProverConfig::default();
         let backend = AlloyBackend::new(config);
 
+        // The answer to a `run` command: no assertion was checked.
         let output = "Unsatisfiable. No instance found.\n";
-        assert!(backend.parse_result(output).unwrap());
+        assert!(backend.parse_result(output).is_err());
     }
 
     #[test]
@@ -561,5 +576,66 @@ check NoSelfLoop for 5
 
         let tactics = backend.suggest_tactics(&state, 3).await.unwrap();
         assert_eq!(tactics.len(), 3);
+    }
+
+    /// Table lines from real runs of `alloy exec` 6.2.0; sentences from the
+    /// Analyzer window, as in the tests above.
+    #[test]
+    fn verdict_every_check_must_hold() {
+        let backend = AlloyBackend::new(ProverConfig::default());
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved("00. check ok                       0       UNSAT\n"));
+        assert!(proved(
+            "00. check ok   0       UNSAT\n01. run   run$2  0    1/1     SAT\n"
+        ));
+        for refuted in [
+            "00. check ok   0       UNSAT\n01. check bad  0    1/1     SAT\n",
+            "00. run   Default                  0       UNSAT\n",
+            "00. run   Default                  0    1/1     SAT\n",
+            "No counterexample found. Assertion may be valid.\nCounterexample found. Assertion is invalid.\n",
+            "No instance found. Predicate may be inconsistent.\n",
+            "10 counterexamples found\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    #[tokio::test]
+    async fn verdict_an_unchecked_assertion_is_refused() {
+        let backend = AlloyBackend::new(ProverConfig::default());
+        let state = backend
+            .parse_string("sig A {}\nassert ok { no none }\nassert bad { no A }\ncheck ok for 3\n")
+            .await
+            .unwrap();
+        let error = backend.verify_proof(&state).await.unwrap_err().to_string();
+        assert!(error.contains("bad"), "{error}");
+    }
+
+    /// Against the real Alloy; skipped where it is not installed.
+    #[tokio::test]
+    async fn verdict_real_alloy() {
+        let backend = AlloyBackend::new(ProverConfig {
+            executable: PathBuf::from("alloy"),
+            timeout: 60,
+            ..Default::default()
+        });
+        const OK: &str = "sig A { r: lone A }\nassert ok { all a: A | lone a.r }\ncheck ok for 3\n";
+        for (source, want) in [
+            (OK.to_string(), true),
+            (
+                format!("{OK}assert bad {{ no A }}\ncheck bad for 3\n"),
+                false,
+            ),
+            ("sig A {}\nrun { some A } for 3\n".to_string(), false),
+        ] {
+            let state = backend.parse_string(&source).await.unwrap();
+            match backend.verify_proof(&state).await {
+                Err(e) if format!("{e:#}").contains("No such file") => {
+                    eprintln!("alloy not installed, skipping");
+                    return;
+                },
+                answer => assert_eq!(answer.unwrap_or(false), want, "{source}"),
+            }
+        }
     }
 }

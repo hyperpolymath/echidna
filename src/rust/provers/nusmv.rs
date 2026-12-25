@@ -21,11 +21,10 @@
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// NuSMV / nuXmv symbolic model checker backend
@@ -107,41 +106,56 @@ impl NuSMVBackend {
         Ok(smv)
     }
 
-    /// Parse NuSMV verification output to determine success or failure
+    /// Verdict of a NuSMV/nuXmv run: every specification must be reported
+    /// `-- ... is true`.
     ///
-    /// NuSMV reports "is true" for satisfied properties and "is false"
-    /// for violated properties, along with counterexample traces.
+    /// NuSMV exits 0 whether or not a specification holds. When a model has
+    /// no initial or no fair state it says so and reports even `AG FALSE` as
+    /// true, so such a run proves nothing.
     fn parse_result(&self, output: &str) -> Result<bool> {
         let mut found_result = false;
-
-        for line in output.lines() {
-            let trimmed = line.trim();
-
-            // Property verified successfully
-            if trimmed.contains("is true") {
-                found_result = true;
-                // Continue checking — all properties must pass
+        let mut vacuous = false;
+        for line in output.lines().map(str::trim) {
+            if line.starts_with("--") {
+                if line.ends_with("is false") {
+                    return Ok(false);
+                }
+                found_result |= line.ends_with("is true");
             }
-
-            // Property violated (counterexample found)
-            if trimmed.contains("is false") {
-                return Ok(false);
+            if line.starts_with("***") && line.contains("error") {
+                return Err(anyhow!("NuSMV error: {}", line));
             }
-
-            // Error in specification
-            if trimmed.starts_with("***") && trimmed.contains("error") {
-                return Err(anyhow!("NuSMV error: {}", trimmed));
-            }
+            vacuous |= line.contains("states set of the finite state machine is empty");
         }
-
+        if vacuous {
+            return Err(anyhow!(
+                "NuSMV: the model has no initial or no fair state, so every property holds vacuously"
+            ));
+        }
         if found_result {
             Ok(true)
         } else {
-            Err(anyhow!(
-                "NuSMV inconclusive: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
+            Err(anyhow!("NuSMV inconclusive: {}", verdict::excerpt(output)))
         }
+    }
+
+    /// Run NuSMV on a model file and read the verdict.
+    async fn run_model(&self, model: &Path) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout),
+            Command::new(&self.config.executable)
+                .arg(model)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| anyhow!("NuSMV timed out after {} seconds", self.config.timeout))?
+        .context("Failed to execute NuSMV")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("NuSMV", &output)?;
+        }
+        Ok(proved)
     }
 
     /// Parse SMV source to extract module definitions, variable declarations,
@@ -314,28 +328,14 @@ impl ProverBackend for NuSMVBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| anyhow!("NuSMV timed out after {} seconds", self.config.timeout))?
-            .context("Failed to execute NuSMV")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+            return self.run_model(Path::new(path)).await;
         }
-        let smv_code =
-            if let Some(src) = state.metadata.get("nusmv_source").and_then(|v| v.as_str()) {
-                src.to_string()
-            } else {
-                self.to_smv(state)?
-            };
+        let smv_code = if state.metadata.contains_key("nusmv_source") {
+            verdict::required_source("NuSMV", state, "nusmv_source")?.to_string()
+        } else {
+            // Every goal becomes its own specification.
+            self.to_smv(state)?
+        };
 
         // Write SMV to a temporary file (nuXmv requires a file)
         let tmp_dir =
@@ -344,25 +344,7 @@ impl ProverBackend for NuSMVBackend {
         tokio::fs::write(&tmp_file, &smv_code)
             .await
             .context("Failed to write temporary SMV file")?;
-
-        // Run NuSMV/nuXmv on the file
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            Command::new(&self.config.executable)
-                .arg(&tmp_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .map_err(|_| anyhow!("NuSMV timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute NuSMV")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        self.parse_result(&combined)
+        self.run_model(&tmp_file).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -550,5 +532,55 @@ MODULE main
 
         let tactics = backend.suggest_tactics(&state, 2).await.unwrap();
         assert_eq!(tactics.len(), 2);
+    }
+
+    /// Output copied from real runs of NuSMV 2.6.0.
+    #[test]
+    fn verdict_every_specification_must_hold() {
+        let backend = NuSMVBackend::new(ProverConfig::default());
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved(
+            "-- specification AG p  is true\n-- specification  G p  is true\n"
+        ));
+        for refuted in [
+            "-- specification AG p  is true\n-- specification AG q = ok  is false\n-- as demonstrated by the following execution sequence\n",
+            // A model with no fair state satisfies everything.
+            "********   WARNING   ********\nFair states set of the finite state machine is empty.\nThis might make results of model checking not trustable.\n******** END WARNING ********\n-- specification AG FALSE  is true\n",
+            "TYPE ERROR file e.smv: line 4 : undefined identifier 'zz'\nERROR: Property \"AG zz \" is not correct or not well typed.\n",
+            "the answer is true\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    /// Against the real NuSMV; skipped where it is not installed.
+    #[tokio::test]
+    async fn verdict_real_nusmv() {
+        let backend = NuSMVBackend::new(ProverConfig {
+            executable: PathBuf::from("NuSMV"),
+            timeout: 30,
+            ..Default::default()
+        });
+        const MODEL: &str =
+            "MODULE main\nVAR p : boolean;\nASSIGN init(p) := TRUE; next(p) := TRUE;\n";
+        for (source, want) in [
+            (format!("{MODEL}CTLSPEC AG p\n"), true),
+            (format!("{MODEL}CTLSPEC AG p\nCTLSPEC AG !p\n"), false),
+            (MODEL.to_string(), false),
+            (
+                "MODULE main\nVAR p : boolean;\nTRANS p & next(p) & !next(p)\nCTLSPEC AG FALSE\n"
+                    .to_string(),
+                false,
+            ),
+        ] {
+            let state = backend.parse_string(&source).await.unwrap();
+            match backend.verify_proof(&state).await {
+                Err(e) if format!("{e:#}").contains("No such file") => {
+                    eprintln!("NuSMV not installed, skipping");
+                    return;
+                },
+                answer => assert_eq!(answer.unwrap_or(false), want, "{source}"),
+            }
+        }
     }
 }

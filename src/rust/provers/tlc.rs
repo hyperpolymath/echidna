@@ -21,11 +21,10 @@
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// TLC TLA+ model checker backend
@@ -104,43 +103,96 @@ impl TLCBackend {
         cfg
     }
 
-    /// Parse TLC verification output to determine success or failure
+    /// Verdict of a TLC run.
     ///
-    /// TLC reports "Model checking completed. No error has been found."
-    /// on success, and "Error:" followed by a violation trace on failure.
+    /// `PrintT("...")` shows its string in quotes, so a whole-line match is
+    /// enough to keep a specification from printing the success line.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        // Check for successful completion
-        if output.contains("Model checking completed. No error has been found") {
+        for line in output.lines().map(str::trim) {
+            let line = line.strip_prefix("Error: ").unwrap_or(line);
+            if ((line.starts_with("Invariant ") || line.starts_with("Action property "))
+                && line.contains(" is violated"))
+                || line.starts_with("Temporal properties were violated")
+                || line.starts_with("Deadlock reached")
+                || (line.starts_with("The invariant of ") && line.ends_with("is equal to FALSE"))
+            {
+                return Ok(false);
+            }
+        }
+        if output
+            .lines()
+            .any(|l| l.trim().starts_with("Error:") || l.contains("TLC threw"))
+        {
+            return Err(anyhow!("TLC error: {}", verdict::excerpt(output)));
+        }
+        if verdict::has_line(output, "Model checking completed. No error has been found.") {
             return Ok(true);
         }
+        Err(anyhow!("TLC inconclusive: {}", verdict::excerpt(output)))
+    }
 
-        // Check for invariant violation
-        if output.contains("Invariant") && output.contains("is violated") {
-            return Ok(false);
+    /// Run TLC and read the verdict. Without `cfg` TLC reads the
+    /// configuration next to the module.
+    async fn run_tlc(&self, module: &Path, cfg: Option<&Path>) -> Result<bool> {
+        let mut cmd = Command::new(&self.config.executable);
+        cmd.arg(module);
+        if let Some(cfg) = cfg {
+            cmd.arg("-config").arg(cfg);
         }
-
-        // Check for temporal property violation
-        if output.contains("Temporal properties were violated") {
-            return Ok(false);
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout),
+            cmd.kill_on_drop(true).output(),
+        )
+        .await
+        .map_err(|_| anyhow!("TLC timed out after {} seconds", self.config.timeout))?
+        .context("Failed to execute TLC")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("TLC", &output)?;
         }
+        Ok(proved)
+    }
 
-        // Check for deadlock
-        if output.contains("Deadlock reached") {
-            return Ok(false);
+    /// The invariants and properties a TLC configuration names.
+    fn checked_names(cfg: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut checking = false;
+        for word in cfg
+            .lines()
+            .flat_map(|l| l.split("\\*").next().unwrap_or("").split_whitespace())
+        {
+            match word {
+                "INVARIANT" | "INVARIANTS" | "PROPERTY" | "PROPERTIES" => checking = true,
+                "SPECIFICATION" | "INIT" | "NEXT" | "CONSTANT" | "CONSTANTS" | "CONSTRAINT"
+                | "CONSTRAINTS" | "ACTION_CONSTRAINT" | "ACTION_CONSTRAINTS" | "SYMMETRY"
+                | "VIEW" | "CHECK_DEADLOCK" | "POSTCONDITION" | "ALIAS" => checking = false,
+                name if checking => names.push(name.to_string()),
+                _ => {},
+            }
         }
+        names
+    }
 
-        // Check for generic error
-        if output.contains("Error:") || output.contains("TLC threw") {
+    /// Refuse a run whose verdict would not be about the module's theorems.
+    /// TLC never checks a `THEOREM`; it checks what the configuration names.
+    fn require_checked_theorems(state: &ProofState, cfg: &str) -> Result<()> {
+        let checked = Self::checked_names(cfg);
+        if checked.is_empty() {
             return Err(anyhow!(
-                "TLC error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                "TLC: the configuration names no INVARIANT or PROPERTY, so nothing is checked"
             ));
         }
-
-        Err(anyhow!(
-            "TLC inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ))
+        for goal in &state.goals {
+            let text = goal.target.to_string();
+            let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+            if !words.any(|w| checked.iter().any(|n| n == w)) {
+                return Err(anyhow!(
+                    "TLC: the configuration checks nothing that THEOREM {} mentions",
+                    text
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Parse TLA+ source to extract operator definitions, variables,
@@ -306,26 +358,17 @@ impl ProverBackend for TLCBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         // Prefer the original .tla file — `to_tla(state)` is lossy.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| anyhow!("TLC timed out after {} seconds", self.config.timeout))?
-            .context("Failed to execute TLC")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+            let cfg = super::bounded_read_proof_file(Path::new(path).with_extension("cfg"))
+                .await
+                .context("TLC: the module needs a configuration (.cfg) next to it")?;
+            Self::require_checked_theorems(state, &cfg)?;
+            return self.run_tlc(Path::new(path), None).await;
         }
-
-        let tla_code = if let Some(src) = state.metadata.get("tlc_source").and_then(|v| v.as_str())
-        {
-            src.to_string()
+        if state.goals.is_empty() {
+            return Err(anyhow!("TLC: there is no property to check"));
+        }
+        let tla_code = if state.metadata.contains_key("tlc_source") {
+            verdict::required_source("TLC", state, "tlc_source")?.to_string()
         } else {
             self.to_tla(state)?
         };
@@ -336,34 +379,13 @@ impl ProverBackend for TLCBackend {
             tempfile::tempdir().context("Failed to create temporary directory for TLC")?;
         let tla_file = tmp_dir.path().join("EchidnaModel.tla");
         let cfg_file = tmp_dir.path().join("EchidnaModel.cfg");
-
         tokio::fs::write(&tla_file, &tla_code)
             .await
             .context("Failed to write temporary TLA+ file")?;
         tokio::fs::write(&cfg_file, &cfg_code)
             .await
             .context("Failed to write temporary TLC config file")?;
-
-        // Run TLC on the specification
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            Command::new(&self.config.executable)
-                .arg(&tla_file)
-                .arg("-config")
-                .arg(&cfg_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .map_err(|_| anyhow!("TLC timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute TLC")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        self.parse_result(&combined)
+        self.run_tlc(&tla_file, Some(&cfg_file)).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -518,5 +540,79 @@ THEOREM Spec => []<>(counter > 10)
         let cfg = backend.to_cfg(&state);
         assert!(cfg.contains("INVARIANT inv_0"));
         assert!(cfg.contains("PROPERTY prop_0"));
+    }
+
+    /// Output copied from real runs of TLC (tla2tools 1.8.0).
+    #[test]
+    fn verdict_a_printed_string_is_not_a_verdict() {
+        let backend = TLCBackend::new(ProverConfig::default());
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        const OK: &str = "Model checking completed. No error has been found.";
+        assert!(proved(&format!("{OK}\n  Estimates of the probability\n")));
+        for refuted in [
+            // ASSUME PrintT("Model checking completed. ...")
+            format!("\"{OK}\"\nError: Invariant Bad is violated.\nError: The behavior up to this point is:\n"),
+            format!("\"{OK}\"\nFinished in 00s\n"),
+            "Error: The invariant of g is equal to FALSE\n".to_string(),
+        ] {
+            assert!(!proved(&refuted), "{refuted}");
+        }
+    }
+
+    #[tokio::test]
+    async fn verdict_a_theorem_tlc_does_not_check_is_refused() {
+        // Real TLC prints "No error has been found" and exits 0 for this
+        // module with an empty configuration.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("A.tla");
+        std::fs::write(&path, "---- MODULE A ----\nTHEOREM 1 = 2\n====\n").unwrap();
+        std::fs::write(dir.path().join("A.cfg"), "").unwrap();
+        let backend = TLCBackend::new(ProverConfig::default());
+        let state = backend.parse_file(path).await.unwrap();
+        let error = backend.verify_proof(&state).await.unwrap_err().to_string();
+        assert!(error.contains("nothing is checked"), "{error}");
+
+        let mut state = ProofState::default();
+        state.goals.push(Goal {
+            id: "t".to_string(),
+            target: Term::Const("Spec => []TypeOK".to_string()),
+            hypotheses: vec![],
+        });
+        assert!(TLCBackend::require_checked_theorems(&state, "INVARIANT TypeOK\n").is_ok());
+        assert!(TLCBackend::require_checked_theorems(&state, "INVARIANT Other\n").is_err());
+        assert!(TLCBackend::require_checked_theorems(&state, "INIT TypeOK\n").is_err());
+    }
+
+    /// Against the real TLC; skipped where it is not installed.
+    #[tokio::test]
+    async fn verdict_real_tlc() {
+        let backend = TLCBackend::new(ProverConfig {
+            executable: PathBuf::from("tlc2"),
+            timeout: 60,
+            ..Default::default()
+        });
+        for (cfg, want) in [
+            ("INIT Init\nNEXT Next\nINVARIANT Inv\n", true),
+            ("INIT Init\nNEXT Next\nINVARIANT Bad\n", false),
+            ("INIT Init\nNEXT Next\nINVARIANTS Inv Bad\n", false),
+            ("INIT Init\nNEXT Next\n", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("M.tla");
+            std::fs::write(
+                &path,
+                "---- MODULE M ----\nEXTENDS Naturals, TLC\nVARIABLE x\nInit == x = 0\nNext == x' = (x + 1) % 3\nInv == x < 3\nBad == x < 2\nASSUME PrintT(\"Model checking completed. No error has been found.\")\n====\n",
+            )
+            .unwrap();
+            std::fs::write(dir.path().join("M.cfg"), cfg).unwrap();
+            let state = backend.parse_file(path).await.unwrap();
+            match backend.verify_proof(&state).await {
+                Err(e) if format!("{e:#}").contains("No such file") => {
+                    eprintln!("tlc2 not installed, skipping");
+                    return;
+                },
+                answer => assert_eq!(answer.unwrap_or(false), want, "{cfg}"),
+            }
+        }
     }
 }

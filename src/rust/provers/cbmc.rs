@@ -18,11 +18,10 @@
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Default unwind bound for CBMC bounded model checking
@@ -98,32 +97,71 @@ impl CBMCBackend {
         Ok(source)
     }
 
-    /// Parse CBMC output to determine verification result
+    /// Verdict of a CBMC run.
     ///
-    /// CBMC reports "VERIFICATION SUCCESSFUL" when all assertions hold
-    /// within the given unwind bound. "VERIFICATION FAILED" indicates
-    /// a counterexample was found.
+    /// The description of a `__CPROVER_assert` is free text that CBMC repeats
+    /// in its result table, so only a whole verdict line counts. CBMC also
+    /// answers `VERIFICATION SUCCESSFUL` for a program that asserts nothing,
+    /// which proves nothing.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("VERIFICATION SUCCESSFUL") {
-            return Ok(true);
-        }
-
-        if output.contains("VERIFICATION FAILED") {
+        if verdict::has_line(output, "VERIFICATION FAILED") {
             return Ok(false);
         }
-
-        // Check for specific CBMC error patterns
-        if output.contains("PARSING ERROR") || output.contains("CONVERSION ERROR") {
+        if !verdict::has_line(output, "VERIFICATION SUCCESSFUL") {
             return Err(anyhow!(
-                "CBMC input error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                "CBMC inconclusive or error: {}",
+                verdict::excerpt(output)
             ));
         }
+        // `** 0 of N failed (...)`
+        let checked = output.lines().any(|l| {
+            l.trim()
+                .strip_prefix("** 0 of ")
+                .and_then(|rest| rest.split_once(" failed"))
+                .and_then(|(n, _)| n.parse::<u64>().ok())
+                .is_some_and(|n| n > 0)
+        });
+        // `[main.unwind.0] line 1 unwinding assertion loop 0: SUCCESS` is
+        // CBMC's own check, not one the program states.
+        let mut results = output
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix('[')?.split_once(']'))
+            .map(|(property, _)| property)
+            .peekable();
+        let only_unwinding = results.peek().is_some() && results.all(|p| p.contains(".unwind."));
+        if !checked || only_unwinding {
+            return Err(anyhow!("CBMC found no assertion to check in the program"));
+        }
+        Ok(true)
+    }
 
-        Err(anyhow!(
-            "CBMC inconclusive or error: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ))
+    /// Run CBMC on a C file and read the verdict.
+    async fn run_cbmc(&self, program: &Path, unwind: u32) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout + 10),
+            Command::new(&self.config.executable)
+                .arg("--unwind")
+                .arg(format!("{}", unwind))
+                // Without this a loop longer than the bound is cut short and
+                // assertions behind it hold vacuously. CBMC warns about it.
+                .arg("--unwinding-assertions")
+                .arg(program)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "CBMC verification timed out after {} seconds",
+                self.config.timeout
+            )
+        })?
+        .context("Failed to execute CBMC")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("CBMC", &output)?;
+        }
+        Ok(proved)
     }
 
     /// Parse C source to extract __CPROVER_assert and __CPROVER_assume
@@ -342,33 +380,10 @@ impl ProverBackend for CBMCBackend {
         // Prefer the original .c source — `to_c_source(state)` round-trips
         // through the generic Term IR and silently mangles anything real.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 10),
-                Command::new(&self.config.executable)
-                    .arg("--unwind")
-                    .arg(format!("{}", unwind))
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "CBMC verification timed out after {} seconds",
-                    self.config.timeout
-                )
-            })?
-            .context("Failed to execute CBMC")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+            return self.run_cbmc(Path::new(path), unwind).await;
         }
-
-        let c_source = if let Some(src) = state.metadata.get("cbmc_source").and_then(|v| v.as_str())
-        {
-            src.to_string()
+        let c_source = if state.metadata.contains_key("cbmc_source") {
+            verdict::required_source("CBMC", state, "cbmc_source")?.to_string()
         } else {
             self.to_c_source(state)?
         };
@@ -380,34 +395,7 @@ impl ProverBackend for CBMCBackend {
         tokio::fs::write(&tmp_file, &c_source)
             .await
             .context("Failed to write temporary C file")?;
-
-        // Run cbmc with unwind bound
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
-            Command::new(&self.config.executable)
-                .arg("--unwind")
-                .arg(format!("{}", unwind))
-                .arg(&tmp_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "CBMC verification timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to execute CBMC")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // Combine stdout and stderr for parsing
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        self.parse_result(&combined)
+        self.run_cbmc(&tmp_file, unwind).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -646,5 +634,76 @@ void foo() {
 
         let tactics = backend.suggest_tactics(&state, 1).await.unwrap();
         assert_eq!(tactics.len(), 1);
+    }
+
+    /// Output copied from real runs of CBMC 5.95.1.
+    #[test]
+    fn verdict_only_the_verdict_line_counts() {
+        let backend = CBMCBackend::new(ProverConfig::default());
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved(
+            "a.c function main\n[main.assertion.1] line 1 a: SUCCESS\n\n** 0 of 1 failed (1 iterations)\nVERIFICATION SUCCESSFUL\n"
+        ));
+        for refuted in [
+            // The assertion's own description is the verdict text.
+            "[main.assertion.1] line 1 VERIFICATION SUCCESSFUL: FAILURE\n\n** 1 of 1 failed (2 iterations)\nVERIFICATION FAILED\n",
+            // A program without assertions.
+            "Generated 0 VCC(s), 0 remaining after simplification\nVERIFICATION SUCCESSFUL\n",
+            "[main.unwind.0] line 1 unwinding assertion loop 0: SUCCESS\n\n** 0 of 1 failed (1 iterations)\nVERIFICATION SUCCESSFUL\n",
+            "file bad.c line 1 function main: syntax error before '{'\nPARSING ERROR\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    /// Against the real CBMC; skipped where it is not installed.
+    #[tokio::test]
+    async fn verdict_real_cbmc() {
+        let backend = CBMCBackend::new(ProverConfig {
+            executable: PathBuf::from("cbmc"),
+            timeout: 30,
+            ..Default::default()
+        });
+        if backend.version().await.is_err() {
+            eprintln!("cbmc not installed, skipping");
+            return;
+        }
+        for (source, want) in [
+            (
+                "int main(){int x; __CPROVER_assume(x>0); __CPROVER_assert(x>0,\"a\");}",
+                true,
+            ),
+            (
+                "int main(){int x; __CPROVER_assert(x>0,\"VERIFICATION SUCCESSFUL\");}",
+                false,
+            ),
+            (
+                "int main(){int x; __CPROVER_assert(1,\"a\"); __CPROVER_assert(x>0,\"b\");}",
+                false,
+            ),
+            // The loop outlives the bound: the false assertion is never reached.
+            (
+                "int main(){for(int i=0;i<100000;i++); __CPROVER_assert(0,\"a\");}",
+                false,
+            ),
+            ("int main(){return 0;}", false),
+        ] {
+            let state = backend.parse_string(source).await.unwrap();
+            let proved = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(proved, want, "{source}");
+        }
+        // A state without source: one true and one false goal.
+        let mut state = ProofState::default();
+        assert!(!backend.verify_proof(&state).await.unwrap_or(false));
+        for (id, target) in [("a", "1 == 1"), ("b", "1 == 2")] {
+            state.goals.push(Goal {
+                id: id.to_string(),
+                target: Term::Const(target.to_string()),
+                hypotheses: vec![],
+            });
+        }
+        assert!(!backend.verify_proof(&state).await.unwrap());
+        state.goals.truncate(1);
+        assert!(backend.verify_proof(&state).await.unwrap());
     }
 }

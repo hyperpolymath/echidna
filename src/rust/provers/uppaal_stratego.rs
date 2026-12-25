@@ -12,14 +12,12 @@
 
 #![allow(dead_code)]
 
-use anyhow::Context;
-use anyhow::Result;
+use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
 
 /// UPPAAL Stratego strategy synthesis backend
@@ -34,29 +32,35 @@ impl UppaalStrategoBackend {
         UppaalStrategoBackend { config }
     }
 
-    /// Parse UPPAAL Stratego output to determine success or failure
-    ///
-    /// Success: "Strategy found", "Property is satisfied", or "-- Formula is satisfied".
-    /// Failure: "Unrealizable" or "Property is NOT satisfied".
+    /// Parse UPPAAL Stratego output: every formula must be satisfied (or a
+    /// strategy found) and none refuted.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        for line in output.lines() {
-            let trimmed = line.trim();
+        super::uppaal::verifyta_verdict(output, &["Strategy found"])
+    }
 
-            // Success markers
-            if trimmed.contains("Strategy found")
-                || trimmed.contains("Property is satisfied")
-                || trimmed.contains("-- Formula is satisfied")
-            {
-                return Ok(true);
-            }
-
-            // Failure markers
-            if trimmed.contains("Unrealizable") || trimmed.contains("Property is NOT satisfied") {
-                return Ok(false);
-            }
+    /// Run Stratego on a model and read the verdict.
+    async fn run_model(&self, model: &Path) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout),
+            Command::new(&self.config.executable)
+                .arg("-q")
+                .arg(model)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "UPPAAL Stratego timed out after {} seconds",
+                self.config.timeout
+            )
+        })?
+        .context("Failed to run UPPAAL Stratego")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("UPPAAL Stratego", &output)?;
         }
-
-        Ok(false)
+        Ok(proved)
     }
 }
 
@@ -78,18 +82,21 @@ impl ProverBackend for UppaalStrategoBackend {
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
-        self.parse_string(&content).await
+        let mut state = self.parse_string(&content).await?;
+        state.metadata.insert(
+            "source_path".to_string(),
+            serde_json::Value::String(path.to_string_lossy().into_owned()),
+        );
+        Ok(state)
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let temp_path = "/tmp/echidna_stratego.xml";
-        tokio::fs::write(temp_path, content).await?;
-        Ok(ProofState {
-            goals: vec![],
-            context: crate::core::Context::default(),
-            proof_script: vec![],
-            metadata: std::collections::HashMap::new(),
-        })
+        let mut state = ProofState::default();
+        state.metadata.insert(
+            "stratego_source".to_string(),
+            serde_json::Value::String(content.to_string()),
+        );
+        Ok(state)
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -99,32 +106,18 @@ impl ProverBackend for UppaalStrategoBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if state.proof_script.is_empty() {
-            return Ok(false);
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            return self.run_model(Path::new(path)).await;
         }
-        let content = state
-            .proof_script
-            .iter()
-            .map(|t| format!("{:?}", t))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let temp_path = "/tmp/echidna_stratego.xml";
-        tokio::fs::write(temp_path, &content).await?;
-
-        let output = Command::new(&self.config.executable)
-            .arg("-q")
-            .arg(temp_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
+        // There is no export from the generic IR: only the original model,
+        // with its queries, can be checked.
+        let source = verdict::required_source("UPPAAL Stratego", state, "stratego_source")?;
+        let tmp_dir = tempfile::tempdir().context("UPPAAL Stratego: temporary directory")?;
+        let model = tmp_dir.path().join("model.xml");
+        tokio::fs::write(&model, source)
             .await
-            .context("Failed to run UPPAAL Stratego")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        self.parse_result(&combined)
+            .context("UPPAAL Stratego: writing model")?;
+        self.run_model(&model).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -212,5 +205,45 @@ mod tests {
         let backend = UppaalStrategoBackend::new(config);
         let output = "Unrealizable\n";
         assert!(!backend.parse_result(output).unwrap());
+    }
+
+    /// Per-query verdict lines as `verifyta` documents them; not run against
+    /// the real prover.
+    #[test]
+    fn verdict_one_strategy_does_not_settle_the_other_queries() {
+        let backend = UppaalStrategoBackend::new(ProverConfig::default());
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved(
+            "Verifying formula 1 at line 1\n -- Formula is satisfied.\n"
+        ));
+        for refuted in [
+            "Verifying formula 1 at line 1\n -- Formula is satisfied.\nVerifying formula 2 at line 2\n -- Formula is NOT satisfied.\n",
+            "Strategy found\nUnrealizable\n",
+            "No Strategy found\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    /// The model given is the model checked, and a failed run is no proof.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_checks_the_given_model_and_exit_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("verifyta");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\n[ \"$1\" = -q ] || exit 64\necho ' -- Formula is satisfied.'\ngrep -q good \"$2\"\n",
+        );
+        let backend = UppaalStrategoBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        let good = backend.parse_string("<nta>good</nta>").await.unwrap();
+        assert!(backend.verify_proof(&good).await.unwrap());
+        let bad = backend.parse_string("<nta>bad</nta>").await.unwrap();
+        assert!(backend.verify_proof(&bad).await.is_err());
+        assert!(backend.verify_proof(&ProofState::default()).await.is_err());
     }
 }
