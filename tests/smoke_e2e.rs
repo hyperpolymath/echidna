@@ -59,6 +59,12 @@ async fn smoke_z3_sat_e2e() -> Result<()> {
         "Result should have a human-readable message"
     );
 
+    // Satisfiable, so nothing is proved; its negation is.
+    assert_eq!(result.outcome.status_str(), "NO_PROOF_FOUND", "{result:?}");
+    let negated = content.replace("(= x x)", "(not (= x x))");
+    let proved = dispatcher.verify_proof(ProverKind::Z3, &negated).await?;
+    assert_eq!(proved.outcome.status_str(), "PROVED", "{proved:?}");
+
     eprintln!(
         "Z3 E2E: verified={}, trust={}, time={}ms, msg={}",
         result.verified, result.trust_level, result.proof_time_ms, result.message
@@ -93,6 +99,11 @@ async fn smoke_cvc5_sat_e2e() -> Result<()> {
         result.provers_used.contains(&"CVC5".to_string()),
         "CVC5 should appear in provers_used"
     );
+
+    assert_eq!(result.outcome.status_str(), "NO_PROOF_FOUND", "{result:?}");
+    let negated = content.replace("(= (+ x 1) (+ 1 x))", "(not (= (+ x 1) (+ 1 x)))");
+    let proved = dispatcher.verify_proof(ProverKind::CVC5, &negated).await?;
+    assert_eq!(proved.outcome.status_str(), "PROVED", "{proved:?}");
 
     eprintln!(
         "CVC5 E2E: verified={}, trust={}, time={}ms",
@@ -239,23 +250,13 @@ async fn smoke_trust_level_bounds() -> Result<()> {
     };
     let dispatcher = ProverDispatcher::with_config(config);
 
-    let content = r#"
-(set-logic QF_LIA)
-(declare-fun x () Int)
-(assert (= x x))
-(check-sat)
-"#;
-
+    let content = "(declare-const x Int)\n(assert (not (= x x)))\n(check-sat)\n";
     let result = dispatcher.verify_proof(ProverKind::Z3, content).await?;
 
-    // Single prover, no certificate, no cross-check — should NOT meet Level3
-    // The proof itself may verify, but the trust level should be below Level3
-    eprintln!(
-        "Trust bounds E2E: verified={}, trust={}, meets_min={}",
-        result.verified,
-        result.trust_level,
-        result.trust_level >= TrustLevel::Level3
-    );
+    // Proved, but by one prover with no certificate: below Level 3.
+    assert_eq!(result.outcome.status_str(), "PROVED", "{result:?}");
+    assert!(result.trust_level < TrustLevel::Level3, "{result:?}");
+    assert!(!result.verified, "{result:?}");
 
     Ok(())
 }

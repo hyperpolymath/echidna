@@ -86,8 +86,9 @@ fn test_corpus_growth_tracking_over_time() {
     }
 
     let final_metrics = monitor.metrics();
-    assert!(final_metrics.size_mb > 0.0);
-    assert!(final_metrics.size_change_percent >= 0.0 || final_metrics.size_change_percent <= 100.0);
+    // 10 MB, 20 MB, 50 MB: the last step is growth of 150 %.
+    assert_eq!(final_metrics.size_mb, 50.0);
+    assert_eq!(final_metrics.size_change_percent, 150.0);
 }
 
 #[test]

@@ -8,6 +8,26 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — an open Coq goal reported as proved, 2026-12-25
+
+* A proof state built in code or in the REPL, with a goal such as `+False+`,
+came back as proved: the Coq export left the goals out, and `+coqc+` accepts
+the empty file that remained. An open goal, or a state with no theorem, is now
+never proved, and the export states the goal, closed with `+Admitted+`.
+Concurrent runs also no longer share one temporary file.
+* The Z3 parser copied every earlier assertion at each `+(check-sat)+`: 4,000
+lines became 2,001,000 goals. Each assertion is now one goal.
+* The Dafny corpus reader finds a declaration that follows one with no body.
+* The PVS parser reads `+MEASURE m BY <<+`, operator parameters and
+`+x, y: T+` bindings.
+
+==== Changed — tests that could not fail, 2026-12-25
+
+* Tests that only printed, or accepted any answer, now assert the verdict.
+Eight ignored tests that need no prover binary run again.
+* `+ECHIDNA_REQUIRE_PROVERS=z3,cvc5+` makes a missing prover a failure in the
+tests that otherwise skip themselves.
+
 ==== Fixed — false SMT proofs through dispatch and the command line, 2026-12-25
 
 * `+echidna verify+` with a pinned Z3 reported "✓ Proof is valid", Trust
