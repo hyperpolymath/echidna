@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
+# gprbuild objects and gnatprove sessions (echidna_spark.gpr)
+obj/
+proof/

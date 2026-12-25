@@ -42,6 +42,7 @@ erl_crash.dump
 
 # ReScript
 /lib/bs/
+/lib/spark/
 /.bsb.lock
 
 # Python (SaltStack only)

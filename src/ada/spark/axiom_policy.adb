@@ -20,8 +20,8 @@ package body Axiom_Policy with SPARK_Mode => On is
          end if;
          --  Short-circuit: nothing worse than Reject
          pragma Loop_Invariant
-           (Worst = Reject or else
-            (for all J in Usages'First .. I => Usages (J) /= Reject));
+           ((Worst = Reject) =
+            (for some J in Usages'First .. I => Usages (J) = Reject));
          exit when Worst = Reject;
       end loop;
       return Worst;
@@ -36,7 +36,9 @@ package body Axiom_Policy with SPARK_Mode => On is
    --    Noted   → Policy_Classical   (no Reject/Warning present)
    --    else    → Policy_Clean
    --  -----------------------------------------------------------------------
-   function Enforce (Usages : Danger_Array) return Axiom_Policy is
+   function Enforce (Usages : Danger_Array)
+      return Axiom_Types.Axiom_Policy
+   is
       Has_Reject  : Boolean := False;
       Has_Warning : Boolean := False;
       Has_Noted   : Boolean := False;
