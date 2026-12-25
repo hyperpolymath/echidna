@@ -5,10 +5,14 @@
 
 environ
 
- vocabularies SUBSET_1, XBOOLE_0, TARSKI, ZFMISC_1;
- notations TARSKI, XBOOLE_0, SUBSET_1;
+ vocabularies TARSKI, XBOOLE_0;
+ notations TARSKI, XBOOLE_0;
  constructors TARSKI, XBOOLE_0;
  registrations XBOOLE_0;
+ requirements BOOLE;
+ definitions TARSKI, XBOOLE_0;
+ expansions TARSKI, XBOOLE_0;
+ theorems TARSKI, XBOOLE_0;
 
 begin
 
@@ -19,7 +23,7 @@ theorem Th1:
 proof
   let P, Q be set;
   assume P = Q;
-  thus Q = P;
+  hence Q = P;
 end;
 
 theorem Th2:
@@ -48,7 +52,7 @@ proof
   proof
     let x be object;
     assume x in X \/ X;
-    then x in X or x in X;
+    then x in X or x in X by XBOOLE_0:def 3;
     hence x in X;
   end;
   thus X c= X \/ X
@@ -75,7 +79,7 @@ proof
   proof
     let x be object;
     assume A1: x in X;
-    then x in X & x in X by A1;
+    x in X & x in X by A1;
     hence x in X /\ X by XBOOLE_0:def 4;
   end;
 end;
@@ -113,7 +117,9 @@ proof
     then x in X & x in {} by XBOOLE_0:def 4;
     hence x in {};
   end;
-  thus {} c= X /\ {};
+  let x be object;
+  assume x in {};
+  hence x in X /\ {};
 end;
 
 :: Basic subset properties
@@ -123,7 +129,7 @@ theorem Th8:
 proof
   let X, Y be set;
   assume X c= Y & Y c= X;
-  thus X = Y by XBOOLE_0:def 10;
+  hence X = Y by XBOOLE_0:def 10;
 end;
 
 theorem Th9:
@@ -132,7 +138,7 @@ proof
   let X be set;
   let x be object;
   assume x in {};
-  thus x in X;
+  hence x in X;
 end;
 
 theorem Th10:
@@ -141,6 +147,6 @@ proof
   let X be set;
   let x be object;
   assume x in X;
-  thus x in X;
+  hence x in X;
 end;
 

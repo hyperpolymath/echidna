@@ -75,8 +75,8 @@ is
           and (for some J in Usages'Range => Usages (J).Danger = Noted)
         then Enforce_Policy'Result.Kind = Classical_Axioms)
        and then
-       -- (d) empty input
-       (if Usages'Length = 0
+       -- (d) empty or all-Safe input
+       (if (for all J in Usages'Range => Usages (J).Danger = Safe)
         then Enforce_Policy'Result.Kind = Clean);
 
    -- ── Is_Acceptable ──────────────────────────────────────────────────

@@ -22,6 +22,13 @@
       acc
     (fact-tail (- n 1) (* n acc))))
 
+;; The step needs to move n past (fact (- n 1)).
+(defthm times-commutes-2
+  (equal (* x (* y z)) (* y (* x z)))
+  :hints (("Goal" :use ((:instance associativity-of-* (x x) (y y) (z z))
+                        (:instance associativity-of-* (x y) (y x) (z z)))
+                  :in-theory (disable associativity-of-*))))
+
 (defthm fact-tail-correct
   (implies (and (natp n) (posp acc))
            (equal (fact-tail n acc)
