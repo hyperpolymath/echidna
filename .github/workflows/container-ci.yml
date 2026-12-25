@@ -348,27 +348,35 @@ jobs:
         include:
           - prover: tamarin
             image: echidna:tamarin
+            artefact: tamarin-prover
             version_check: "tamarin-prover --version"
           - prover: proverif
             image: echidna:proverif
+            artefact: proverif
             version_check: "proverif -help 2>&1 | head -1"
           - prover: metamath
             image: echidna:metamath
+            artefact: metamath
             version_check: "echo exit | metamath 2>&1 | head -1 || true"
           - prover: twelf
             image: "echidna:twelf"
+            artefact: twelf-server
             version_check: "twelf-server --help 2>&1 | head -1 || true"
           - prover: or-tools
             image: echidna:or-tools
+            artefact: /usr/local/lib/libortools.so
             version_check: "ls /usr/local/lib/libortools* 2>/dev/null | head -1 || true"
           - prover: scip
             image: echidna:scip
+            artefact: scip
             version_check: "scip --version 2>&1 | head -1 || true"
           - prover: hol4
             image: echidna:hol4
+            artefact: hol
             version_check: "echo '(* quit *);' | hol 2>&1 | head -1 || true"
           - prover: acl2
             image: echidna:acl2
+            artefact: acl2
             version_check: "echo '(acl2::quit)' | acl2 2>&1 | head -3 || true"
 
     steps:
@@ -407,6 +415,16 @@ jobs:
         run: |
           podman run --rm --entrypoint /bin/sh "${{ matrix.image }}" \
             -c "$VERSION_CHECK"
+
+      # The version_check above may end in `|| true` and the stub sentinel below
+      # only knows the fallback wrappers' messages, so neither fails when the
+      # image simply lacks the prover. Require the artefact itself.
+      - name: Require the ${{ matrix.prover }} artefact
+        env:
+          ARTEFACT: ${{ matrix.artefact }}
+        run: |
+          podman run --rm --entrypoint /bin/sh "${{ matrix.image }}" \
+            -c "case '$ARTEFACT' in /*) test -e '$ARTEFACT' ;; *) command -v '$ARTEFACT' ;; esac"
 
       # #75: the per-prover version_check above uses `|| true` for several
       # backends because tools like metamath / hol4 / acl2 exit non-zero on
