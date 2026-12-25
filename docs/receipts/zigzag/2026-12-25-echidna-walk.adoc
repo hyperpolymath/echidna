@@ -23,7 +23,7 @@ see <<correspondence>>.
 
 [cols="1,3"]
 |===
-| System and harness | `5909c5dbd1c6b97a820078ebc0c29d007bc76463` (branch `claude/zigzag-harness`; harness `tests/zigzag_test.rs`)
+| System and harness | `d51c12f380c89370aefd83b969ec3a5f1945ca27` (branch `claude/zigzag-harness`, which contains `claude/smt-verdicts`, #597, at `fdb388ad362b6dc3c6b0e3e05b4aeddaf1cb4778`; harness `tests/zigzag_test.rs`)
 | Unfixed system | `8d8e3afc78888541f3229d0b3162430f0828d7e5` (`main`), used for the "fails before the fix" column in <<defects>>
 | Model commit | none; the reference model is part of the harness
 | Policy read | standards `f568b4c64d5d05c669cec8b48f25e7d5f538db4a`
@@ -34,9 +34,8 @@ see <<correspondence>>.
 
 No checker image was used, so there is no digest.
 
-One source change followed the recorded run: `to_hex` in `corpus/octad.rs` lost
-an `expect()`, with the same output. The default test (seeds 1 to 12,
-regressions, controls) was run again after it; the 130 routes were not.
+An earlier run of the same seeds, at `5909c5dbd1c6b97a820078ebc0c29d007bc76463`
+and before #597 was merged in, was also clean. This receipt replaces it.
 
 == 2. Aspect inventory
 
@@ -79,7 +78,7 @@ Replay, all routes or one:
 
 [source,bash]
 ----
-ZIGZAG_SEED=1 ZIGZAG_ROUTES=130 ZIGZAG_REPORT=/tmp/walk.json \
+ZIGZAG_SEED=1 ZIGZAG_ROUTES=130 ZIGZAG_JOBS=8 ZIGZAG_REPORT=/tmp/walk.json \
   cargo test --test zigzag_test -- zigzag_random
 ZIGZAG_SEED=28 ZIGZAG_ROUTES=1 cargo test --test zigzag_test -- zigzag_random
 ----
@@ -162,7 +161,7 @@ all caught.
 
 === Fixed here, and kept as regressions
 
-`tests/fixtures/zigzag/regressions.json` holds one shrunk route per row. All 14
+`tests/fixtures/zigzag/regressions.json` holds one shrunk route per row. All 15
 fail on the unfixed system, each blaming the aspect named, and pass on the
 fixed one.
 
@@ -184,7 +183,14 @@ fixed one.
 | Ranking: an embedding was reused for a different statement under the same name | Ranking | 7
 | Ranking: a model-server score outside [0, 1] was used as given and outranked everything | Ranking | 7
 | CVC5: a missing binary was reported as a prover error, not a system error | Dispatch | 2
+| **Z3 read a script as its goals while CVC5 and dReal read it as a refutation**, so one text could be verified by one and refused by the other, and no cross-check of the two could agree on a proof | Dispatch | 1
 |===
+
+The last row was seen while modelling the backends, and first recorded as open;
+its seed is nominal. The repair is #597's: a script is a refutation everywhere,
+and `unsat` proves the claim. **That reading is an owner decision, put to the
+owner in #597.** The Z3, CVC5 and dReal fixes in this system are #597's too,
+except the missing-binary row. It found several of these defects independently.
 
 Seeds are those of the unshrunk route during development. Defects were fixed
 one after another, because the first violation ends a route, so on the unfixed
@@ -192,14 +198,6 @@ system the same seed can stop earlier, at another defect.
 
 === Open
 
-. **Z3 and CVC5 read the same text in opposite senses.** For `(assert F)`,
-  Z3's `check` asks whether F is valid; CVC5 and dReal ask whether it is
-  unsatisfiable. With the real solvers, `echidna prove` on `p and not p` says
-  Z3 failed and **CVC5 `verified`**; on `p or not p`, the reverse. A Z3 + CVC5
-  cross-check of one text therefore cannot agree on a proof. Which reading is
-  right changes what every CVC5 verdict means, so it needs an owner ruling.
-  `open_defect_smt_backends_read_the_same_text_oppositely` pins today's
-  behaviour and will fail when it changes.
 . **Many backends apply no time limit.** 52 backend files contain no timeout
   call (a text count, not checked one by one; it includes the in-process
   TypedWasm). Run for Idris 2 only: with `--timeout 1`, a solver that slept 7 s and exited 0 was reported
@@ -225,8 +223,7 @@ system the same seed can stop earlier, at another defect.
 * What stands in for it: the harness computes the expected outcome, trust level
   and health counters itself, from its own truth-table evaluation, and compares
   them with echidna's on every applicable step.
-* It follows each backend's own reading of SMT-LIB (open defect 1), and its
-  health rules restate those in `record_prover_result`. A mistake shared by both
+* Its health rules restate those in `record_prover_result`. A mistake shared by both
   would not be seen.
 * The scripted decider agreed with real Z3 4.8.12 on 400 of 400 random
   propositional problems (99 unsatisfiable). That check was run once by hand and
@@ -252,6 +249,8 @@ report.
 * Everything above is sampled. Nothing is exhaustive.
 * 23 aspect pairs are untested within one step, and three step orders (§4).
 * Four of echidna's many backends are modelled. The rest are untested here.
+* `INCONSISTENT_PREMISES` is no longer reachable from a submitted script, so the
+  arbiter's suspect-premises rule is not exercised by any route.
 * Not modelled: certificates (so Levels 4 and 5 are never reached), sandboxed
   execution, sessions with a loaded proof, tactic application, Chapel, VeriSimDB,
   the LLM advisor, the agent, gRPC, GraphQL, and Bayesian priors other than 0.5.
@@ -260,7 +259,7 @@ report.
   of the parallel steps, whose order is not fixed.
 * `verify_raw` interference depends on timing: a route finds it with high
   probability, not certainty. On the unfixed system the regression failed each
-  of the two times it was run.
+  of the three times it was run.
 * The 2 s solver limit could be missed by an honest scripted solver on a badly
   overloaded machine. It was not seen here, including in three runs of the
   default test with eight busy loops on the four cores.
