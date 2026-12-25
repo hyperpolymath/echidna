@@ -43,7 +43,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Unified HP-ecosystem backend.
@@ -150,6 +150,50 @@ impl HPEcosystemBackend {
         }
         cmd
     }
+
+    /// Check one source file with the upstream checker, whose exit status is
+    /// its verdict. A body with nothing under the header checks nothing.
+    async fn run_body(&self, body: &str) -> Result<bool> {
+        let has_content = body
+            .lines()
+            .any(|l| !l.trim().is_empty() && !l.trim_start().starts_with("#discipline:"));
+        if !has_content {
+            return Err(anyhow!(
+                "HP ecosystem ({}): no source to check",
+                self.discipline_tag()
+            ));
+        }
+        let tmp_dir = tempfile::Builder::new()
+            .prefix("echidna-hp-")
+            .tempdir()
+            .context("HP ecosystem: tempdir")?;
+        let input = tmp_dir
+            .path()
+            .join(format!("check.{}.src", self.discipline_tag()));
+        tokio::fs::write(&input, body.as_bytes())
+            .await
+            .context("HP ecosystem: writing input")?;
+
+        let mut cmd = self.check_command(&input);
+        match cmd.output().await {
+            Ok(out) if out.status.success() => Ok(true),
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                tracing::debug!(
+                    discipline = self.discipline_tag(),
+                    status = ?out.status.code(),
+                    "HP ecosystem: verify_proof rejected"
+                );
+                tracing::trace!(discipline = self.discipline_tag(), stderr = %stderr);
+                Ok(false)
+            },
+            Err(e) => Err(anyhow!(
+                "HP ecosystem ({}): upstream CLI not runnable: {}",
+                self.discipline_tag(),
+                e
+            )),
+        }
+    }
 }
 
 #[async_trait]
@@ -233,49 +277,17 @@ impl ProverBackend for HPEcosystemBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let body: String = state
-            .metadata
-            .get("hp_body")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| {
-                state
-                    .goals
-                    .first()
-                    .map(|g| format!("{}", g.target))
-                    .unwrap_or_default()
-            });
-
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-hp-")
-            .tempdir()
-            .context("HP ecosystem: tempdir")?;
-        let input = tmp_dir
-            .path()
-            .join(format!("check.{}.src", self.discipline_tag()));
-        tokio::fs::write(&input, body.as_bytes())
-            .await
-            .context("HP ecosystem: writing input")?;
-
-        let mut cmd = self.check_command(&input);
-        match cmd.output().await {
-            Ok(out) if out.status.success() => Ok(true),
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                tracing::debug!(
-                    discipline = self.discipline_tag(),
-                    status = ?out.status.code(),
-                    "HP ecosystem: verify_proof rejected"
-                );
-                tracing::trace!(discipline = self.discipline_tag(), stderr = %stderr);
-                Ok(false)
-            },
-            Err(e) => Err(anyhow!(
-                "HP ecosystem ({}): upstream CLI not runnable: {}",
-                self.discipline_tag(),
-                e
-            )),
+        if let Some(body) = state.metadata.get("hp_body").and_then(|v| v.as_str()) {
+            return self.run_body(body).await;
         }
+        for state in verdict::single_goal_states("HP ecosystem", state)? {
+            for goal in &state.goals {
+                if !self.run_body(&goal.target.to_string()).await? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -428,5 +440,39 @@ mod tests {
             CubicalTypeChecker,
             NominalTypeChecker,
         ]
+    }
+
+    /// The upstream checkers have no published release; this uses a fake one
+    /// that follows the `check --discipline <tag> <file>` contract.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_covers_every_goal_and_refuses_an_empty_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("typell");
+        super::super::test_fixture::write_executable(
+            &exe,
+            "#!/bin/sh\n[ \"$1\" = check ] || exit 9\n! grep -q wrong \"$4\"\n",
+        );
+        let b = HPEcosystemBackend::new(
+            ProverKind::TypeLL,
+            ProverConfig {
+                executable: exe,
+                ..Default::default()
+            },
+        );
+        let mut state = ProofState::default();
+        for g in ["right", "wrong"] {
+            state.goals.push(Goal {
+                id: g.to_string(),
+                target: Term::Const(g.to_string()),
+                hypotheses: vec![],
+            });
+        }
+        assert!(!b.verify_proof(&state).await.unwrap());
+        state.goals.pop();
+        assert!(b.verify_proof(&state).await.unwrap());
+        let empty = b.parse_string(" \n").await.unwrap();
+        assert!(b.verify_proof(&empty).await.is_err());
+        assert!(b.verify_proof(&ProofState::default()).await.is_err());
     }
 }

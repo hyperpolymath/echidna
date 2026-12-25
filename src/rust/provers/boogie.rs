@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 
 pub struct BoogieBackend {
@@ -90,12 +90,7 @@ impl ProverBackend for BoogieBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let source: String = state
-            .metadata
-            .get("boogie_source")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
+        let source = verdict::required_source("Boogie", state, "boogie_source")?;
         let tmp_dir = tempfile::Builder::new()
             .prefix("echidna-boogie-")
             .tempdir()
@@ -111,17 +106,17 @@ impl ProverBackend for BoogieBackend {
         for arg in &self.config.args {
             cmd.arg(arg);
         }
-        match cmd.output().await {
-            Ok(out) if out.status.success() => {
-                // Boogie prints "0 errors" on full success; non-zero errors
-                // in stdout even with exit 0 means verification failed.
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                Ok(stdout.contains("0 errors")
-                    || stdout.contains("Boogie program verifier finished with"))
-            },
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("Boogie: binary not runnable: {}", e)),
+        let output = cmd
+            .output()
+            .await
+            .map_err(|e| anyhow!("Boogie: binary not runnable: {}", e))?;
+        // Boogie exits 0 after a failed verification and after a parse
+        // error, so the summary line is the verdict.
+        let proved = super::dafny::verifier_summary("Boogie", &verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("Boogie", &output)?;
         }
+        Ok(proved)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -193,5 +188,71 @@ mod tests {
     fn kind_is_boogie() {
         let backend = BoogieBackend::new(ProverConfig::default());
         assert_eq!(backend.kind(), ProverKind::Boogie);
+    }
+
+    /// Output of real runs of Boogie 3.5.8 and 2.4.1. Boogie exits 0 in every
+    /// one of these cases.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_reads_the_summary_line() {
+        for (out, want) in [
+            (
+                "Boogie program verifier finished with 1 verified, 0 errors",
+                Some(true),
+            ),
+            (
+                "Boogie program verifier finished with 1 verified, 1 error",
+                Some(false),
+            ),
+            (
+                "Boogie program verifier finished with 0 verified, 10 errors",
+                Some(false),
+            ),
+            (
+                "Boogie program verifier finished with 0 verified, 0 errors",
+                None,
+            ),
+            ("1 parse errors detected in check.bpl", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("boogie");
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\necho '{out}'\n"),
+            );
+            let backend = BoogieBackend::new(ProverConfig {
+                executable: exe,
+                ..Default::default()
+            });
+            let state = backend.parse_string("procedure P() { }").await.unwrap();
+            assert_eq!(backend.verify_proof(&state).await.ok(), want, "{out}");
+            let empty = backend.parse_string("").await.unwrap();
+            assert!(backend.verify_proof(&empty).await.is_err());
+        }
+    }
+
+    /// Against the real tool, when one is installed.
+    #[tokio::test]
+    async fn verdict_matches_a_real_boogie() {
+        let backend = BoogieBackend::new(ProverConfig {
+            executable: PathBuf::from("boogie"),
+            ..Default::default()
+        });
+        if Command::new("boogie").arg("/?").output().await.is_err() {
+            eprintln!("SKIP: no Boogie binary");
+            return;
+        }
+        for (source, want) in [
+            ("procedure P() { assert 1 + 1 == 2; }", Some(true)),
+            (
+                "procedure P() { assert true; }\nprocedure Q() { assert 1 == 2; }",
+                Some(false),
+            ),
+            ("type T;", None),
+            ("procedure P() { assert ; }", None),
+        ] {
+            let state = backend.parse_string(source).await.unwrap();
+            assert_eq!(backend.verify_proof(&state).await.ok(), want, "{source}");
+        }
     }
 }
