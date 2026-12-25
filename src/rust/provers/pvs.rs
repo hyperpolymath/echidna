@@ -22,7 +22,7 @@ use tokio::process::Command;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{
     Context as CoreContext, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
 };
@@ -2662,6 +2662,59 @@ impl PVSBackend {
     }
 }
 
+/// Verdict of a PVS proof summary, whose lines look like
+///
+/// ```text
+///  Proof summary for theory sum (sum.pvs)
+///    closed_form...........................proved - complete  (0.12 s)
+///  Theory sum totals: 1 formulas, 1 attempted, 1 succeeded (0.12 s)
+///  Grand Totals: 1 proofs, 1 attempted, 1 succeeded (0.12 s)
+/// ```
+///
+/// Proved when every formula line says `proved - complete`, every total agrees
+/// with that, and each goal has a line. `proved - incomplete` means the proof
+/// rests on a formula that is not itself proved, so it does not count.
+fn proof_summary_verdict(summary: &str, goals: &[Goal]) -> Result<bool> {
+    let mut formulas: Vec<&str> = Vec::new();
+    let mut totals = 0usize;
+    for line in summary.lines().map(str::trim) {
+        if let Some((_, counts)) = line.split_once("otals: ") {
+            let counts: Vec<usize> = counts
+                .split(['(', ','])
+                .take(3)
+                .filter_map(|field| field.split_whitespace().next()?.parse().ok())
+                .collect();
+            let [stated, attempted, succeeded] = counts[..] else {
+                bail!("PVS: unreadable totals: {line}");
+            };
+            if attempted != stated || succeeded != stated {
+                return Ok(false);
+            }
+            totals += 1;
+        } else if let (Some((name, _)), Some((_, status))) =
+            (line.split_once("..."), line.rsplit_once("..."))
+        {
+            if !line.ends_with(" s)") {
+                continue;
+            }
+            if !status
+                .trim_start_matches('.')
+                .starts_with("proved - complete")
+            {
+                return Ok(false);
+            }
+            formulas.push(name);
+        }
+    }
+    if totals == 0 || formulas.is_empty() {
+        bail!("PVS inconclusive: {}", verdict::excerpt(summary));
+    }
+    if let Some(goal) = goals.iter().find(|g| !formulas.contains(&g.id.as_str())) {
+        bail!("PVS: the summary does not mention {}", goal.id);
+    }
+    Ok(true)
+}
+
 #[async_trait]
 impl ProverBackend for PVSBackend {
     fn kind(&self) -> ProverKind {
@@ -2811,18 +2864,20 @@ impl ProverBackend for PVSBackend {
 
         let response = Self::send_command(session, &strategy_str).await?;
 
-        // Parse response to determine success
-        let success = response.contains("Q.E.D.")
-            || response.contains("proved")
-            || !response.contains("No change");
+        // PVS prints "Q.E.D." on its own line when the proof is finished.
+        let proved = verdict::has_line(&response, "Q.E.D.");
+        let success = proved || !response.contains("No change");
 
         if success {
             let mut new_state = state.clone();
             new_state.proof_script.push(tactic.clone());
 
-            if response.contains("Q.E.D.") {
-                new_state.goals.clear();
-                return Ok(TacticResult::QED);
+            if proved && !new_state.goals.is_empty() {
+                // One formula is proved per session, not every open goal.
+                new_state.goals.remove(0);
+                if new_state.goals.is_empty() {
+                    return Ok(TacticResult::QED);
+                }
             }
 
             Ok(TacticResult::Success(new_state))
@@ -2832,30 +2887,37 @@ impl ProverBackend for PVSBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // The previous impl was a hollow stub — `Ok(state.goals.is_empty())`
-        // would happily report SUCCESS on a file that never went near PVS.
-        // Shell out to PVS in batch mode against the original source when
-        // it was stashed by parse_file; fall through to the legacy "empty
-        // goals == ok" shortcut only for synthetic ProofStates.
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = Command::new(&self.config.executable)
-                .arg("-batch")
-                .arg("-typecheck")
-                .arg(path)
-                .output()
-                .await
-                .context("Failed to invoke PVS")?;
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let verified = output.status.success()
-                && !combined.to_lowercase().contains("error")
-                && !combined.to_lowercase().contains("typecheck failed");
-            return Ok(verified);
+        // PVS keeps proofs in a `.prf` file beside the theory, so a state
+        // without the original file has no proof to check.
+        let path = verdict::required_source("PVS", state, "source_path")?;
+        let summaries = tempfile::Builder::new()
+            .prefix("echidna-pvs-")
+            .tempdir()
+            .context("Failed to create PVS temp dir")?;
+        // `pvs -batch` typechecks and proves nothing. `proveit`, which PVS
+        // installs beside `pvs`, reruns the proofs of the file and of the
+        // theories it imports, and reports each formula.
+        let proveit = self
+            .config
+            .executable
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(""))
+            .join("proveit");
+        let output = Command::new(&proveit)
+            .arg("--import-chain")
+            .arg("--dir")
+            .arg(summaries.path())
+            .arg(path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .with_context(|| format!("Failed to invoke PVS ({})", proveit.display()))?;
+        // 142 is `proveit`'s status for "some formulas are not proved".
+        if output.status.code() == Some(142) {
+            return Ok(false);
         }
-        Ok(state.goals.is_empty())
+        verdict::require_success("PVS", &output)?;
+        proof_summary_verdict(&String::from_utf8_lossy(&output.stdout), &state.goals)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -3008,6 +3070,89 @@ impl ProverBackend for PVSBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The format `proof-summary` and `proof-summaries` print
+    /// (`src/status-cmds.lisp` in SRI-CSL/PVS), which `proveit` passes on.
+    fn summary(formulas: &[(&str, &str)], attempted: usize, succeeded: usize) -> String {
+        let mut text = " Proof summary for theory sum (sum.pvs)\n".to_string();
+        for (name, status) in formulas {
+            text.push_str(&format!("  {name}.............{status:<19}(0.12 s)\n"));
+        }
+        let n = formulas.len();
+        text.push_str(&format!(
+            "Theory sum totals: {n} formulas, {attempted} attempted, {succeeded} succeeded (0.12 s)\n\n\
+             Grand Totals: {n} proofs, {attempted} attempted, {succeeded} succeeded (0.12 s)\n"
+        ));
+        text
+    }
+
+    #[test]
+    fn verdict_needs_every_formula_proved_and_complete() {
+        let goals = |names: &[&str]| -> Vec<Goal> {
+            names
+                .iter()
+                .map(|name| Goal {
+                    id: name.to_string(),
+                    target: Term::Const("TRUE".to_string()),
+                    hypotheses: vec![],
+                })
+                .collect()
+        };
+        let (complete, a) = ("proved - complete", goals(&["a"]));
+        let good = summary(&[("a", complete), ("b", complete)], 2, 2);
+        assert!(proof_summary_verdict(&good, &goals(&["a", "b"])).unwrap());
+        for (status, attempted, succeeded) in [
+            ("proved - incomplete", 2, 2),
+            ("unfinished", 2, 1),
+            ("untried", 1, 1),
+            ("unchecked", 2, 2),
+        ] {
+            let text = summary(&[("a", complete), ("b", status)], attempted, succeeded);
+            assert!(!proof_summary_verdict(&text, &a).unwrap(), "{status}");
+        }
+        // A formula named after a verdict is not one.
+        let named = summary(&[("proved", "unfinished")], 1, 0);
+        assert!(!proof_summary_verdict(&named, &goals(&["proved"])).unwrap());
+        // Typechecking alone, a theory without formulas, a goal not covered.
+        assert!(proof_summary_verdict("sum typechecked in 0.1s: No TCCs\n", &a).is_err());
+        assert!(proof_summary_verdict(&summary(&[], 0, 0), &[]).is_err());
+        assert!(proof_summary_verdict(&good, &goals(&["c"])).is_err());
+    }
+
+    /// `proveit` exits 142 when a formula is not proved, and `pvs` itself is
+    /// never asked: it exits 0 after typechecking.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_comes_from_proveit() {
+        for (script, proved) in [
+            (
+                format!(
+                    "cat <<'EOF'\n{}EOF",
+                    summary(&[("a", "proved - complete")], 1, 1)
+                ),
+                true,
+            ),
+            ("exit 142".to_string(), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let write = super::super::test_fixture::write_executable;
+            write(&dir.path().join("pvs"), "#!/bin/sh\nexit 0\n");
+            write(
+                &dir.path().join("proveit"),
+                &format!("#!/bin/sh\n[ $# -lt 2 ] && exit 0\n{script}\n"),
+            );
+            let backend = PVSBackend::new(ProverConfig {
+                executable: dir.path().join("pvs"),
+                ..Default::default()
+            });
+            let mut state = ProofState::default();
+            assert!(backend.verify_proof(&state).await.is_err());
+            state
+                .metadata
+                .insert("source_path".into(), "sum.pvs".into());
+            assert_eq!(backend.verify_proof(&state).await.unwrap(), proved);
+        }
+    }
 
     #[test]
     fn test_parse_simple_expr() -> Result<()> {

@@ -22,7 +22,7 @@ use tokio::process::Command;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{
     Context as CoreContext, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
 };
@@ -2116,6 +2116,46 @@ impl Hol4Backend {
     }
 }
 
+/// The commands that check a script in an interactive HOL4.
+///
+/// `use` raises at the first declaration that fails, so the last expression
+/// is evaluated only when all of the script was accepted. It then prints the
+/// verdict line only when the theory holds a theorem, no theorem carries an
+/// oracle tag (`cheat`, `mk_thm`, `mk_oracle_thm`) other than `DISK_THM`, and
+/// the script added no axiom.
+fn check_commands(
+    script: &std::path::Path,
+    origin: Option<&std::path::Path>,
+    token: &str,
+) -> String {
+    let quote = |path: &std::path::Path| format!("{:?}", path.display().to_string());
+    let load_path = origin.map_or(String::new(), |dir| {
+        format!("val _ = loadPath := {} :: !loadPath;\n", quote(dir))
+    });
+    format!(
+        "{load_path}\
+         val _ = print (\"\\nECHIDNA-LOADED-\" ^ \"{token}\\n\");\n\
+         val _ = (use {script};\n\
+         \x20 let val thms = map #2 (Theory.current_theorems())\n\
+         \x20     fun clean th = List.all (fn t => t = \"DISK_THM\") (#1 (Tag.dest_tag (Thm.tag th)))\n\
+         \x20 in if not (null thms) andalso List.all clean thms\n\
+         \x20       andalso null (Theory.current_axioms())\n\
+         \x20    then print (\"\\nECHIDNA-ACCEPTED-\" ^ \"{token}\\n\") else () end);\n",
+        script = quote(script)
+    )
+}
+
+/// Verdict of a [`check_commands`] run: an error when HOL4 never started.
+fn script_verdict(output: &str, token: &str) -> Result<bool> {
+    if !output.contains(&format!("ECHIDNA-LOADED-{token}")) {
+        bail!("HOL4 did not start: {}", verdict::excerpt(output));
+    }
+    Ok(verdict::has_line(
+        output,
+        &format!("ECHIDNA-ACCEPTED-{token}"),
+    ))
+}
+
 #[async_trait]
 impl ProverBackend for Hol4Backend {
     fn kind(&self) -> ProverKind {
@@ -2199,6 +2239,10 @@ impl ProverBackend for Hol4Backend {
             metadata: {
                 let mut meta = HashMap::new();
                 meta.insert(
+                    "hol4_source".to_string(),
+                    serde_json::Value::String(content.to_string()),
+                );
+                meta.insert(
                     "theory".to_string(),
                     serde_json::Value::String(theory.name.clone()),
                 );
@@ -2241,10 +2285,13 @@ impl ProverBackend for Hol4Backend {
             let mut new_state = state.clone();
             new_state.proof_script.push(tactic.clone());
 
-            // Check if proof is complete
-            if response.contains("Initial goal proved") || response.contains("Goal proved") {
-                new_state.goals.clear();
-                return Ok(TacticResult::QED);
+            // "Goal proved." closes a subgoal and leaves the others open; only
+            // "Initial goal proved." ends the proof, and of one goal.
+            if verdict::has_line(&response, "Initial goal proved.") && !new_state.goals.is_empty() {
+                new_state.goals.remove(0);
+                if new_state.goals.is_empty() {
+                    return Ok(TacticResult::QED);
+                }
             }
 
             Ok(TacticResult::Success(new_state))
@@ -2254,29 +2301,47 @@ impl ProverBackend for Hol4Backend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // Previously `Ok(state.goals.is_empty())` — fake success without
-        // ever invoking HOL4.  When parse_file stashed the path, feed the
-        // file to HOL4 via Holmake (the standard batch build driver).
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let p = std::path::Path::new(path);
-            let mut cmd = Command::new(&self.config.executable);
-            if let Some(parent) = p.parent() {
-                cmd.current_dir(parent);
-            }
-            cmd.arg("--holdir")
-                .arg(p.file_name().map(std::path::Path::new).unwrap_or(p));
-            let output = cmd.output().await.context("Failed to invoke HOL4")?;
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let verified = output.status.success()
-                && !combined.to_lowercase().contains("exception")
-                && !combined.to_lowercase().contains("error");
-            return Ok(verified);
+        // The proofs are in the script, so only a run over the original
+        // source can settle it.
+        let source = verdict::required_source("HOL4", state, "hol4_source")?;
+        if !["Theorem", "prove", "store_thm", "Triviality", "save_thm"]
+            .iter()
+            .any(|word| source.contains(word))
+        {
+            bail!("HOL4: the script states no theorem");
         }
-        Ok(state.goals.is_empty())
+        let dir = tempfile::Builder::new()
+            .prefix("echidna-hol4-")
+            .tempdir()
+            .context("Failed to create HOL4 temp dir")?;
+        let input = dir.path().join("checkScript.sml");
+        tokio::fs::write(&input, source)
+            .await
+            .context("Failed to write HOL4 script")?;
+        let token = crate::ids::temp_token();
+        let mut cmd = Command::new(&self.config.executable);
+        // `export_theory` writes to the current directory, so run in the
+        // temporary one and put the script's own directory on the load path.
+        cmd.current_dir(dir.path());
+        let origin = match state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            Some(path) => std::path::absolute(path)?.parent().map(PathBuf::from),
+            None => None,
+        };
+        let mut child = cmd
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .context("Failed to invoke HOL4")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let commands = check_commands(&input, origin.as_deref(), &token);
+            // A prover that exits early closes the pipe; its output says why.
+            let _ = stdin.write_all(commands.as_bytes()).await;
+        }
+        let output = child.wait_with_output().await?;
+        verdict::require_success("HOL4", &output)?;
+        script_verdict(&String::from_utf8_lossy(&output.stdout), &token)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -2476,6 +2541,78 @@ impl ProverBackend for Hol4Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Output of a real HOL4 (Trindemossen 1, standard kernel).
+    #[test]
+    fn verdict_needs_the_line_after_the_script() {
+        let run = |rest: &str| script_verdict(&format!("ECHIDNA-LOADED-t0\n{rest}"), "t0");
+        let theorem = "val r = ⊢ ∀x. x = x: thm\nExporting theory \"good\" ... done.\n";
+        assert!(run(&format!("{theorem}\nECHIDNA-ACCEPTED-t0\n> ")).unwrap());
+        for (what, rest) in [
+            ("oracle theorem: accepted by HOL4, not by the check", theorem),
+            (
+                "failed proof; HOL4 still exits 0",
+                "unsolved goals\nException-\n   HOL_ERR\n     {message = \"unsolved goals\"} raised\n> ",
+            ),
+            ("another run's verdict", "ECHIDNA-ACCEPTED-t1\n"),
+        ] {
+            assert!(!run(rest).unwrap(), "{what}");
+        }
+        assert!(script_verdict("Couldn't load HOL base-state\n", "t0").is_err());
+    }
+
+    #[tokio::test]
+    async fn verdict_needs_a_source_with_a_theorem() {
+        let backend = Hol4Backend::new(ProverConfig::default());
+        let mut state = ProofState::default();
+        assert!(backend.verify_proof(&state).await.is_err());
+        state
+            .metadata
+            .insert("hol4_source".into(), "val x = 1;\n".into());
+        assert!(backend.verify_proof(&state).await.is_err());
+    }
+
+    /// Needs HOL4: `HOL4_BIN` names its `hol` (or `hol.bare`) program.
+    #[tokio::test]
+    #[ignore = "requires HOL4"]
+    async fn verdict_live_hol4() {
+        let backend = Hol4Backend::new(ProverConfig {
+            executable: std::env::var("HOL4_BIN").unwrap().into(),
+            ..Default::default()
+        });
+        let good = "store_thm(\"r\", ``!x:'a. x = x``, REWRITE_TAC [])";
+        for (theorem, proved) in [
+            (good, true),
+            (
+                "store_thm(\"r\", ``!x y:'a. x = y``, REWRITE_TAC [])",
+                false,
+            ),
+            ("save_thm(\"r\", mk_thm ([], ``!x y:'a. x = y``))", false),
+            (
+                "save_thm(\"r\", mk_oracle_thm \"cheat\" ([], ``!x y:'a. x = y``))",
+                false,
+            ),
+            (
+                "save_thm(\"r\", new_axiom(\"a\", ``!x y:'a. x = y``))",
+                false,
+            ),
+        ] {
+            let source = format!(
+                "open HolKernel boolLib;\nval _ = new_theory \"t\";\nval r = {theorem};\n\
+                 val _ = export_theory();\n"
+            );
+            let mut state = ProofState::default();
+            state.metadata.insert("hol4_source".into(), source.into());
+            state
+                .metadata
+                .insert("source_path".into(), "/tmp/tScript.sml".into());
+            assert_eq!(
+                backend.verify_proof(&state).await.unwrap(),
+                proved,
+                "{theorem}"
+            );
+        }
+    }
 
     #[test]
     fn test_parse_simple_term() -> Result<()> {
