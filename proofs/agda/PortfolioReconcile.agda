@@ -161,3 +161,115 @@ add-false rs p = trans (decF (completed rs) (completed rs)) (spec-TT _ p)
 add-true : ∀ rs → hasF (completed rs) ≡ true
          → verified (reconcile (just true ∷ rs)) ≡ nothing
 add-true rs p = trans (decT (completed rs) (completed rs)) (spec-TT' _ p)
+
+------------------------------------------------------------------------
+-- (2) Order: the verdict is the same for any reordering of the
+-- completed answers.  (The confidence field is not covered here.)
+------------------------------------------------------------------------
+
+data Perm : List Bool → List Bool → Set where
+  p-refl  : ∀ {xs} → Perm xs xs
+  p-prep  : ∀ {x xs ys} → Perm xs ys → Perm (x ∷ xs) (x ∷ ys)
+  p-swap  : ∀ {x y xs} → Perm (x ∷ y ∷ xs) (y ∷ x ∷ xs)
+  p-trans : ∀ {xs ys zs} → Perm xs ys → Perm ys zs → Perm xs zs
+
+hasT-perm : ∀ {xs ys} → Perm xs ys → hasT xs ≡ hasT ys
+hasT-perm p-refl                        = refl
+hasT-perm (p-prep {true}  p)            = refl
+hasT-perm (p-prep {false} p)            = hasT-perm p
+hasT-perm (p-swap {true}  {true})       = refl
+hasT-perm (p-swap {true}  {false})      = refl
+hasT-perm (p-swap {false} {true})       = refl
+hasT-perm (p-swap {false} {false})      = refl
+hasT-perm (p-trans p q)                 = trans (hasT-perm p) (hasT-perm q)
+
+hasF-perm : ∀ {xs ys} → Perm xs ys → hasF xs ≡ hasF ys
+hasF-perm p-refl                        = refl
+hasF-perm (p-prep {false} p)            = refl
+hasF-perm (p-prep {true}  p)            = hasF-perm p
+hasF-perm (p-swap {true}  {true})       = refl
+hasF-perm (p-swap {true}  {false})      = refl
+hasF-perm (p-swap {false} {true})       = refl
+hasF-perm (p-swap {false} {false})      = refl
+hasF-perm (p-trans p q)                 = trans (hasF-perm p) (hasF-perm q)
+
+cong₂ : {A B C : Set} (f : A → B → C) {x y : A} {u v : B}
+      → x ≡ y → u ≡ v → f x u ≡ f y v
+cong₂ f refl refl = refl
+
+verdict-perm : ∀ {xs ys} → Perm xs ys → verified (rec xs) ≡ verified (rec ys)
+verdict-perm {xs} {ys} p =
+  trans (verdict-spec xs)
+        (trans (cong₂ spec (hasT-perm p) (hasF-perm p)) (sym (verdict-spec ys)))
+
+-- Repeating a completed answer leaves the verdict unchanged.
+verdict-dup : ∀ b bs → verified (rec (b ∷ b ∷ bs)) ≡ verified (rec (b ∷ bs))
+verdict-dup true  bs = trans (verdict-spec (true ∷ true ∷ bs)) (sym (verdict-spec (true ∷ bs)))
+verdict-dup false bs = trans (verdict-spec (false ∷ false ∷ bs)) (sym (verdict-spec (false ∷ bs)))
+
+------------------------------------------------------------------------
+-- Outcome layer: src/rust/verification/result_arbiter.rs
+--   outcome_to_verdict (lines 222-232) followed by the mapping to
+--   SolverResult.verified in arbitrate (lines 331-335).
+------------------------------------------------------------------------
+
+data Outcome : Set where
+  Proved               : Outcome  -- line 224, Proven  → Some(true)  (332)
+  NoProofFound         : Outcome  -- line 225, Refuted → Some(false) (333)
+  Timeout              : Outcome  -- line 226, → None (334)
+  InvalidInput         : Outcome  -- line 227, Unknown → None (334)
+  UnsupportedFeature   : Outcome  -- line 228
+  InconsistentPremises : Outcome  -- line 229
+  ProverError          : Outcome  -- line 230, Error → None (334)
+  SystemError          : Outcome  -- line 230
+
+toVerified : Outcome → Maybe Bool
+toVerified Proved       = just true
+toVerified NoProofFound = just false
+toVerified _            = nothing
+
+mapV : List Outcome → List (Maybe Bool)
+mapV []       = []
+mapV (o ∷ os) = toVerified o ∷ mapV os
+
+anyProved : List Outcome → Bool
+anyProved []            = false
+anyProved (Proved ∷ _)  = true
+anyProved (_ ∷ os)      = anyProved os
+
+hasT-anyProved : ∀ os → hasT (completed (mapV os)) ≡ anyProved os
+hasT-anyProved []                          = refl
+hasT-anyProved (Proved ∷ os)               = refl
+hasT-anyProved (NoProofFound ∷ os)         = hasT-anyProved os
+hasT-anyProved (Timeout ∷ os)              = hasT-anyProved os
+hasT-anyProved (InvalidInput ∷ os)         = hasT-anyProved os
+hasT-anyProved (UnsupportedFeature ∷ os)   = hasT-anyProved os
+hasT-anyProved (InconsistentPremises ∷ os) = hasT-anyProved os
+hasT-anyProved (ProverError ∷ os)          = hasT-anyProved os
+hasT-anyProved (SystemError ∷ os)          = hasT-anyProved os
+
+-- (1) at outcome level: the categorical verdict is Some(true) only if
+-- some attempt's outcome is Proved.
+proved-needs-Proved : ∀ os → verified (reconcile (mapV os)) ≡ just true
+                    → anyProved os ≡ true
+proved-needs-Proved os p =
+  trans (sym (hasT-anyProved os)) (proved-needs-true (mapV os) p)
+
+data NoInfo : Outcome → Set where
+  ni-timeout : NoInfo Timeout
+  ni-invalid : NoInfo InvalidInput
+  ni-unsupp  : NoInfo UnsupportedFeature
+  ni-incons  : NoInfo InconsistentPremises
+  ni-perr    : NoInfo ProverError
+  ni-serr    : NoInfo SystemError
+
+-- Timeouts, invalid (e.g. empty) input, unsupported, inconsistent
+-- premises and errors leave the whole categorical result unchanged.
+noinfo-neutral : ∀ {o} → NoInfo o → ∀ os
+               → reconcile (mapV (o ∷ os)) ≡ reconcile (mapV os)
+noinfo-neutral ni-timeout os = refl
+noinfo-neutral ni-invalid os = refl
+noinfo-neutral ni-unsupp  os = refl
+noinfo-neutral ni-incons  os = refl
+noinfo-neutral ni-perr    os = refl
+noinfo-neutral ni-serr    os = refl
