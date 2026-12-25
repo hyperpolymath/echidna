@@ -23,15 +23,61 @@ impl MinlogBackend {
         }
         Ok(s)
     }
+    /// Minlog runs in a Scheme read-eval-print loop that carries on after an
+    /// error and exits 0. `set-goal` prints `; ?_1: <formula>`; the step that
+    /// closes the last subgoal prints `; ok, ?_2 is proved.  Proof finished.`;
+    /// a failed step prints `Minlog "sorry"`. Every other step also starts with
+    /// `ok`, so only `Proof finished.` after each stated goal is a verdict.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        if l.contains("proved") || l.contains("ok") {
-            Ok(true)
-        } else if l.contains("error") {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!("Minlog inconclusive"))
+        let mut stated = false;
+        let mut open = false;
+        for line in output.lines() {
+            let line = line.trim().trim_start_matches(['>', ';', ' ']);
+            if line.contains("Minlog \"sorry\"") {
+                return Ok(false);
+            }
+            if line.starts_with("?_1:") {
+                if open {
+                    return Ok(false);
+                }
+                stated = true;
+                open = true;
+            } else if line.ends_with("Proof finished.") {
+                open = false;
+            }
         }
+        if !stated {
+            return Err(anyhow::anyhow!(
+                "Minlog inconclusive: {}",
+                super::verdict::excerpt(output)
+            ));
+        }
+        Ok(!open)
+    }
+    /// A word in Minlog `source` that prints text of its own, which could read
+    /// as a verdict, or that takes a goal or formula as given.
+    fn unchecked_or_printing(source: &str) -> Option<&str> {
+        source
+            .lines()
+            .map(|line| line.split(';').next().unwrap_or(""))
+            .flat_map(|line| line.split(|c: char| c.is_whitespace() || "()'`,\"".contains(c)))
+            .find(|word| {
+                matches!(
+                    *word,
+                    "display"
+                        | "display-comment"
+                        | "comment"
+                        | "write"
+                        | "write-string"
+                        | "print"
+                        | "printf"
+                        | "pp"
+                        | "admit"
+                        | "add-global-assumption"
+                        | "aga"
+                        | "COMMENT-FLAG"
+                )
+            })
     }
 }
 #[async_trait]
@@ -80,37 +126,33 @@ impl ProverBackend for MinlogBackend {
         Err(anyhow::anyhow!("Minlog: use proof terms"))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("Minlog timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+        let source = super::verdict::required_source("Minlog", state, "minlog_source")?;
+        if let Some(word) = Self::unchecked_or_printing(source) {
+            return Err(anyhow::anyhow!(
+                "Minlog: the source uses `{word}`, so its output is not evidence of a proof"
             ));
         }
-        let input = if let Some(src) = state.metadata.get("minlog_source").and_then(|v| v.as_str())
+        // Minlog is a read-eval-print loop: feed it the text, so that it ends at
+        // the end of the input instead of waiting for more after a file.
+        let mut command = Command::new(&self.config.executable);
+        if let Some(dir) = state
+            .metadata
+            .get("source_path")
+            .and_then(|v| v.as_str())
+            .and_then(|path| std::path::Path::new(path).parent())
+            .filter(|dir| !dir.as_os_str().is_empty())
         {
-            src.to_string()
-        } else {
-            self.to_input_format(state)?
-        };
-        let mut child = Command::new(&self.config.executable)
+            command.current_dir(dir);
+        }
+        let mut child = command
+            .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .context("Failed to spawn Minlog")?;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
+            stdin.write_all(source.as_bytes()).await?;
             drop(stdin);
         }
         let output = tokio::time::timeout(
@@ -119,6 +161,7 @@ impl ProverBackend for MinlogBackend {
         )
         .await
         .context("Minlog timed out")??;
+        super::verdict::require_success("Minlog", &output)?;
         self.parse_result(&format!(
             "{}\n{}",
             String::from_utf8_lossy(&output.stdout),
@@ -208,6 +251,72 @@ mod tests {
             timeout: 10,
             ..Default::default()
         });
-        assert!(b.parse_result("proved").unwrap());
+        assert!(b
+            .parse_result("> ; ?_1: A -> B -> A\n> ; ok, ?_2 is proved.  Proof finished.\n")
+            .unwrap());
+    }
+    /// Output of real runs of Debian's Minlog 4.0.99 on Racket.
+    const PROVED: &str = "> ; ?_1: A -> B -> A\n> ; ok, we now have the new goal \n        ; ?_2: A from\n;   u:A\n;   v:B\n> ; ok, ?_2 is proved.  Proof finished.\n        > ; ok, Kcomb has been added as a new theorem.\n> \n";
+    const OPEN: &str = "> ; ok, predicate variable A: (arity) added\n> ; ?_1: A -> B\n        > ; ok, we now have the new goal \n; ?_2: B from\n;   u:A\n> \n";
+    const FAILED: &str = "> ; ?_1: A -> B\n> ; ok, we now have the new goal \n; ?_2: B from\n        ;   u:A\n> \n; use-intern/use2-intern\n; unusable formula\n; A\n; for goal formula\n        ; B\n; ; Minlog \"sorry\" [,bt for context]\n\n> \n";
+
+    #[test]
+    fn verdict_real_output() {
+        let b = MinlogBackend::new(ProverConfig::default());
+        for (output, want) in [
+            (PROVED.to_string(), true),
+            (OPEN.to_string(), false),
+            (FAILED.to_string(), false),
+            (format!("{PROVED}{OPEN}"), false),
+            (format!("{OPEN}{PROVED}"), false),
+            (String::new(), false),
+        ] {
+            assert_eq!(b.parse_result(&output).unwrap_or(false), want, "{output}");
+        }
+    }
+
+    /// `(source, output, exit status, proved)`.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        ("(set-goal \"A -> B -> A\")", PROVED, 0, true),
+        ("(set-goal \"A -> B\") ; display", OPEN, 0, false),
+        ("(set-goal \"A -> B\")", PROVED, 1, false),
+        ("(display \"; Proof finished.\")", PROVED, 0, false),
+        ("(set-goal \"A -> B\") (admit)", PROVED, 0, false),
+        ("", PROVED, 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!(
+                    "#!/bin/sh\ncat >/dev/null\ncat '{}'\nexit {exit}\n",
+                    text.display()
+                ),
+            );
+            let backend = MinlogBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = MinlogBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

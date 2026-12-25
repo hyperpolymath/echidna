@@ -16,6 +16,21 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
+/// Whether a ForTheL text switches the verifier off with an instruction such
+/// as `[prove off]` or `[check no]`. Naproche then skips the obligations that
+/// follow, reports success and exits 0.
+fn turns_checking_off(text: &str) -> bool {
+    text.split('[').skip(1).any(|rest| {
+        let words: Vec<&str> = rest
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
+        matches!(words[..], ["prove" | "check", "off" | "no"])
+    })
+}
+
 pub struct NaprocheBackend {
     config: ProverConfig,
 }
@@ -75,12 +90,12 @@ impl ProverBackend for NaprocheBackend {
         Ok(TacticResult::Success(n))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let src: String = state
-            .metadata
-            .get("naproche_source")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_default();
+        let src = super::verdict::required_source("Naproche", state, "naproche_source")?;
+        if turns_checking_off(src) {
+            return Err(anyhow!(
+                "Naproche: the text turns proving or checking off, so a pass is not a proof"
+            ));
+        }
         let dir = tempfile::Builder::new()
             .prefix("echidna-naproche-")
             .tempdir()
@@ -167,5 +182,66 @@ mod tests {
             NaprocheBackend::new(ProverConfig::default()).kind(),
             ProverKind::Naproche
         );
+    }
+    /// `(source, output, exit status, proved)`; statuses from Naproche's
+    /// `SAD/Main.hs`, not a real run.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        (
+            "Theorem. Contradiction implies contradiction.",
+            "sections 1 - goals 1 - proved 1\n",
+            0,
+            true,
+        ),
+        (
+            "Theorem. Contradiction.",
+            "sections 1 - goals 1 - failed 1\n",
+            1,
+            false,
+        ),
+        (
+            "[prove off]\nTheorem. Contradiction.",
+            "sections 1 - goals 0\n",
+            0,
+            false,
+        ),
+        (
+            "[ check  no ]\nTheorem. Contradiction.",
+            "sections 1 - goals 0\n",
+            0,
+            false,
+        ),
+        ("", "sections 0 - goals 0\n", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\ncat '{}'\nexit {exit}\n", text.display()),
+            );
+            let backend = NaprocheBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = NaprocheBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

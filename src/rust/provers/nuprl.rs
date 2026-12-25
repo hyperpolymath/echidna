@@ -24,11 +24,16 @@ impl NuprlBackend {
         Ok(s)
     }
     fn parse_result(&self, output: &str) -> Result<bool> {
+        // Nuprl documents no batch verdict, so only a line that is nothing
+        // but the verdict counts, and any reported error outweighs it.
         let l = output.to_lowercase();
-        if l.contains("proved") || l.contains("qed") {
-            Ok(true)
-        } else if l.contains("error") {
+        if l.contains("error") {
             Ok(false)
+        } else if l
+            .lines()
+            .any(|line| matches!(line.trim().trim_end_matches('.'), "proved" | "qed"))
+        {
+            Ok(true)
         } else {
             Err(anyhow::anyhow!("Nuprl inconclusive"))
         }
@@ -91,17 +96,14 @@ impl ProverBackend for NuprlBackend {
             )
             .await
             .context("Nuprl timed out")??;
+            super::verdict::require_success("Nuprl", &output)?;
             return self.parse_result(&format!(
                 "{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
-        let input = if let Some(src) = state.metadata.get("nuprl_source").and_then(|v| v.as_str()) {
-            src.to_string()
-        } else {
-            self.to_input_format(state)?
-        };
+        let input = super::verdict::required_source("Nuprl", state, "nuprl_source")?;
         let mut child = Command::new(&self.config.executable)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -118,6 +120,7 @@ impl ProverBackend for NuprlBackend {
         )
         .await
         .context("Nuprl timed out")??;
+        super::verdict::require_success("Nuprl", &output)?;
         self.parse_result(&format!(
             "{}\n{}",
             String::from_utf8_lossy(&output.stdout),
@@ -211,5 +214,50 @@ mod tests {
             ..Default::default()
         });
         assert!(b.parse_result("proved").unwrap());
+    }
+    /// `(source, output, exit status, proved)`. Nuprl documents no batch
+    /// output; these rows pin the rule, not a real run.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        ("THM t", "Proved\n", 0, true),
+        ("THM t", "not proved\n", 0, false),
+        ("THM proved_lemma", "proved_lemma: incomplete\n", 0, false),
+        ("THM t", "error: no rule\nQED\n", 0, false),
+        ("THM t", "Proved\n", 1, false),
+        ("", "Proved\n", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!(
+                    "#!/bin/sh\ncat >/dev/null\ncat '{}'\nexit {exit}\n",
+                    text.display()
+                ),
+            );
+            let backend = NuprlBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = NuprlBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

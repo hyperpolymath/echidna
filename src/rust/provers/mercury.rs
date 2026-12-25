@@ -76,12 +76,7 @@ impl ProverBackend for MercuryBackend {
         Ok(TacticResult::Success(n))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let src: String = state
-            .metadata
-            .get("mercury_source")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_default();
+        let src = super::verdict::required_source("Mercury", state, "mercury_source")?;
         let dir = tempfile::Builder::new()
             .prefix("echidna-mercury-")
             .tempdir()
@@ -160,5 +155,49 @@ mod tests {
             MercuryBackend::new(ProverConfig::default()).kind(),
             ProverKind::Mercury
         );
+    }
+    /// `(source, output, exit status, proved)`; the exit status is the
+    /// verdict. Not a real run.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        (":- module check.", "", 0, true),
+        (
+            ":- module check. p :- 1.",
+            "check.m:001: Error: syntax error.\n",
+            1,
+            false,
+        ),
+        ("", "", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\ncat '{}'\nexit {exit}\n", text.display()),
+            );
+            let backend = MercuryBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = MercuryBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }
