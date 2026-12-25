@@ -35,12 +35,12 @@
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Default KeY proof strategy (automatic symbolic execution + decision procedures)
@@ -133,30 +133,73 @@ impl KeyBackend {
         Ok(output)
     }
 
-    /// Parse KeY output to determine proof outcome.
+    /// Verdict of a KeY run.
     ///
-    /// KeY reports proof status in its console output:
-    /// - "Proof closed" / "CLOSED" → all goals discharged, proof complete
-    /// - "open goals" / "OPEN GOAL" → proof incomplete, remaining obligations
-    /// - "ERROR" / "Exception" → verification failure or internal error
+    /// The console prints `Number of goals remaining open: N` and then
+    /// `Proved` or `Not proved`, or `Number of open goals after loading: N`
+    /// (ConsoleUserInterfaceControl.java). The logger may put a prefix before
+    /// each message.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let lower = output.to_lowercase();
-
-        if lower.contains("proof closed") || lower.contains("closed") {
-            Ok(true)
-        } else if lower.contains("open goal") || lower.contains("open goals") {
-            Ok(false)
-        } else if lower.contains("error") || lower.contains("exception") {
-            Err(anyhow!(
+        let mut closed = false;
+        for line in output.lines().map(str::trim) {
+            let open = [
+                "Number of goals remaining open: ",
+                "Number of open goals after loading: ",
+            ]
+            .iter()
+            .find_map(|label| line.split_once(label))
+            .and_then(|(_, n)| n.trim().parse::<u64>().ok())
+            .or_else(|| {
+                // "3 open goals remaining"
+                let (n, rest) = line.split_once(' ')?;
+                rest.starts_with("open goal").then(|| n.parse().ok())?
+            });
+            match open {
+                Some(0) => closed = true,
+                Some(_) => return Ok(false),
+                None => {},
+            }
+            if line.ends_with("Not proved") {
+                return Ok(false);
+            }
+            closed |= line == "Proof closed successfully.";
+        }
+        let failed = output.lines().any(|l| {
+            l.contains("ERROR") || l.contains("Exception") || l.contains("Proof loading failed")
+        });
+        if failed {
+            return Err(anyhow!(
                 "KeY verification error: {}",
                 Self::extract_error(output)
-            ))
-        } else {
-            // If no recognisable status, treat as inconclusive
-            Err(anyhow!(
-                "KeY output inconclusive — could not determine proof status"
-            ))
+            ));
         }
+        if closed {
+            return Ok(true);
+        }
+        Err(anyhow!(
+            "KeY output inconclusive — could not determine proof status"
+        ))
+    }
+
+    /// Run KeY's automatic strategy on a problem file and read the verdict.
+    async fn run_problem(&self, problem: &Path) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout + 5),
+            Command::new(&self.config.executable)
+                .args(["--auto", "--no-gui"])
+                .args(["--max-steps", &self.max_steps.to_string()])
+                .arg(problem)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("KeY verification timed out")?
+        .context("Failed to run KeY — is it installed and on PATH?")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("KeY", &output)?;
+        }
+        Ok(proved)
     }
 
     /// Extract the first error or exception line from KeY output for diagnostics
@@ -535,6 +578,11 @@ impl ProverBackend for KeyBackend {
                 match command.as_str() {
                     "apply_rule" | "apply_macro" | "auto" => {
                         // These tactics invoke KeY's proof engine
+                        if state.goals.len() != 1 {
+                            return Ok(TacticResult::Error(
+                                "KeY proves one goal per problem; select a single goal".to_string(),
+                            ));
+                        }
                         let input = self.to_key_format(state)?;
                         let mut child = Command::new(&self.config.executable)
                             .args(["--auto", "--script"])
@@ -564,7 +612,10 @@ impl ProverBackend for KeyBackend {
                         );
 
                         match self.parse_result(&combined) {
-                            Ok(true) => Ok(TacticResult::QED),
+                            Ok(true) => match verdict::require_success("KeY", &output) {
+                                Ok(()) => Ok(TacticResult::QED),
+                                Err(e) => Ok(TacticResult::Error(e.to_string())),
+                            },
                             Ok(false) => {
                                 let mut new_state = state.clone();
                                 new_state.proof_script.push(tactic.clone());
@@ -620,68 +671,32 @@ impl ProverBackend for KeyBackend {
         }
     }
 
-    /// Verify a proof by running KeY's automatic strategy on the proof state.
-    ///
-    /// Spawns the KeY prover in headless/batch mode, feeds it the proof problem,
-    /// and parses the output for "Proof closed" (success) or "open goals" (failure).
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         // Prefer the original .key/.java file — `to_key_format(state)` is
         // lossy for anything beyond trivial goals.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .args(["--auto", "--no-gui"])
-                    .args(["--max-steps", &self.max_steps.to_string()])
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("KeY verification timed out")??;
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return self.parse_result(&combined);
+            return self.run_problem(Path::new(path)).await;
         }
-
-        let input = if let Some(src) = state.metadata.get("key_source").and_then(|v| v.as_str()) {
-            src.to_string()
+        let problems = if state.metadata.contains_key("key_source") {
+            vec![verdict::required_source("KeY", state, "key_source")?.to_string()]
         } else {
-            self.to_key_format(state)?
+            // A KeY file has one \problem, so each goal gets its own.
+            verdict::single_goal_states("KeY", state)?
+                .iter()
+                .map(|single| self.to_key_format(single))
+                .collect::<Result<_>>()?
         };
-
-        let mut child = Command::new(&self.config.executable)
-            .args(["--auto", "--no-gui"])
-            .args(["--max-steps", &self.max_steps.to_string()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn KeY — is it installed and on PATH?")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
+        let tmp_dir = tempfile::tempdir().context("KeY: temporary directory")?;
+        let input = tmp_dir.path().join("problem.key");
+        for problem in problems {
+            tokio::fs::write(&input, problem)
+                .await
+                .context("KeY: writing problem")?;
+            if !self.run_problem(&input).await? {
+                return Ok(false);
+            }
         }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
-        )
-        .await
-        .context("KeY verification timed out")??;
-
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        self.parse_result(&combined)
+        Ok(true)
     }
 
     /// Export the proof state to KeY `.key` problem file format
@@ -987,5 +1002,58 @@ public class Factorial {
             TacticResult::Error(_) => {}, // Expected
             _ => panic!("Expected TacticResult::Error for unsupported tactic"),
         }
+    }
+
+    /// Lines from KeY's ConsoleUserInterfaceControl.java; not run against the
+    /// real prover.
+    #[test]
+    fn verdict_closed_must_mean_every_goal() {
+        let backend = test_backend();
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved(
+            "[ DONE  ... rule application ]\nNumber of goals remaining open: 0\nProved\n"
+        ));
+        assert!(proved(
+            "12:00:00 INFO  Console - Number of open goals after loading: 0\n"
+        ));
+        for refuted in [
+            "[ DONE  ... rule application ]\nNumber of goals remaining open: 2\nNot proved\n",
+            "2 branches closed, 1 open goal\n",
+            "Stream closed\n",
+            "Proof could not be closed\n",
+            "Proof loading failed\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    /// One closed and one open goal is not a proof; nor is a failed run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_every_goal_is_proved() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("key");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\n[ \"$1\" = --auto ] || exit 64\nif grep -q '^  false' \"$5\"; then echo 'Number of goals remaining open: 1'; exit 1; fi\necho 'Number of goals remaining open: 0'\n! grep -q crash \"$5\"\n",
+        );
+        let backend = KeyBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        let goal = |target: &str| Goal {
+            id: target.to_string(),
+            target: Term::Const(target.to_string()),
+            hypotheses: vec![],
+        };
+        let mut state = ProofState::default();
+        assert!(backend.verify_proof(&state).await.is_err());
+        state.goals = vec![goal("true")];
+        assert!(backend.verify_proof(&state).await.unwrap());
+        state.goals.push(goal("false"));
+        assert!(!backend.verify_proof(&state).await.unwrap());
+        state.goals = vec![goal("crash")];
+        assert!(backend.verify_proof(&state).await.is_err());
     }
 }

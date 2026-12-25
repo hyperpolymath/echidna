@@ -23,11 +23,11 @@
 
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Backend wrapping the `faial-drf` command-line tool.
@@ -99,22 +99,51 @@ impl FaialBackend {
             .collect()
     }
 
-    /// Parse Faial output and exit code to determine race freedom.
+    /// Whether Faial reported every kernel data-race free.
     ///
-    /// - `"no races"` → true (race-free)
-    /// - `"race"` in output (excluding "no races" context) → false
-    /// - Exit code 0 with no race phrases → true
-    /// - Non-zero exit code → false
+    /// Faial prints one line per kernel (its tutorial): `Kernel 'saxpy' is
+    /// DRF!` or `Kernel 'saxpy' has 1 data-race.`. A run that says nothing
+    /// proves nothing, whatever its exit code.
     fn parse_output(&self, stdout: &str, stderr: &str, success: bool) -> bool {
-        let combined = format!("{}\n{}", stdout, stderr).to_lowercase();
-        if combined.contains("no races") || combined.contains("no data races") {
-            return true;
-        }
-        if combined.contains("race") {
-            return false;
-        }
-        // Fall back to exit code.
+        let combined = format!("{}\n{}", stdout, stderr);
+        let kernels: Vec<&str> = combined
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("Kernel '"))
+            .collect();
         success
+            && kernels.iter().all(|l| l.ends_with("' is DRF!"))
+            && (!kernels.is_empty() || verdict::has_line(&combined, "no races detected"))
+    }
+
+    /// Run Faial on a kernel file and require a verdict for every kernel the
+    /// state names.
+    async fn run_kernels(&self, state: &ProofState, input: &Path) -> Result<bool> {
+        let mut cmd = Command::new(self.binary());
+        cmd.arg(input).args(&self.config.args);
+        let out = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout + 10),
+            cmd.kill_on_drop(true).output(),
+        )
+        .await
+        .map_err(|_| anyhow!("Faial timed out after {} s", self.config.timeout))?
+        .context("Faial: binary not runnable")?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !self.parse_output(&stdout, &stderr, out.status.success()) {
+            return Ok(false);
+        }
+        for kernel in state
+            .goals
+            .iter()
+            .filter_map(|g| g.id.strip_prefix("kernel_"))
+        {
+            let line = format!("Kernel '{kernel}' is DRF!");
+            if !verdict::has_line(&stdout, &line) && !verdict::has_line(&stderr, &line) {
+                return Err(anyhow!("Faial gave no verdict for kernel {kernel}"));
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -208,31 +237,11 @@ impl ProverBackend for FaialBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let source = state
-            .metadata
-            .get("faial_source")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
-
         // Prefer the original source path if available.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let out = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 10),
-                Command::new(self.binary())
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| anyhow!("Faial timed out after {} s", self.config.timeout))?
-            .context("Faial: binary not runnable")?;
-
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Ok(self.parse_output(&stdout, &stderr, out.status.success()));
+            return self.run_kernels(state, Path::new(path)).await;
         }
+        let source = verdict::required_source("Faial", state, "faial_source")?;
 
         // Write source to a temporary .cu file.
         let tmp_dir = tempfile::Builder::new()
@@ -243,26 +252,7 @@ impl ProverBackend for FaialBackend {
         tokio::fs::write(&input_path, source.as_bytes())
             .await
             .context("Faial: writing temp source")?;
-
-        let mut cmd = Command::new(self.binary());
-        cmd.arg(&input_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-
-        let out = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
-            cmd.output(),
-        )
-        .await
-        .map_err(|_| anyhow!("Faial timed out after {} s", self.config.timeout))?
-        .context("Faial: binary not runnable")?;
-
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        Ok(self.parse_output(&stdout, &stderr, out.status.success()))
+        self.run_kernels(state, &input_path).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -622,10 +612,10 @@ __global__ void myKernel(float* a) {
     }
 
     #[test]
-    fn parse_output_exit_code_fallback_success() {
+    fn parse_output_silence_is_not_a_proof() {
         let backend = FaialBackend::new(ProverConfig::default());
-        // Empty output + exit 0 → race-free.
-        assert!(backend.parse_output("", "", true));
+        // Empty output + exit 0: Faial said nothing about any kernel.
+        assert!(!backend.parse_output("", "", true));
     }
 
     #[test]
@@ -649,5 +639,32 @@ __global__ void myKernel(float* a) {
         let results = backend.search_theorems("atomic").await.unwrap();
         assert!(results.iter().any(|s| s.starts_with("atomic")));
         assert!(!results.iter().any(|s| s == "__syncthreads"));
+    }
+
+    /// Lines from Faial's tutorial (README of the faial repository); not run
+    /// against the real prover.
+    #[test]
+    fn verdict_every_kernel_must_be_race_free() {
+        let backend = FaialBackend::new(ProverConfig::default());
+        assert!(backend.parse_output("Kernel 'saxpy' is DRF!\n", "", true));
+        for refuted in [
+            "Kernel 'saxpy' has 1 data-race.\n",
+            "Kernel 'a' is DRF!\nKernel 'b' has 2 data-races.\n",
+            "no races in kernel a, 1 data-race in kernel b\n",
+            "usage: faial-drf [OPTION]... FILE\n",
+        ] {
+            assert!(!backend.parse_output(refuted, "", true), "{refuted}");
+        }
+        assert!(!backend.parse_output("Kernel 'saxpy' is DRF!\n", "", false));
+    }
+
+    #[tokio::test]
+    async fn verdict_an_empty_state_is_refused() {
+        let backend = FaialBackend::new(ProverConfig::default());
+        let error = backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no source"), "{error}");
     }
 }
