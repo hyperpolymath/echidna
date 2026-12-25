@@ -294,8 +294,10 @@ async fn one_true_goal_does_not_carry_a_false_one() {
             (vec!["(= 1 1)", "(or (= 1 2) (= 1 3))"], false),
             (vec!["(or (= 1 2) (= 1 3))", "(= 1 1)"], false),
         ] {
-            let mut state = ProofState::default();
-            state.goals = goals.iter().map(|g| goal(g)).collect();
+            let state = ProofState {
+                goals: goals.iter().map(|g| goal(g)).collect(),
+                ..Default::default()
+            };
             let outcome = backend.check(&state).await.unwrap();
             assert_eq!(outcome.is_proved(), proved, "{kind:?} {goals:?}: {outcome}");
             assert_eq!(
