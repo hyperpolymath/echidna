@@ -1283,6 +1283,14 @@ impl ProverDispatcher {
                 return self.verify_proof(fallback_kind, content).await;
             };
 
+            // Chapel counts a run that exits 0 as a win, and Z3 and CVC5 exit 0
+            // on `sat`. Its win picks the prover; the prover's own backend
+            // decides whether it is a proof.
+            let confirmed = self.verify_proof(winning_kind, content).await?;
+            if !confirmed.outcome.is_proved() {
+                return Ok(confirmed);
+            }
+
             let axiom_usages = if self.config.track_axioms {
                 Some(AxiomTracker::new().scan(winning_kind, content))
             } else {
@@ -2322,6 +2330,22 @@ mod tests {
                 "{result:?}"
             );
             std::fs::remove_file(pinned.with_file_name("ran"))?;
+
+            // Exit code 0 is not a proof: a pinned z3 that answers `sat`.
+            let sat = fake(&root.join("sat"), "ran")?;
+            let script = std::fs::read_to_string(&sat)?.replace("echo unsat", "echo sat");
+            std::fs::write(&sat, script)?;
+            let mut answers_sat = manifest(IntegrityChecker::compute_shake3_512(&sat)?);
+            if let Some(entry) = answers_sat.solvers.get_mut("z3") {
+                entry.path = sat.display().to_string();
+            }
+            let result = ProverDispatcher::new()
+                .with_integrity_checker(IntegrityChecker::new(answers_sat))
+                .verify_proof_parallel(content)
+                .await?;
+            assert!(sat.with_file_name("ran").exists(), "{result:?}");
+            assert!(!result.verified, "{result:?}");
+            assert_eq!(result.outcome.status_str(), "NO_PROOF_FOUND", "{result:?}");
 
             // Tampered after pinning: Chapel leaves it out, and the
             // sequential fallback does not count either.
