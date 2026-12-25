@@ -8,6 +8,44 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — assumptions in program-verifier sources; provers that hang, 2026-12-25
+
+* The axiom tracker now has rules for Dafny, Boogie, Viper, Liquid Haskell, Why3
+and Frama-C (`+trust::assumptions+`, one table for both copies of the tracker).
+`+assume+`, `+expect+`, `+admit+`, `+inhale+`, `+free+`, `+{:axiom}+`,
+`+{:verify false}+`, `+--no-...+` options, `+lazy+` and `+ignore+` are warnings, and those
+backends refuse them; `+unsafeCoerce+` is rejected; a declared `+axiom+`, and a
+contract on a routine without a body, are noted, as `+Axiom+` is for Coq. Before,
+each of these could prove `+false+` with nothing in the report.
+* Rocq, Cubical Agda, Lean 3 and Isabelle/ZF sources get the rules of the
+language they share with Coq, Agda, Lean and Isabelle; they had none.
+* Every backend that starts a prover now has a time limit and kills the process
+when the run is abandoned. Some 100 calls had no limit, Idris 2 among them.
+Only the process echidna starts is killed, not one that a wrapper script leaves.
+
+==== Fixed — backends that reported proofs the prover did not give, 2026-12-25
+
+* *Loose verdicts.* Most backends searched the prover's whole output for a word
+such as `+valid+`, `+proved+` or `+feasible+`, so "Invalid", "not proved" and
+GLPK's "PROBLEM HAS NO PRIMAL FEASIBLE SOLUTION" were proofs. Each now matches
+the prover's own verdict line, and a proof needs a successful exit status.
+SeaHorn's verdict was read the wrong way round (`+unsat+` means safe).
+* *Partial obligations.* A state with several goals passed when its first goal
+did, or when any one of them did. Every goal now has to be proved. A problem
+with several conjectures is refused, and so is one with no goal or no source.
+* The SAT backends dropped any DIMACS file with more than one clause and
+answered "proved" without running the solver.
+* A backend that cannot put the obligation to its prover now says so instead of
+answering: ELK and Konclude (entailment goals), Nitpick and Nunchaku (they look
+for counterexamples), and states with no source for the solvers that need one.
+* Dafny proved `+ensures false+` with exit 0 from `+assume+`, `+expect+` or an
+`+{:axiom}+` lemma, and the axiom tracker has no Dafny rules; such a source is no
+longer a proof. Nor is a Cubical Agda source with a `+postulate+`, or a source
+that holds only comments.
+* The shared rules are in `+provers::verdict+`.
+* `+PVS+` now runs `+proveit+`, which must be installed beside `+pvs+`; before,
+the file was only typechecked.
+
 ==== Fixed — an open Coq goal reported as proved, 2026-12-25
 
 * A proof state built in code or in the REPL, with a goal such as `+False+`,
@@ -27,14 +65,6 @@ lines became 2,001,000 goals. Each assertion is now one goal.
 Eight ignored tests that need no prover binary run again.
 * `+ECHIDNA_REQUIRE_PROVERS=z3,cvc5+` makes a missing prover a failure in the
 tests that otherwise skip themselves.
-
-==== Fixed — `+/api/verify_raw+` had no time limit, 2026-12-25
-
-* A solver that never answered held the request for ever, and kept running
-after the client had gone. It now gets the dispatcher's time limit, and it and
-the processes it started are killed at the limit or when the request is
-dropped. The route answers `+valid: false+` and says so in `+message+`;
-`+/api/verify+`, which uses the route for SMT queries, answers `+TIMEOUT+`.
 
 ==== Fixed — false SMT proofs through dispatch and the command line, 2026-12-25
 

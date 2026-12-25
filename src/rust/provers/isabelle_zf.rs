@@ -14,13 +14,14 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 
 pub struct IsabelleZfBackend {
@@ -48,7 +49,10 @@ impl ProverBackend for IsabelleZfBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("version").output().await;
+        let output = Command::new(self.binary())
+            .arg("version")
+            .output_within(version_limit(self.config.timeout))
+            .await;
         match output {
             Ok(out) if out.status.success() => Ok(format!(
                 "{}-ZF",
@@ -91,12 +95,7 @@ impl ProverBackend for IsabelleZfBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let source: String = state
-            .metadata
-            .get("isabelle_zf_source")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
+        let source = verdict::required_source("Isabelle/ZF", state, "isabelle_zf_source")?;
         let tmp_dir = tempfile::Builder::new()
             .prefix("echidna-isabelle-zf-")
             .tempdir()
@@ -117,7 +116,7 @@ impl ProverBackend for IsabelleZfBackend {
         for arg in &self.config.args {
             cmd.arg(arg);
         }
-        match cmd.output().await {
+        match cmd.output_within(self.config.timeout).await {
             Ok(out) if out.status.success() => Ok(true),
             Ok(_) => Ok(false),
             Err(e) => Err(anyhow!("Isabelle/ZF: binary not runnable: {}", e)),
@@ -203,5 +202,22 @@ mod tests {
     fn kind_is_isabelle_zf() {
         let backend = IsabelleZfBackend::new(ProverConfig::default());
         assert_eq!(backend.kind(), ProverKind::IsabelleZF);
+    }
+
+    #[tokio::test]
+    async fn verdict_empty_source_is_refused() {
+        let backend = IsabelleZfBackend::new(ProverConfig {
+            executable: PathBuf::from("true"),
+            ..ProverConfig::default()
+        });
+        let mut state = backend
+            .parse_string("theory Check begin end")
+            .await
+            .unwrap();
+        assert!(backend.verify_proof(&state).await.unwrap());
+        state.metadata.clear();
+        assert!(backend.verify_proof(&state).await.is_err());
+        let blank = backend.parse_string(" ").await.unwrap();
+        assert!(backend.verify_proof(&blank).await.is_err());
     }
 }

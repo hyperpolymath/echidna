@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SCIP mixed-integer nonlinear programming backend
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 pub struct SCIPBackend {
     config: ProverConfig,
@@ -23,32 +21,37 @@ impl SCIPBackend {
         }
         Ok(s)
     }
+    /// Proved when SCIP's status line says it found an optimum, which shows
+    /// that the constraints have a solution. SCIP reads a file it cannot make
+    /// sense of as an empty problem and "solves" it, so a problem without
+    /// variables is an error.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        if l.contains("infeasible") || l.contains("error") {
-            Ok(false)
-        } else if l.contains("optimal") || l.contains("feasible") {
-            Ok(true)
-        } else {
-            Err(anyhow::anyhow!("SCIP inconclusive"))
+        if output
+            .lines()
+            .any(|l| l.starts_with("original problem has 0 variables"))
+        {
+            return Err(anyhow::anyhow!("SCIP read an empty problem"));
         }
+        let statuses: Vec<&str> = output
+            .lines()
+            .filter_map(|l| l.strip_prefix("SCIP Status")?.trim().strip_prefix(':'))
+            .map(str::trim)
+            .collect();
+        if statuses.is_empty() {
+            return Err(anyhow::anyhow!(
+                "SCIP inconclusive: {}",
+                verdict::excerpt(output)
+            ));
+        }
+        Ok(statuses
+            .iter()
+            .all(|s| *s == "problem is solved [optimal solution found]"))
     }
 }
 #[async_trait]
 impl ProverBackend for SCIPBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::SCIP
-    }
-    async fn version(&self) -> Result<String> {
-        let o = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-            .to_string())
     }
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
@@ -88,50 +91,14 @@ impl ProverBackend for SCIPBackend {
         Err(anyhow::anyhow!("SCIP: not an interactive prover"))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg("-f")
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("SCIP timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        let input = if let Some(src) = state.metadata.get("scip_source").and_then(|v| v.as_str()) {
-            src.to_string()
-        } else {
-            self.to_input_format(state)?
-        };
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn SCIP")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
-        }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        let (path, _guard) = verdict::source_file("SCIP", state, "scip_source", ".lp")?;
+        verdict::check_file(
+            "SCIP",
+            Command::new(&self.config.executable).arg("-f").arg(path),
+            self.config.timeout + 5,
+            |out| self.parse_result(out),
         )
         .await
-        .context("SCIP timed out")??;
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)
@@ -211,7 +178,39 @@ mod tests {
             timeout: 10,
             ..Default::default()
         });
-        assert!(b.parse_result("optimal solution found").unwrap());
-        assert!(!b.parse_result("problem is infeasible").unwrap());
+        assert!(b
+            .parse_result("SCIP Status        : problem is solved [optimal solution found]")
+            .unwrap());
+        assert!(!b
+            .parse_result("SCIP Status        : problem is solved [infeasible]")
+            .unwrap());
+    }
+
+    /// Lines from real SCIP 9 runs, except the time limit, which is from the
+    /// SCIP sources.
+    #[test]
+    fn verdict_is_the_status_line() {
+        let b = SCIPBackend::new(ProverConfig::default());
+        let run = |vars: u8, status: &str| {
+            format!(
+                "original problem has {vars} variables (0 bin, 0 int, 0 impl, 1 cont) and 1 constraints\n\
+                 feasible solution found by trivial heuristic after 0.0 seconds\n\n\
+                 SCIP Status        : {status}\n"
+            )
+        };
+        let solved = "problem is solved [optimal solution found]";
+        assert!(b.parse_result(&run(1, solved)).unwrap());
+        for status in [
+            "problem is solved [infeasible]",
+            "problem is solved [unbounded]",
+            "solving was interrupted [time limit reached]",
+        ] {
+            assert!(!b.parse_result(&run(1, status)).unwrap(), "{status}");
+        }
+        // What SCIP prints for a file holding just the word `bad`.
+        assert!(b.parse_result(&run(0, solved)).is_err());
+        assert!(b
+            .parse_result("[reader_lp.c:2432] ERROR: cannot open file <optimal.lp> for reading\n")
+            .is_err());
     }
 }

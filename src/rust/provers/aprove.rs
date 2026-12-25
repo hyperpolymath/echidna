@@ -18,11 +18,8 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
 
 /// AProVE termination verifier backend
@@ -48,26 +45,8 @@ impl AProVEBackend {
         Ok(trs)
     }
 
-    /// Parse AProVE output to determine termination result
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("YES")
-            || output.contains("Terminating")
-            || output.contains("Proven")
-            || output.contains("TERMINATING")
-        {
-            Ok(true)
-        } else if output.contains("NO")
-            || output.contains("Not terminating")
-            || output.contains("Failed")
-            || output.contains("NON-TERMINATING")
-        {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!(
-                "AProVE inconclusive or error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
-        }
+        verdict::yes_no_verdict("AProVE", output)
     }
 }
 
@@ -75,25 +54,6 @@ impl AProVEBackend {
 impl ProverBackend for AProVEBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::AProVE
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run aprove --version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let version = if !stderr.is_empty() {
-            stderr.lines().next().unwrap_or("unknown").to_string()
-        } else {
-            stdout.lines().next().unwrap_or("unknown").to_string()
-        };
-
-        Ok(version.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -136,32 +96,14 @@ impl ProverBackend for AProVEBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let trs = self.to_trs(state)?;
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn aprove")?;
-
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open aprove stdin"))?;
-            stdin
-                .write_all(trs.as_bytes())
-                .await
-                .context("Failed to write to aprove stdin")?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for aprove")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        tptp_output::decide_property(
+            "AProVE",
+            "termination",
+            state,
+            "aprove_source",
+            &self.config,
+        )
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -225,5 +167,37 @@ mod tests {
         let output = "NO\nNot terminating";
         let result = backend.parse_result(output).expect("parse_result failed");
         assert!(!result);
+    }
+
+    #[test]
+    fn verdict_is_the_first_line() {
+        let b = AProVEBackend::new(ProverConfig::default());
+        verdict::assert_verdicts(|out| b.parse_result(out), verdict::YES_NO_CASES);
+    }
+
+    /// An empty system is trivially terminating, so a state without a source or
+    /// with a goal the tool never sees must not pass.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_is_about_the_given_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("tool");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\n[ $# -eq 0 ] && cat > /dev/null\necho YES\n",
+        );
+        let b = AProVEBackend::new(ProverConfig {
+            executable,
+            ..Default::default()
+        });
+        assert!(b.verify_proof(&ProofState::default()).await.is_err());
+        let mut state = b.parse_string("(RULES f(x) -> x)").await.unwrap();
+        assert!(b.verify_proof(&state).await.unwrap());
+        state.goals.push(crate::core::Goal {
+            id: "g".to_string(),
+            target: crate::core::Term::Const("false".to_string()),
+            hypotheses: vec![],
+        });
+        assert!(b.verify_proof(&state).await.is_err());
     }
 }

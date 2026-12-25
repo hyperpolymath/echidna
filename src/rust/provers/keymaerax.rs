@@ -44,14 +44,8 @@
 //!
 //! ## Output parsing
 //!
-//! KeYmaera X reports proof status via stdout lines.  We accept any of:
-//!
-//! - `PROVED`  — proof closed
-//! - `Proved` / `proved`  — proof closed (older versions)
-//! - `OPEN`  / `Open` — open subgoals remain
-//! - `Failed` / `Untrusted`  — proof refuted or inconclusive
-//!
-//! See `parse_result` for the full classifier.
+//! KeYmaera X prints one line per archive entry, status first, for example
+//! `PROVED name: tactic=auto,...`. See `parse_result`.
 //!
 //! ## Integration tier
 //!
@@ -61,14 +55,14 @@
 
 #![allow(dead_code)]
 
+use super::process::OutputWithin;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// KeYmaera X backend for differential dynamic logic.
@@ -132,21 +126,20 @@ impl KeYmaeraXBackend {
         Ok(kyx)
     }
 
-    /// Parse KeYmaera X stdout to determine proof success.
-    ///
-    /// Returns `Ok(true)` when KeYmaera X confirms a closed proof,
-    /// `Ok(false)` when it explicitly reports an open or refuted
-    /// goal, and `Err` for inconclusive / parse-error outputs.
+    /// KeYmaera X prints one line per archive entry, status first
+    /// (`ProofStatistics.toString`): `PROVED name: tactic=...,steps=5`. The
+    /// other statuses are `UNFINISHED`, `UNFINISHED (CEX)`, `DISPROVED`,
+    /// `FAILED`, `TIMEOUT` and `SKIPPED`. Every entry must be proved.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        // Closed-proof markers (case-insensitive scan via lowercase copy).
+        let entries: Vec<&str> = output
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.contains(": tactic=") && l.contains(",tacticsize="))
+            .collect();
+        if !entries.is_empty() {
+            return Ok(entries.iter().all(|l| l.starts_with("PROVED ")));
+        }
         let lower = output.to_ascii_lowercase();
-        let closed_markers = [
-            "proved",       // generic
-            "qed",          // tactic language final marker
-            "closed",       // proof tree closed
-            "result: true", // older CLI
-            "[proof] proved",
-        ];
         let open_markers = [
             "open subgoals",
             "open goals",
@@ -156,17 +149,40 @@ impl KeYmaeraXBackend {
             "no proof",
             "not proved",
         ];
-
-        if closed_markers.iter().any(|m| lower.contains(m)) {
-            return Ok(true);
-        }
         if open_markers.iter().any(|m| lower.contains(m)) {
             return Ok(false);
         }
         Err(anyhow::anyhow!(
             "KeYmaera X output inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
+            verdict::excerpt(output)
         ))
+    }
+
+    /// Run KeYmaera X on one archive file and read its verdict.
+    async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
+        let output = Command::new(&self.config.executable)
+            .arg("-prove")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output_within(self.config.timeout)
+            .await
+            .context("Failed to run keymaerax")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("KeYmaera X", &output)?;
+        }
+        Ok(proved)
+    }
+
+    async fn run_source(&self, kyx: &str) -> Result<bool> {
+        let dir = tempfile::tempdir().context("KeYmaera X: tempdir")?;
+        let path = dir.path().join("problem.kyx");
+        tokio::fs::write(&path, kyx.as_bytes())
+            .await
+            .context("KeYmaera X: writing input")?;
+        self.run_file(&path).await
     }
 }
 
@@ -177,20 +193,7 @@ impl ProverBackend for KeYmaeraXBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-version")
-            .output()
-            .await
-            .context("Failed to run keymaerax -version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let version = if !stdout.is_empty() {
-            stdout.lines().next().unwrap_or("unknown").to_string()
-        } else {
-            stderr.lines().next().unwrap_or("unknown").to_string()
-        };
-        Ok(version.trim().to_string())
+        super::process::version_line(&self.config, "-version").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -246,37 +249,19 @@ impl ProverBackend for KeYmaeraXBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let kyx = self.to_kyx(state)?;
-        let mut child = Command::new(&self.config.executable)
-            .arg("-prove")
-            .arg("/dev/stdin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn keymaerax")?;
-
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open keymaerax stdin"))?;
-            stdin
-                .write_all(kyx.as_bytes())
-                .await
-                .context("Failed to write to keymaerax stdin")?;
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            return self.run_file(std::path::Path::new(path)).await;
         }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for keymaerax")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        // KeYmaera X often writes results to stderr depending on flags.
-        let combined = format!("{}\n{}", stdout, stderr);
-        self.parse_result(&combined)
+        if state.metadata.contains_key("keymaerax_source") {
+            let source = verdict::required_source("KeYmaera X", state, "keymaerax_source")?;
+            return self.run_source(source).await;
+        }
+        for goal in verdict::single_goal_states("KeYmaera X", state)? {
+            if !self.run_source(&self.to_kyx(&goal)?).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -433,7 +418,7 @@ mod tests {
         let config = ProverConfig::default();
         let backend = KeYmaeraXBackend::new(config);
         let result = backend
-            .parse_result("[Proof] Proved\nQED")
+            .parse_result("PROVED goal: tactic=auto,tacticsize=1,budget=9s,duration=9[ms],qe=1[ms],rcf=1,steps=5")
             .expect("parse_result failed");
         assert!(result);
     }
@@ -509,5 +494,38 @@ mod tests {
             .collect();
         assert!(names.contains(&"auto"), "expected 'auto' tactic");
         assert!(names.contains(&"QE"), "expected 'QE' tactic");
+    }
+
+    /// Line format from `ProofStatistics.toString` in the KeYmaera X source,
+    /// printed once per entry by `KeYmaeraXProofChecker`. KeYmaera X itself
+    /// was not available to run.
+    #[test]
+    fn verdict_needs_every_entry_proved() {
+        let b = KeYmaeraXBackend::new(ProverConfig::default());
+        let entry = |status: &str| {
+            format!(
+                "{status} proved: tactic=auto,tacticsize=1,budget=Duration.Inf,duration=9[ms],\
+                 qe=1[ms],rcf=1,steps=5\n"
+            )
+        };
+        for (out, want) in [
+            (entry("PROVED"), Some(true)),
+            (entry("PROVED") + &entry("PROVED"), Some(true)),
+            (entry("PROVED") + &entry("UNFINISHED"), Some(false)),
+            (entry("UNFINISHED (CEX)"), Some(false)),
+            (entry("DISPROVED"), Some(false)),
+            (entry("FAILED"), Some(false)),
+            ("disclosed: nothing\n".to_string(), None),
+            ("Not proved\n".to_string(), Some(false)),
+        ] {
+            assert_eq!(b.parse_result(&out).ok(), want, "{out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn verdict_no_goal_is_not_a_proof() {
+        let b = KeYmaeraXBackend::new(ProverConfig::default());
+        let e = b.verify_proof(&ProofState::default()).await.unwrap_err();
+        assert!(e.to_string().contains("no goal"), "{e}");
     }
 }

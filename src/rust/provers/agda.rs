@@ -8,6 +8,7 @@
 //! Agda is a Tier 1 prover in ECHIDNA with dependent type theory support.
 //! This module provides full integration with Agda's dependently-typed proof system.
 
+use super::process::OutputWithin;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use nom::{
@@ -27,6 +28,41 @@ use crate::core::{
     Theorem,
 };
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
+
+/// An option or pragma in Agda `source` that turns a check off. Agda then
+/// accepts an unfinished or circular proof, of the empty type for one, and
+/// exits 0. A `postulate` is an assumption, which the axiom tracker reports.
+pub(super) fn agda_refusal(source: &str) -> Option<&'static str> {
+    const UNCHECKED: [&str; 12] = [
+        "--allow-unsolved-metas",
+        "--allow-incomplete-matches",
+        "--no-positivity-check",
+        "--no-termination-check",
+        "--type-in-type",
+        "--omega-in-omega",
+        "--injective-type-constructors",
+        "TERMINATING",
+        "NON_TERMINATING",
+        "NO_TERMINATION_CHECK",
+        "NO_POSITIVITY_CHECK",
+        "NON_COVERING",
+    ];
+    // Only pragmas count: `{-# ... #-}`.
+    source.split("{-#").skip(1).find_map(|rest| {
+        let pragma = rest.split("#-}").next().unwrap_or("");
+        pragma
+            .split_whitespace()
+            .find_map(|word| UNCHECKED.into_iter().find(|u| *u == word))
+    })
+}
+
+/// The top-level module name, from the first `module <name> ... where`.
+pub(super) fn module_name(source: &str) -> Option<&str> {
+    source.lines().find_map(|line| {
+        let name = line.strip_prefix("module ")?.split_whitespace().next()?;
+        (name != "_" && !name.contains(['/', '\\', '(', '{'])).then_some(name)
+    })
+}
 
 /// Agda backend implementation
 pub struct AgdaBackend {
@@ -252,18 +288,6 @@ impl ProverBackend for AgdaBackend {
         ProverKind::Agda
     }
 
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to get Agda version")?;
-
-        String::from_utf8(output.stdout)
-            .context("Invalid UTF-8")
-            .map(|s| s.trim().to_string())
-    }
-
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path)
             .await
@@ -332,17 +356,12 @@ impl ProverBackend for AgdaBackend {
 
     async fn apply_tactic(&self, state: &ProofState, tactic: &Tactic) -> Result<TacticResult> {
         match tactic {
-            Tactic::Exact(_) => {
-                let mut new_state = state.clone();
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
-            },
+            // Agda never sees the term, so the goal stays open: closing it here
+            // would report a proof nobody checked.
+            Tactic::Exact(_) | Tactic::Reflexivity => Ok(TacticResult::Error(
+                "Agda: a tactic cannot close a goal without a check; verify the file instead"
+                    .to_string(),
+            )),
             Tactic::Intro(name) => {
                 let mut new_state = state.clone();
                 if let Some(goal) = new_state.goals.first_mut() {
@@ -355,17 +374,6 @@ impl ProverBackend for AgdaBackend {
                     });
                 }
                 Ok(TacticResult::Success(new_state))
-            },
-            Tactic::Reflexivity => {
-                let mut new_state = state.clone();
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
             },
             _ => Err(anyhow!("Tactic not supported in Agda")),
         }
@@ -382,6 +390,13 @@ impl ProverBackend for AgdaBackend {
         // *relative to its CWD*, so we spawn the process from the file's
         // parent directory — otherwise every non-trivial file trips
         // "module … does not match file name".
+        if let Some(source) = state.metadata.get("agda_source").and_then(|v| v.as_str()) {
+            super::verdict::required_source("Agda", state, "agda_source")?;
+            if let Some(construct) = agda_refusal(source) {
+                tracing::warn!(construct, "Agda source is not checked in full; not a proof");
+                return Ok(false);
+            }
+        }
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let p = std::path::Path::new(path);
             let mut cmd = Command::new(&self.config.executable);
@@ -393,49 +408,35 @@ impl ProverBackend for AgdaBackend {
             let output = cmd
                 .args(self.verify_flags())
                 .arg(p.file_name().map(std::path::Path::new).unwrap_or(p))
-                .output()
+                .output_within(self.config.timeout)
                 .await?;
             return Ok(output.status.success());
         }
         if let Some(source) = state.metadata.get("agda_source").and_then(|v| v.as_str()) {
-            let temp_file = std::env::temp_dir().join(format!(
-                "echidna_agda_verify_{}.agda",
-                crate::ids::temp_token()
-            ));
-            tokio::fs::write(&temp_file, source).await?;
-            let mut cmd = Command::new(&self.config.executable);
-            if let Some(parent) = temp_file.parent() {
-                cmd.current_dir(parent);
+            // Agda wants the file name to match the top-level module name.
+            let dir = tempfile::Builder::new()
+                .prefix("echidna-agda-")
+                .tempdir()
+                .context("Agda: tempdir")?;
+            let module = module_name(source).unwrap_or("Check");
+            let file = format!("{}.agda", module.replace('.', "/"));
+            let input = dir.path().join(&file);
+            if let Some(parent) = input.parent() {
+                tokio::fs::create_dir_all(parent).await?;
             }
-            let output = cmd
+            tokio::fs::write(&input, source).await?;
+            let output = Command::new(&self.config.executable)
+                .current_dir(dir.path())
                 .args(self.verify_flags())
-                .arg(
-                    temp_file
-                        .file_name()
-                        .map(std::path::Path::new)
-                        .unwrap_or(&temp_file),
-                )
-                .output()
+                .arg(&file)
+                .output_within(self.config.timeout)
                 .await?;
-            let _ = tokio::fs::remove_file(&temp_file).await;
             return Ok(output.status.success());
         }
 
-        // Fallback: reconstruct from IR (lossy). Only hit for synthetic
-        // states never backed by real source.
-        if state.goals.is_empty() {
-            return Ok(true);
-        }
-        let temp_file = std::env::temp_dir().join("echidna_agda_verify.agda");
-        let agda_code = self.export(state).await?;
-        tokio::fs::write(&temp_file, agda_code).await?;
-
-        let output = Command::new(&self.config.executable)
-            .arg(&temp_file)
-            .output()
-            .await?;
-
-        Ok(output.status.success())
+        // `export` writes every theorem as a hole and leaves the goals out, so
+        // Agda accepting its text says nothing about this state.
+        Err(anyhow!("Agda: no Agda source to check"))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -758,5 +759,83 @@ mod tests {
 
         let term = backend.parse_type_expr("Nat");
         assert_eq!(term, Term::Const("Nat".to_string()));
+    }
+
+    /// `(source, proved)`. Real Agda 2.6.3 exits 0 on every row.
+    const VERDICT_SOURCES: &[(&str, bool)] = &[
+        ("module Check where\n\ndata B : Set where\n  t : B\n", true),
+        (
+            "{-# OPTIONS --allow-unsolved-metas #-}\nmodule Check where\ny : F\ny = ?\n",
+            false,
+        ),
+        (
+            "module Check where\n{-# TERMINATING #-}\ny : F\ny = y\n",
+            false,
+        ),
+        ("", false),
+    ];
+
+    /// Run `verify_proof` on each row with a stand-in prover that exits 0.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_exit_zero_is_not_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("prover");
+        super::super::test_fixture::write_executable(&exe, "#!/bin/sh\nexit 0\n");
+        let backend = AgdaBackend::new(ProverConfig {
+            executable: exe,
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in VERDICT_SOURCES {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a string: {source:?}");
+            let file = dir.path().join("Check.agda");
+            std::fs::write(&file, source).unwrap();
+            let state = backend.parse_file(file).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a file: {source:?}");
+        }
+        // States without source: nothing stated, and one or two open goals.
+        let goal = |name: &str| Goal {
+            id: name.to_string(),
+            target: Term::Const(name.to_string()),
+            hypotheses: vec![],
+        };
+        for goals in [vec![], vec![goal("a")], vec![goal("a"), goal("b")]] {
+            let state = ProofState {
+                goals,
+                ..ProofState::default()
+            };
+            assert!(!backend.verify_proof(&state).await.unwrap_or(false));
+        }
+    }
+
+    #[test]
+    fn verdict_only_pragmas_are_refused() {
+        assert!(agda_refusal("-- TERMINATING, --type-in-type\nmodule A where").is_none());
+        assert_eq!(module_name("-- x\nmodule A.B where\n"), Some("A.B"));
+        assert_eq!(module_name("y : Set\n"), None);
+    }
+
+    /// No tactic is run here, so none may close a goal; the agent takes QED
+    /// for a proof.
+    #[tokio::test]
+    async fn verdict_an_unchecked_tactic_closes_nothing() {
+        let backend = AgdaBackend::new(ProverConfig::default());
+        let mut state = ProofState::default();
+        state.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("Void".to_string()),
+            hypotheses: vec![],
+        });
+        for tactic in [
+            Tactic::Reflexivity,
+            Tactic::Exact(Term::Const("nonsense".to_string())),
+        ] {
+            let result = backend.apply_tactic(&state, &tactic).await.unwrap();
+            assert!(matches!(result, TacticResult::Error(_)), "{tactic:?}");
+        }
     }
 }

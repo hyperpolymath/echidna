@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::smt_verdict::script_verdict;
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
 
 /// OpenSMT SMT solver backend
@@ -34,23 +35,9 @@ impl OpenSmtBackend {
 
     /// Parse OpenSMT output to determine success or failure
     ///
-    /// "unsat" (on any line) → success; "sat" or "unknown" → failure.
+    /// Proved when every answer is "unsat"; an error line or no answer is an error.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        for line in output.lines() {
-            let trimmed = line.trim().to_lowercase();
-
-            // Success
-            if trimmed == "unsat" {
-                return Ok(true);
-            }
-
-            // Failure
-            if trimmed == "sat" || trimmed == "unknown" {
-                return Ok(false);
-            }
-        }
-
-        Ok(false)
+        script_verdict("(check-sat)", output).into_result("OpenSMT")
     }
 }
 
@@ -99,14 +86,7 @@ impl ProverBackend for OpenSmtBackend {
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let temp_path = "/tmp/echidna_opensmt.smt2";
-        tokio::fs::write(temp_path, content).await?;
-        Ok(ProofState {
-            goals: vec![],
-            context: crate::core::Context::default(),
-            proof_script: vec![],
-            metadata: std::collections::HashMap::new(),
-        })
+        Ok(tptp_output::file_state("opensmt", content))
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -116,28 +96,16 @@ impl ProverBackend for OpenSmtBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if state.proof_script.is_empty() {
-            return Ok(false);
-        }
-        let content = state
-            .proof_script
-            .iter()
-            .map(|t| format!("{:?}", t))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let temp_path = "/tmp/echidna_opensmt.smt2";
-        tokio::fs::write(temp_path, &content).await?;
-
-        let output = Command::new(&self.config.executable)
-            .arg(temp_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await
-            .context("Failed to run OpenSMT")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        let source = verdict::required_source("OpenSMT", state, "opensmt_source")?;
+        tptp_output::check_source(
+            "OpenSMT",
+            &mut Command::new(&self.config.executable),
+            source,
+            ".smt2",
+            self.config.timeout + 5,
+            |out| script_verdict(source, out).into_result("OpenSMT"),
+        )
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -198,6 +166,7 @@ impl ProverBackend for OpenSmtBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provers::smt_verdict::SMTLIB_CASES;
 
     #[test]
     fn test_opensmt_backend_creation() {
@@ -230,5 +199,45 @@ mod tests {
         let backend = OpenSmtBackend::new(config);
         let output = "sat\n";
         assert!(!backend.parse_result(output).unwrap());
+    }
+
+    #[test]
+    fn verdict_every_answer_counts() {
+        let backend = OpenSmtBackend::new(ProverConfig::default());
+        verdict::assert_verdicts(|out| backend.parse_result(out), SMTLIB_CASES);
+    }
+
+    /// Runs the real prover. `None` means the problem must be refused.
+    #[tokio::test]
+    #[ignore] // Requires opensmt on PATH
+    async fn verdict_live() {
+        let backend = OpenSmtBackend::new(ProverConfig {
+            executable: PathBuf::from("opensmt"),
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in [
+            (
+                "(set-logic QF_UF)(declare-fun p () Bool)(assert p)(assert (not p))(check-sat)",
+                Some(true),
+            ),
+            (
+                "(set-logic QF_UF)(declare-fun p () Bool)(assert p)(check-sat)",
+                Some(false),
+            ),
+            (
+                "(set-logic QF_UF)(declare-fun p () Bool)(assert p)(check-sat)(echo \"unsat\")",
+                None,
+            ),
+            (
+                "(set-logic QF_UF)(assert (not zz))(assert false)(check-sat)",
+                None,
+            ),
+            ("", None),
+        ] {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await;
+            assert_eq!(got.as_ref().ok(), want.as_ref(), "{source}: {got:?}");
+        }
     }
 }

@@ -11,10 +11,10 @@
 
 #![allow(dead_code)]
 
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use super::process::version_or_note;
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -45,14 +45,7 @@ impl ProverBackend for Acl2sBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("acl2s@unavailable".to_string()),
-            Err(_) => Ok("acl2s@not-installed".to_string()),
-        }
+        Ok(version_or_note(&self.binary(), "acl2s", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -87,33 +80,12 @@ impl ProverBackend for Acl2sBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let source: String = state
-            .metadata
-            .get("acl2s_source")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-acl2s-")
-            .tempdir()
-            .context("ACL2s: tempdir")?;
-        let input = tmp_dir.path().join("check.lisp");
-        tokio::fs::write(&input, source.as_bytes())
-            .await
-            .context("ACL2s: writing input")?;
+        // An ACL2s image reads events from standard input as ACL2 does, and
+        // like ACL2 exits 0 after a failed event.
+        let source = super::verdict::required_source("ACL2s", state, "acl2s_source")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg("-f")
-            .arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-        match cmd.output().await {
-            Ok(out) if out.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("ACL2s: binary not runnable: {}", e)),
-        }
+        cmd.args(&self.config.args);
+        super::acl2::run_acl2_events("ACL2s", cmd, source, self.config.timeout).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -172,6 +144,31 @@ impl ProverBackend for Acl2sBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ACL2s is an ACL2 image, and ACL2 exits 0 after a failed event (seen in
+    /// a real ACL2 8.5), so a clean exit alone is not a proof.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_a_clean_exit_is_not_a_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("acl2s");
+        super::super::test_fixture::write_executable(
+            &exe,
+            "#!/bin/sh\n[ $# -gt 0 ] && exit 0\ncat > /dev/null\necho '******** FAILED ********'\n",
+        );
+        let backend = Acl2sBackend::new(ProverConfig {
+            executable: exe,
+            ..Default::default()
+        });
+        let state = backend
+            .parse_string("(defthm bad (equal x y))")
+            .await
+            .unwrap();
+        assert!(!backend.verify_proof(&state).await.unwrap());
+        assert!(backend.verify_proof(&ProofState::default()).await.is_err());
+        let blank = backend.parse_string(" \n").await.unwrap();
+        assert!(backend.verify_proof(&blank).await.is_err());
+    }
 
     #[test]
     fn kind_is_acl2s() {

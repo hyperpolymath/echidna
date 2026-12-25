@@ -8,6 +8,7 @@
 //! Integrates with Coq via SerAPI (sertop) for programmatic interaction.
 //! Supports parsing .v files, executing tactics, and proof verification.
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,32 @@ fn coq_unproved_marker(source: &str) -> Option<AxiomUsage> {
         .scan(ProverKind::Coq, source)
         .into_iter()
         .find(|u| u.danger_level >= DangerLevel::Warning)
+}
+
+/// A switch in Coq `source` that turns a kernel check off. `coqc` then accepts
+/// `Fixpoint f (n : nat) : False := f n.` and exits 0, without a word in its
+/// output.
+fn coq_disabled_check(source: &str) -> Option<&'static str> {
+    const SWITCHES: [&str; 4] = [
+        "Unset Guard Checking",
+        "Unset Positivity Checking",
+        "Unset Universe Checking",
+        "bypass_check",
+    ];
+    let words = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    SWITCHES.into_iter().find(|switch| words.contains(switch))
+}
+
+/// Why Coq `source` cannot count as a proof even when `coqc` exits 0, or
+/// `None`. Shared with the Rocq backend.
+pub(super) fn coq_refusal(source: &str) -> Option<String> {
+    if let Some(usage) = coq_unproved_marker(source) {
+        return Some(match usage.line {
+            Some(line) => format!("`{}` on line {line}", usage.construct),
+            None => format!("`{}`", usage.construct),
+        });
+    }
+    coq_disabled_check(source).map(|switch| format!("`{switch}`"))
 }
 
 /// Coq theorem prover backend
@@ -203,7 +230,10 @@ impl CoqBackend {
             cmd.arg(arg);
         }
 
-        let process = cmd.spawn().context("Failed to start sertop process")?;
+        let process = cmd
+            .kill_on_drop(true)
+            .spawn()
+            .context("Failed to start sertop process")?;
 
         Ok(CoqSession {
             process,
@@ -710,12 +740,11 @@ impl CoqBackend {
 
     /// Parse goals from SerAPI response
     fn parse_goals_response(&self, _resp: SExp) -> Result<Vec<Goal>> {
-        // Simplified goal parsing
-        // In a real implementation, this would parse the full S-expression
-        // structure returned by SerAPI
-
-        // For now, return a placeholder
-        Ok(vec![])
+        // SerAPI's S-expression reply is not read yet. "No goals" would claim a
+        // finished proof, so the honest answer is an error.
+        Err(anyhow!(
+            "Coq: reading the goals left by a tactic is not supported"
+        ))
     }
 
     /// Parse a Coq tactic string to universal Tactic
@@ -847,7 +876,7 @@ impl ProverBackend for CoqBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(self.coqc())
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get Coq version")?;
 
@@ -941,7 +970,10 @@ impl ProverBackend for CoqBackend {
         match self.exec_coq(&coq_cmd).await {
             Ok(_) => {
                 // Get new goals
-                let new_goals = self.get_goals().await.unwrap_or_default();
+                let new_goals = match self.get_goals().await {
+                    Ok(goals) => goals,
+                    Err(e) => return Ok(TacticResult::Error(e.to_string())),
+                };
 
                 let mut new_state = state.clone();
                 new_state.goals = new_goals.clone();
@@ -969,11 +1001,15 @@ impl ProverBackend for CoqBackend {
             let source = super::bounded_read_proof_file(std::path::Path::new(path))
                 .await
                 .context("Failed to read Coq file")?;
-            if let Some(usage) = coq_unproved_marker(&source) {
+            if !super::verdict::states_something("coq_source", &source) {
+                return Err(anyhow!(
+                    "Coq: {path} is empty, so there is nothing to prove"
+                ));
+            }
+            if let Some(construct) = coq_refusal(&source) {
                 tracing::warn!(
                     file = %path,
-                    construct = %usage.construct,
-                    line = ?usage.line,
+                    %construct,
                     "Coq file closes a proof without proving it; not a proof"
                 );
                 return Ok(false);
@@ -981,16 +1017,16 @@ impl ProverBackend for CoqBackend {
             let output = Command::new(self.coqc())
                 .args(&self.config.args)
                 .arg(path)
-                .output()
+                .output_within(self.config.timeout)
                 .await
                 .context("Failed to run coqc")?;
             return Ok(output.status.success());
         }
-        if let Some(source) = state.metadata.get("coq_source").and_then(|v| v.as_str()) {
-            if let Some(usage) = coq_unproved_marker(source) {
+        if state.metadata.contains_key("coq_source") {
+            let source = super::verdict::required_source("Coq", state, "coq_source")?;
+            if let Some(construct) = coq_refusal(source) {
                 tracing::warn!(
-                    construct = %usage.construct,
-                    line = ?usage.line,
+                    %construct,
                     "Coq source closes a proof without proving it; not a proof"
                 );
                 return Ok(false);
@@ -1003,7 +1039,7 @@ impl ProverBackend for CoqBackend {
             let output = Command::new(self.coqc())
                 .args(&self.config.args)
                 .arg(&temp_file)
-                .output()
+                .output_within(self.config.timeout)
                 .await
                 .context("Failed to run coqc")?;
             let _ = tokio::fs::remove_file(&temp_file).await;
@@ -1013,13 +1049,16 @@ impl ProverBackend for CoqBackend {
         // Fallback: reconstruct from IR. Lossy; only hit for synthetic states
         // that were never parsed from real Coq source.
         //
-        // A goal still in the state is open, and a state with no theorem
-        // would be an empty file, which coqc accepts.
+        // A goal still in the state is open, and `export` leaves it so. A state
+        // with no theorem would be an empty file, which coqc accepts.
         if !state.goals.is_empty() || state.context.theorems.is_empty() {
             return Ok(false);
         }
+        if state.context.theorems.iter().any(|t| t.proof.is_none()) {
+            return Err(anyhow!("Coq: no Coq source, and a theorem without a proof"));
+        }
         let proof_script = self.export(state).await?;
-        if coq_unproved_marker(&proof_script).is_some() {
+        if coq_refusal(&proof_script).is_some() {
             return Ok(false);
         }
         let temp_file =
@@ -1031,7 +1070,7 @@ impl ProverBackend for CoqBackend {
         let output = Command::new(self.coqc())
             .args(&self.config.args)
             .arg(&temp_file)
-            .output()
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run coqc")?;
         let _ = tokio::fs::remove_file(&temp_file).await;
@@ -1317,5 +1356,74 @@ Qed.
                 "Expected non-empty version string from coqc"
             );
         }
+    }
+
+    /// `(source, proved)`. Real `coqc` 8.18 exits 0, silently, on every row.
+    const VERDICT_SOURCES: &[(&str, bool)] = &[
+        ("Theorem t : True.\nProof. exact I. Qed.\n", true),
+        ("Theorem t : 1 = 2.\nAdmitted.\n", false),
+        (
+            "Unset Guard Checking.\nFixpoint f (n : nat) : False := f n.\n",
+            false,
+        ),
+        ("", false),
+    ];
+
+    /// Run `verify_proof` on each row with a stand-in prover that exits 0.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_exit_zero_is_not_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("prover");
+        super::super::test_fixture::write_executable(&exe, "#!/bin/sh\nexit 0\n");
+        let backend = CoqBackend::new(ProverConfig {
+            executable: exe,
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in VERDICT_SOURCES {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a string: {source:?}");
+            let file = dir.path().join("Check.v");
+            std::fs::write(&file, source).unwrap();
+            let state = backend.parse_file(file).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a file: {source:?}");
+        }
+        // States without source: nothing stated, and one or two open goals.
+        let goal = |name: &str| Goal {
+            id: name.to_string(),
+            target: Term::Const(name.to_string()),
+            hypotheses: vec![],
+        };
+        for goals in [vec![], vec![goal("a")], vec![goal("a"), goal("b")]] {
+            let state = ProofState {
+                goals,
+                ..ProofState::default()
+            };
+            assert!(!backend.verify_proof(&state).await.unwrap_or(false));
+        }
+    }
+
+    #[test]
+    fn verdict_disabled_kernel_checks_are_refused() {
+        for source in [
+            "Unset\n  Guard Checking.",
+            "Local Unset Universe Checking.",
+            "#[bypass_check(guard)] Fixpoint f (n : nat) : False := f n.",
+        ] {
+            assert!(coq_refusal(source).is_some(), "{source}");
+        }
+        assert!(coq_refusal("Set Guard Checking.").is_none());
+    }
+
+    /// The reply was dropped and read as "no goals", so every tactic SerAPI
+    /// accepted finished the proof.
+    #[test]
+    fn verdict_unread_goals_are_not_no_goals() {
+        let backend = CoqBackend::new(ProverConfig::default());
+        let reply = SExp::list(vec![SExp::atom("Answer")]);
+        assert!(backend.parse_goals_response(reply).is_err());
     }
 }

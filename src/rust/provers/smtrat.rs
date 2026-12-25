@@ -12,14 +12,13 @@
 
 #![allow(dead_code)]
 
-use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::smt_verdict::script_verdict;
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
 
 /// SMT-RAT nonlinear arithmetic SMT solver backend
@@ -36,23 +35,9 @@ impl SmtRatBackend {
 
     /// Parse SMT-RAT output to determine success or failure
     ///
-    /// Same as OpenSMT: "unsat" → success; "sat" or "unknown" → failure.
+    /// Proved when every answer is "unsat"; an error line or no answer is an error.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        for line in output.lines() {
-            let trimmed = line.trim().to_lowercase();
-
-            // Success
-            if trimmed == "unsat" {
-                return Ok(true);
-            }
-
-            // Failure
-            if trimmed == "sat" || trimmed == "unknown" {
-                return Ok(false);
-            }
-        }
-
-        Ok(false)
+        script_verdict("(check-sat)", output).into_result("SMT-RAT")
     }
 }
 
@@ -62,30 +47,13 @@ impl ProverBackend for SmtRatBackend {
         ProverKind::SmtRat
     }
 
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to get SMT-RAT version")?;
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    }
-
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
         self.parse_string(&content).await
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let temp_path = "/tmp/echidna_smtrat.smt2";
-        tokio::fs::write(temp_path, content).await?;
-        Ok(ProofState {
-            goals: vec![],
-            context: crate::core::Context::default(),
-            proof_script: vec![],
-            metadata: std::collections::HashMap::new(),
-        })
+        Ok(tptp_output::file_state("smtrat", content))
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -95,28 +63,16 @@ impl ProverBackend for SmtRatBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if state.proof_script.is_empty() {
-            return Ok(false);
-        }
-        let content = state
-            .proof_script
-            .iter()
-            .map(|t| format!("{:?}", t))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let temp_path = "/tmp/echidna_smtrat.smt2";
-        tokio::fs::write(temp_path, &content).await?;
-
-        let output = Command::new(&self.config.executable)
-            .arg(temp_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await
-            .context("Failed to run SMT-RAT")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        let source = verdict::required_source("SMT-RAT", state, "smtrat_source")?;
+        tptp_output::check_source(
+            "SMT-RAT",
+            &mut Command::new(&self.config.executable),
+            source,
+            ".smt2",
+            self.config.timeout + 5,
+            |out| script_verdict(source, out).into_result("SMT-RAT"),
+        )
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -177,6 +133,7 @@ impl ProverBackend for SmtRatBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provers::smt_verdict::SMTLIB_CASES;
 
     #[test]
     fn test_smtrat_backend_creation() {
@@ -199,5 +156,11 @@ mod tests {
         let backend = SmtRatBackend::new(config);
         let output = "sat\n";
         assert!(!backend.parse_result(output).unwrap());
+    }
+
+    #[test]
+    fn verdict_every_answer_counts() {
+        let backend = SmtRatBackend::new(ProverConfig::default());
+        verdict::assert_verdicts(|out| backend.parse_result(out), SMTLIB_CASES);
     }
 }

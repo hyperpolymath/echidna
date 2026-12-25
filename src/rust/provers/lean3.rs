@@ -27,16 +27,24 @@
 
 #![allow(dead_code)]
 
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use super::process::{check_text, version_or_note};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Lean 3 theorem prover backend.
+/// Whether Lean 3 reported a declaration that depends on `sorry`: a line
+/// `<file>:<line>:<col>: warning: declaration '<name>' uses sorry`.
+fn reports_sorry(output: &str) -> bool {
+    output
+        .lines()
+        .any(|line| line.contains(": warning: declaration '") && line.ends_with("uses sorry"))
+}
+
 pub struct Lean3Backend {
     config: ProverConfig,
 }
@@ -64,17 +72,7 @@ impl ProverBackend for Lean3Backend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            },
-            Ok(out) => Ok(format!(
-                "lean3@unavailable (status {:?})",
-                out.status.code()
-            )),
-            Err(_) => Ok("lean3@not-installed".to_string()),
-        }
+        Ok(version_or_note(&self.binary(), "lean3", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -116,50 +114,12 @@ impl ProverBackend for Lean3Backend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let source: String = state
-            .metadata
-            .get("lean3_source")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| {
-                state
-                    .goals
-                    .first()
-                    .map(|g| format!("{}", g.target))
-                    .unwrap_or_default()
-            });
-
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-lean3-")
-            .tempdir()
-            .context("Lean 3: tempdir")?;
-        let input = tmp_dir.path().join("check.lean");
-        tokio::fs::write(&input, source.as_bytes())
-            .await
-            .context("Lean 3: writing input")?;
-
+        let source = super::verdict::required_source("Lean 3", state, "lean3_source")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg("--make")
-            .arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-
-        match cmd.output().await {
-            Ok(out) if out.status.success() => Ok(true),
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                tracing::debug!(
-                    status = ?out.status.code(),
-                    "Lean 3: verify_proof rejected"
-                );
-                tracing::trace!(stderr = %stderr);
-                Ok(false)
-            },
-            Err(e) => Err(anyhow!("Lean 3: binary not runnable: {}", e)),
-        }
+        cmd.arg("--make");
+        let out = check_text("Lean 3", &mut cmd, "check.lean", source, &self.config).await?;
+        // Lean 3 exits 0 on a `sorry` and only warns about it.
+        Ok(out.status.success() && !reports_sorry(&super::verdict::combined(&out)))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -266,5 +226,55 @@ mod tests {
     fn kind_is_lean3() {
         let backend = Lean3Backend::new(ProverConfig::default());
         assert_eq!(backend.kind(), ProverKind::Lean3);
+    }
+    /// `(source, output, exit status, proved)`; output of real runs of
+    /// `lean --make` from Lean 3.51.1.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        ("theorem t : true := trivial\n", "", 0, true),
+        (
+            "theorem t : false := sorry\n",
+            "/tmp/check.lean:1:0: warning: declaration 't' uses sorry\n",
+            0,
+            false,
+        ),
+        (
+            "theorem t : false := trivial\n",
+            "/tmp/check.lean:1:21: error: type mismatch, term\n  trivial\nhas type\n  true\n",
+            1,
+            false,
+        ),
+        ("\n", "", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\ncat '{}'\nexit {exit}\n", text.display()),
+            );
+            let backend = Lean3Backend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = Lean3Backend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

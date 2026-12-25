@@ -15,6 +15,7 @@
 //! - Industrial strength (AMD, Intel, etc.)
 //! - Executable specifications
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -25,7 +26,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::core::{Context, Definition, Goal, ProofState, Tactic, TacticResult, Term, Theorem};
-use crate::provers::{ProverBackend, ProverConfig, ProverKind};
+use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
 
 /// ACL2 theorem prover backend
 pub struct ACL2Backend {
@@ -349,7 +350,10 @@ impl ACL2Backend {
             cmd.arg(arg);
         }
 
-        let process = cmd.spawn().context("Failed to start ACL2 process")?;
+        let process = cmd
+            .kill_on_drop(true)
+            .spawn()
+            .context("Failed to start ACL2 process")?;
 
         Ok(ACL2Session {
             process,
@@ -1141,6 +1145,29 @@ impl ACL2Backend {
     }
 
     /// Generate ACL2 defthm with hints
+    /// Events stating every goal of a state that has no original source. The
+    /// context theorems are left out: they are not part of the obligation.
+    async fn goal_events(&self, state: &ProofState) -> Result<String> {
+        if state.goals.is_empty() {
+            return Err(anyhow!("ACL2: the proof state has no goal to prove"));
+        }
+        let definitions = ProofState {
+            context: Context {
+                theorems: vec![],
+                ..state.context.clone()
+            },
+            ..state.clone()
+        };
+        let mut events = self.export(&definitions).await?;
+        for (i, goal) in state.goals.iter().enumerate() {
+            events.push_str(&format!(
+                "(defthm echidna-goal-{i}\n  {}\n  :rule-classes nil)\n\n",
+                self.term_to_sexp(&goal.target).to_lisp()
+            ));
+        }
+        Ok(events)
+    }
+
     fn generate_defthm(&self, name: &str, formula: &Term, hints: &[ACL2Hint]) -> String {
         let formula_sexp = self.term_to_sexp(formula);
 
@@ -1191,6 +1218,92 @@ fn find_sexp_end(s: &str) -> Result<usize> {
     Err(anyhow!("Unmatched parentheses"))
 }
 
+/// ACL2 names a source may not use: each lets a file carry on after a failed
+/// event, or admit an event without proof, so that reaching the end of the
+/// file no longer means that every event was proved.
+const ACL2_UNCHECKED: [&str; 9] = [
+    "(ld ",
+    "ld-error",
+    "ld-skip-proofs",
+    "ld-redefinition",
+    "skip-proofs",
+    "defaxiom",
+    "defttag",
+    "raw-mode",
+    "ld-missing-input-ok",
+];
+
+/// Run `source` in the ACL2 image `command` starts, and report whether every
+/// event in it was admitted.
+///
+/// ACL2 exits 0 and carries on after a failed event, prints `Q.E.D.` for each
+/// theorem that does pass, and prints a `Summary` for failures too, so none
+/// of these is a verdict on the file. The source is loaded by `ld` with
+/// `:ld-error-action :error`, which stops at the first failed event and
+/// returns an error; `ld` returns `:eof` only when it read the whole file.
+/// Only then is a random token printed, and only that token is a proof.
+pub(super) async fn run_acl2_events(
+    prover: &str,
+    mut command: Command,
+    source: &str,
+    limit_secs: u64,
+) -> Result<bool> {
+    let lower = source.to_lowercase();
+    if let Some(name) = ACL2_UNCHECKED.into_iter().find(|name| lower.contains(name)) {
+        return Err(anyhow!(
+            "{prover}: the source uses `{}`, which admits events without proof",
+            name.trim()
+        ));
+    }
+    if !["thm", "defun", "defrule", "(verify"]
+        .iter()
+        .any(|event| lower.contains(event))
+    {
+        return Err(anyhow!("{prover}: the source has no event to prove"));
+    }
+
+    let dir = tempfile::Builder::new()
+        .prefix("echidna-acl2-")
+        .tempdir()
+        .context("Failed to create ACL2 temp dir")?;
+    let input = dir.path().join("check.lisp");
+    tokio::fs::write(&input, source)
+        .await
+        .context("Failed to write temp file")?;
+    let token = crate::ids::temp_token();
+    let driver = acl2_driver(&input.display().to_string(), &token);
+
+    let output = super::process::run(prover, &mut command, &driver, limit_secs).await?;
+    verdict::require_success(prover, &output)?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(verdict::has_line(&stdout, &acl2_verdict_line(&token)))
+}
+
+/// The line the driver prints when every event was admitted.
+fn acl2_verdict_line(token: &str) -> String {
+    format!("ECHIDNA-ADMITTED-{token}")
+}
+
+/// The commands given to ACL2 on standard input. The verdict line is printed
+/// in two parts, so it is not in the commands themselves.
+fn acl2_driver(path: &str, token: &str) -> String {
+    format!(
+        "(acl2::mv-let (erp val acl2::state)\n\
+         \x20 (acl2::ld \"{path}\" :ld-error-action :error)\n\
+         \x20 (acl2::if (acl2::and (acl2::not erp) (acl2::eq val :eof)\n\
+         \x20              (acl2::not (acl2::global-val 'acl2::skip-proofs-seen (acl2::w acl2::state)))\n\
+         \x20              (acl2::not (acl2::global-val 'acl2::redef-seen (acl2::w acl2::state))))\n\
+         \x20   (acl2::pprogn\n\
+         \x20     (acl2::newline acl2::*standard-co* acl2::state)\n\
+         \x20     (acl2::princ$ \"ECHIDNA-ADMITTED-\" acl2::*standard-co* acl2::state)\n\
+         \x20     (acl2::princ$ \"{token}\" acl2::*standard-co* acl2::state)\n\
+         \x20     (acl2::newline acl2::*standard-co* acl2::state)\n\
+         \x20     (acl2::value :invisible))\n\
+         \x20   (acl2::value :invisible)))\n\
+         (acl2::good-bye)\n"
+    )
+}
+
 #[async_trait]
 impl ProverBackend for ACL2Backend {
     fn kind(&self) -> ProverKind {
@@ -1207,7 +1320,7 @@ impl ProverBackend for ACL2Backend {
                 .unwrap_or("acl2"),
         )
         .arg("--help")
-        .output()
+        .output_within(version_limit(self.config.timeout))
         .await
         .context("Failed to get ACL2 version")?;
 
@@ -1330,7 +1443,9 @@ impl ProverBackend for ACL2Backend {
 
         // If we have goals, try to prove with the hint
         if state.goals.is_empty() {
-            return Ok(TacticResult::QED);
+            return Ok(TacticResult::Error(
+                "No goal to apply a tactic to".to_string(),
+            ));
         }
 
         let goal = &state.goals[0];
@@ -1342,34 +1457,43 @@ impl ProverBackend for ACL2Backend {
             &[hint],
         );
 
-        // Try to prove in ACL2
-        match self.send_command(&defthm).await {
-            Ok(output) => {
-                if output.contains("Q.E.D.")
-                    || output.contains("Summary") && output.contains("proved")
-                {
-                    // Goal proved
-                    let mut new_state = state.clone();
-                    new_state.goals.remove(0);
-                    new_state.proof_script.push(tactic.clone());
-
-                    if new_state.goals.is_empty() {
-                        Ok(TacticResult::QED)
-                    } else {
-                        Ok(TacticResult::Success(new_state))
-                    }
-                } else if output.contains("FAILED") || output.contains("Error") {
-                    Ok(TacticResult::Error(format!(
-                        "ACL2 proof failed: {}",
-                        output
-                    )))
+        // The definitions of the state, then the goal with its hint. Only a run
+        // that admits all of them proves the goal.
+        let definitions = ProofState {
+            context: Context {
+                theorems: vec![],
+                ..state.context.clone()
+            },
+            ..state.clone()
+        };
+        let events = format!("{}{defthm}\n", self.export(&definitions).await?);
+        let executable = if self.config.executable.as_os_str().is_empty() {
+            PathBuf::from("acl2")
+        } else {
+            self.config.executable.clone()
+        };
+        match run_acl2_events(
+            "ACL2",
+            Command::new(executable),
+            &events,
+            self.config.timeout,
+        )
+        .await
+        {
+            Ok(true) => {
+                let mut new_state = state.clone();
+                new_state.goals.remove(0);
+                new_state.proof_script.push(tactic.clone());
+                if new_state.goals.is_empty() {
+                    Ok(TacticResult::QED)
                 } else {
-                    // Proof in progress
-                    let mut new_state = state.clone();
-                    new_state.proof_script.push(tactic.clone());
                     Ok(TacticResult::Success(new_state))
                 }
             },
+            Ok(false) => Ok(TacticResult::Error(format!(
+                "ACL2 did not prove goal {}",
+                goal.id
+            ))),
             Err(e) => Ok(TacticResult::Error(e.to_string())),
         }
     }
@@ -1384,73 +1508,14 @@ impl ProverBackend for ACL2Backend {
 
         // Prefer the original Lisp source — ACL2's `term_to_sexp`
         // round-trip is lossy for anything beyond trivial arithmetic.
-        let source_file: Option<PathBuf> =
-            if let Some(p) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-                Some(PathBuf::from(p))
-            } else if let Some(src) = state.metadata.get("acl2_source").and_then(|v| v.as_str()) {
-                let tmp = std::env::temp_dir().join(format!(
-                    "echidna_acl2_verify_{}.lisp",
-                    crate::ids::temp_token()
-                ));
-                tokio::fs::write(&tmp, src)
-                    .await
-                    .context("Failed to write temp file")?;
-                Some(tmp)
-            } else {
-                None
-            };
-
-        if let Some(path) = source_file {
-            let stdin_file =
-                std::fs::File::open(&path).context("Failed to open source file for ACL2 stdin")?;
-            let output = Command::new(exec)
-                .stdin(std::process::Stdio::from(stdin_file))
-                .output()
-                .await
-                .context("Failed to run ACL2")?;
-            if !state.metadata.contains_key("source_path") {
-                let _ = tokio::fs::remove_file(&path).await;
-            }
-            let output_str = String::from_utf8_lossy(&output.stdout);
-            let err_str = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}{}", output_str, err_str);
-            return Ok(combined.contains("Q.E.D.")
-                || (combined.contains("Summary") && !combined.contains("FAILED")));
-        }
-
-        if state.goals.is_empty() {
-            return Ok(true);
-        }
-        // Export and check
-        let content = self.export(state).await?;
-
-        // Write to temp file
-        let temp_file = std::env::temp_dir().join(format!(
-            "echidna_acl2_verify_{}.lisp",
-            crate::ids::temp_token()
-        ));
-
-        tokio::fs::write(&temp_file, &content)
-            .await
-            .context("Failed to write temp file")?;
-
-        let stdin_file =
-            std::fs::File::open(&temp_file).context("Failed to open temp file for ACL2 stdin")?;
-
-        let output = Command::new(exec)
-            .stdin(std::process::Stdio::from(stdin_file))
-            .output()
-            .await
-            .context("Failed to run ACL2")?;
-
-        // Clean up
-        let _ = tokio::fs::remove_file(&temp_file).await;
-
-        let output_str = String::from_utf8_lossy(&output.stdout);
-        let err_str = String::from_utf8_lossy(&output.stderr);
-        let combined = format!("{}{}", output_str, err_str);
-        Ok(combined.contains("Q.E.D.")
-            || (combined.contains("Summary") && !combined.contains("FAILED")))
+        let source = if let Some(p) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            super::bounded_read_proof_file(p).await?
+        } else if state.metadata.contains_key("acl2_source") {
+            verdict::required_source("ACL2", state, "acl2_source")?.to_string()
+        } else {
+            self.goal_events(state).await?
+        };
+        run_acl2_events("ACL2", Command::new(exec), &source, self.config.timeout).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -1659,6 +1724,135 @@ impl ACL2Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Source for a fake ACL2: prints `output` and exits 0, as ACL2 does
+    /// whether or not the events passed.
+    #[cfg(unix)]
+    fn fake_acl2(dir: &std::path::Path, output: &str) -> ACL2Backend {
+        let exe = dir.join("acl2");
+        super::super::test_fixture::write_executable(
+            &exe,
+            &format!(
+                "#!/bin/sh\n[ $# -gt 0 ] && exit 0\ncat > /dev/null\ncat <<'EOF'\n{output}\nEOF\n"
+            ),
+        );
+        ACL2Backend::new(ProverConfig {
+            executable: exe,
+            ..Default::default()
+        })
+    }
+
+    /// Output of a real ACL2 8.5. The first theorem passes and the second
+    /// fails; ACL2 prints `Q.E.D.`, prints a `Summary` for both and exits 0.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_a_passing_event_is_not_a_passing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = "ACL2 !>\nQ.E.D.\n\nSummary\nForm:  ( DEFTHM T1 ...)\n T1\n\
+                      ACL2 !>\nSummary\nForm:  ( DEFTHM BAD ...)\n\n\
+                      ACL2 Error [Failure] in ( DEFTHM BAD ...):  See :DOC failure.\n\n\
+                      ******** FAILED ********\nACL2 !>";
+        let backend = fake_acl2(dir.path(), output);
+        let state = backend
+            .parse_string("(defthm t1 (equal x x)) (defthm bad (equal x y))")
+            .await
+            .unwrap();
+        assert!(!backend.verify_proof(&state).await.unwrap());
+        // The goals of a state without a source go the same way.
+        let mut bare = state.clone();
+        bare.metadata.clear();
+        assert!(!backend.verify_proof(&bare).await.unwrap());
+        let events = backend.goal_events(&bare).await.unwrap();
+        assert!(events.contains("echidna-goal-0") && events.contains("echidna-goal-1"));
+    }
+
+    /// The driver ends in a line that only it can print.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_line_is_the_drivers_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("acl2");
+        // Stands in for an ACL2 that admits everything: it runs the driver's
+        // two `princ$` calls.
+        super::super::test_fixture::write_executable(
+            &exe,
+            "#!/bin/sh\n[ $# -gt 0 ] && exit 0\n\
+             token=$(sed -n 's/.*princ\\$ \"\\([0-9a-f]\\{32\\}\\)\".*/\\1/p')\n\
+             echo \"ECHIDNA-ADMITTED-$token\"\n",
+        );
+        let backend = ACL2Backend::new(ProverConfig {
+            executable: exe,
+            ..Default::default()
+        });
+        let state = backend
+            .parse_string("(defthm t1 (equal x x))")
+            .await
+            .unwrap();
+        assert!(backend.verify_proof(&state).await.unwrap());
+
+        let forged = fake_acl2(
+            tempfile::tempdir().unwrap().path(),
+            "ECHIDNA-ADMITTED-\nQ.E.D.",
+        );
+        // The fake is gone with its directory: no run is no proof.
+        assert!(forged.verify_proof(&state).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn verdict_refuses_sources_that_prove_nothing() {
+        let backend = ACL2Backend::new(ProverConfig::default());
+        assert!(backend.verify_proof(&ProofState::default()).await.is_err());
+        for source in [
+            "",
+            "; no event\n",
+            "(skip-proofs (defthm bad (equal x y)))",
+            "(defaxiom bad (equal x y))",
+            "(set-ld-error-action :continue state) (defthm bad (equal x y))",
+            "(SET-LD-SKIP-PROOFSP t state) (defthm bad (equal x y))",
+        ] {
+            let result = run_acl2_events("ACL2", Command::new("/nonexistent"), source, 10).await;
+            let error = result.unwrap_err().to_string();
+            assert!(!error.contains("Failed to spawn"), "{source}: {error}");
+        }
+    }
+
+    /// Needs `acl2` on PATH. Each refuted case exits 0.
+    #[tokio::test]
+    #[ignore = "requires the acl2 binary"]
+    async fn verdict_live_acl2() {
+        let good = "(defthm t1 (equal (append (append x y) z) (append x (append y z))))\n";
+        let bad = "(defthm bad (equal (append x y) (append y x)))\n";
+        for (source, proved) in [
+            (good.to_string(), true),
+            (bad.to_string(), false),
+            (format!("{good}{bad}"), false),
+            (format!("{good}:q\n{bad}"), false),
+            (format!("(encapsulate () {bad})"), false),
+            (format!("{good}(defthm"), false),
+        ] {
+            let got = run_acl2_events("ACL2", Command::new("acl2"), &source, 60).await;
+            assert_eq!(got.unwrap(), proved, "{source}");
+        }
+        let backend = ACL2Backend::new(ProverConfig {
+            executable: PathBuf::from("acl2"),
+            ..Default::default()
+        });
+        for (source, proved) in [
+            (
+                "(defthm a (equal x x)) (defthm b (equal (car (cons x y)) x))",
+                true,
+            ),
+            ("(defthm a (equal x x)) (defthm b (equal x y))", false),
+        ] {
+            let mut state = backend.parse_string(source).await.unwrap();
+            state.metadata.clear();
+            assert_eq!(
+                backend.verify_proof(&state).await.unwrap(),
+                proved,
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn test_sexp_parse_atom() -> Result<()> {

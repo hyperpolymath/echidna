@@ -58,6 +58,49 @@ fn lean_output_reports_sorry(stdout: &str, stderr: &str) -> bool {
         .any(|line| line.contains("declaration uses") && line.contains("sorry"))
 }
 
+/// A Lean option in `source` that hides a `sorry` or skips the kernel. With
+/// `set_option warn.sorry false`, Lean 4.24 accepts a `sorry` and exits 0
+/// without the warning that [`lean_output_reports_sorry`] looks for.
+fn lean_silencing_option(source: &str) -> Option<&'static str> {
+    let plain: String = source.chars().filter(|c| !matches!(c, '«' | '»')).collect();
+    ["warn.sorry", "debug.skipKernelTC"]
+        .into_iter()
+        .find(|option| plain.contains(option))
+}
+
+/// The goals a tactic leaves, from Lean's `error: unsolved goals` report, or
+/// `None` when the run failed for any other reason. Goals are separated by a
+/// blank line; each lists its hypotheses as `name : type` and its target after
+/// `⊢`. The text is kept verbatim so that it goes back to Lean unchanged.
+fn lean_unsolved_goals(report: &str) -> Option<Vec<Goal>> {
+    if report.matches("error:").count() != 1 {
+        return None;
+    }
+    let (_, listing) = report.split_once("error: unsolved goals\n")?;
+    let mut goals = Vec::new();
+    for block in listing.trim().split("\n\n") {
+        let (context, target) = block.split_once('⊢')?;
+        let mut hypotheses = Vec::new();
+        for line in context.lines().filter(|l| !l.starts_with("case ")) {
+            let (names, ty) = line.split_once(" : ")?;
+            for name in names.split_whitespace() {
+                hypotheses.push(Hypothesis {
+                    name: name.to_string(),
+                    ty: Term::Const(ty.trim().to_string()),
+                    body: None,
+                    type_info: None,
+                });
+            }
+        }
+        goals.push(Goal {
+            id: format!("goal_{}", goals.len()),
+            target: Term::Const(target.trim().to_string()),
+            hypotheses,
+        });
+    }
+    Some(goals)
+}
+
 /// Whether one `lean` check of a submitted file is evidence of a proof.
 ///
 /// The exit status alone is not: Lean exits 0 on a `sorry`. A run is
@@ -241,7 +284,7 @@ impl LeanBackend {
 
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(self.config.timeout),
-            cmd.output(),
+            cmd.kill_on_drop(true).output(),
         )
         .await
         .map_err(|_| anyhow!("Lean command timed out"))?
@@ -284,7 +327,7 @@ impl LeanBackend {
 
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(self.config.timeout * 2), // Lake can be slow
-            cmd.output(),
+            cmd.kill_on_drop(true).output(),
         )
         .await
         .map_err(|_| anyhow!("Lake command timed out"))?
@@ -1333,16 +1376,20 @@ impl ProverBackend for LeanBackend {
             ));
         }
 
-        // Create a theorem to prove. The trailing `sorry` is a scaffold: it
-        // closes whatever goals the tactic leaves so Lean reports their
-        // state. This file is only read for goal state, never accepted as
-        // a proof. The marker labels the line as generated; it exempts
-        // nothing (the axiom tracker and `verify_proof` ignore it).
+        // State the goal as a theorem closed by the tactic alone. Lean accepts
+        // the file only if the tactic proves the goal, and otherwise lists the
+        // goals the tactic leaves.
         lean_code.push_str(&format!(
-            "\ntheorem _echidna_goal : {} := by\n  {}\n  sorry -- ECHIDNA_SCAFFOLD_SORRY\n",
+            "\ntheorem _echidna_goal : {} := by\n  {}\n",
             self.term_to_lean(&goal.target),
             lean_tactic
         ));
+
+        if let Some(option) = lean_silencing_option(&lean_code) {
+            return Ok(TacticResult::Error(format!(
+                "Tactic turns a check off: {option}"
+            )));
+        }
 
         // Write to temp file and check
         let temp_dir = std::env::temp_dir();
@@ -1352,45 +1399,35 @@ impl ProverBackend for LeanBackend {
             .await
             .context("Failed to write temporary file")?;
 
-        let result = self.run_lean(&[&temp_file.to_string_lossy()]).await;
+        let result = self.run_lean_raw(&[&temp_file.to_string_lossy()]).await;
 
         // Clean up
         let _ = tokio::fs::remove_file(&temp_file).await;
 
-        match result {
-            Ok(output) => {
-                // Parse the new tactic state
-                let tactic_state = self.parse_tactic_state(&output)?;
+        let run = match result {
+            Ok(run) => run,
+            Err(e) => return Ok(TacticResult::Error(format!("Tactic failed: {}", e))),
+        };
+        let mut new_state = state.clone();
+        new_state.goals.remove(0);
+        new_state.proof_script.push(tactic.clone());
 
-                if tactic_state.goals.is_empty() {
-                    return Ok(TacticResult::QED);
-                }
-
-                // Build new proof state
-                let mut new_state = state.clone();
-                new_state.goals = tactic_state
-                    .goals
-                    .iter()
-                    .map(|g| Goal {
-                        id: g.id.clone(),
-                        target: self.lean_expr_to_term(&g.target),
-                        hypotheses: g
-                            .context
-                            .iter()
-                            .map(|h| Hypothesis {
-                                name: h.name.clone(),
-                                ty: self.lean_expr_to_term(&h.ty),
-                                body: h.value.as_ref().map(|v| self.lean_expr_to_term(v)),
-                                type_info: None,
-                            })
-                            .collect(),
-                    })
-                    .collect();
-                new_state.proof_script.push(tactic.clone());
-
+        if lean_check_accepts(run.success, &run.stdout, &run.stderr) {
+            if new_state.goals.is_empty() {
+                return Ok(TacticResult::QED);
+            }
+            return Ok(TacticResult::Success(new_state));
+        }
+        let report = format!("{}\n{}", run.stdout, run.stderr);
+        match lean_unsolved_goals(&report) {
+            Some(left) => {
+                new_state.goals.splice(0..0, left);
                 Ok(TacticResult::Success(new_state))
             },
-            Err(e) => Ok(TacticResult::Error(format!("Tactic failed: {}", e))),
+            None => Ok(TacticResult::Error(format!(
+                "Tactic failed: {}",
+                super::verdict::excerpt(&report)
+            ))),
         }
     }
 
@@ -1399,6 +1436,13 @@ impl ProverBackend for LeanBackend {
         // tactic structure that Lean's elaborator depends on.
         // Either way the verdict is `check_lean_file`: exit 0 with no
         // "declaration uses 'sorry'" report.
+        if state.metadata.contains_key("lean_source") {
+            let source = super::verdict::required_source("Lean", state, "lean_source")?;
+            if let Some(option) = lean_silencing_option(source) {
+                tracing::warn!(option, "Lean source turns a check off; not a proof");
+                return Ok(false);
+            }
+        }
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             return Ok(self.check_lean_file(path).await);
         }
@@ -1415,8 +1459,10 @@ impl ProverBackend for LeanBackend {
             return Ok(accepted);
         }
 
+        // No tactic leaves a state without goals (closing the last one is
+        // `TacticResult::QED`), so this state never stated anything.
         if state.goals.is_empty() {
-            return Ok(true);
+            return Err(anyhow!("Lean: no Lean source and no goal to check"));
         }
 
         // Without Lean source, the remaining goals can only be exported as
@@ -1863,5 +1909,114 @@ mod tests {
         let input2 = "  /- block -/ def";
         let result2 = skip_whitespace_and_comments(input2);
         assert!(result2.starts_with("def"));
+    }
+
+    /// `(source, proved)`. Real Lean 4.24.0 exits 0, silently, on every row.
+    const VERDICT_SOURCES: &[(&str, bool)] = &[
+        ("theorem t : 1 = 1 := rfl\n", true),
+        (
+            "set_option warn.sorry false\ntheorem t : 1 = 2 := by sorry\n",
+            false,
+        ),
+        (
+            "set_option «warn».sorry false in\ntheorem t : 1 = 2 := by sorry\n",
+            false,
+        ),
+        ("", false),
+    ];
+
+    /// Run `verify_proof` on each row with a stand-in prover that exits 0.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_exit_zero_is_not_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("prover");
+        super::super::test_fixture::write_executable(&exe, "#!/bin/sh\nexit 0\n");
+        let backend = LeanBackend::new(ProverConfig {
+            executable: exe,
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in VERDICT_SOURCES {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a string: {source:?}");
+            let file = dir.path().join("Check.lean");
+            std::fs::write(&file, source).unwrap();
+            let state = backend.parse_file(file).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a file: {source:?}");
+        }
+        // States without source: nothing stated, and one or two open goals.
+        let goal = |name: &str| Goal {
+            id: name.to_string(),
+            target: Term::Const(name.to_string()),
+            hypotheses: vec![],
+        };
+        for goals in [vec![], vec![goal("a")], vec![goal("a"), goal("b")]] {
+            let state = ProofState {
+                goals,
+                ..ProofState::default()
+            };
+            assert!(!backend.verify_proof(&state).await.unwrap_or(false));
+        }
+    }
+
+    /// Reports copied from real Lean 4.15.0 runs.
+    #[test]
+    fn verdict_unsolved_goals_stay_open() {
+        let two = "a.lean:1:42: error: unsolved goals\ncase left\n⊢ 1 = 1\n\ncase right\nx y : Nat\n⊢ ∀ (n : Nat), n = n\n";
+        let goals = lean_unsolved_goals(two).unwrap();
+        assert_eq!(goals.len(), 2);
+        assert_eq!(goals[0].target, Term::Const("1 = 1".to_string()));
+        assert_eq!(goals[1].hypotheses.len(), 2);
+        let failed = "a.lean:2:2: error: tactic 'rfl' failed, the left-hand side\n  1\n⊢ 1 = 2\n";
+        assert!(lean_unsolved_goals(failed).is_none());
+        assert!(lean_unsolved_goals("").is_none());
+    }
+
+    /// The old code ran the tactic with `sorry` after it and answered QED
+    /// whenever Lean printed no goals, which was always. Each script below
+    /// answers as Lean 4.15.0 does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_a_tactic_proves_only_what_lean_accepts() {
+        async fn run(script: &str, goals: usize) -> TacticResult {
+            let dir = tempfile::tempdir().unwrap();
+            let executable = dir.path().join("lean");
+            crate::provers::test_fixture::write_executable(
+                &executable,
+                &format!("#!/bin/sh\ngrep -q sorry \"$1\" && exit 0\n{script}\n"),
+            );
+            let backend = LeanBackend::new(ProverConfig {
+                executable,
+                timeout: 10,
+                ..Default::default()
+            });
+            let mut state = ProofState::default();
+            for i in 0..goals {
+                state.goals.push(Goal {
+                    id: format!("g{i}"),
+                    target: Term::Const("1 = 2".to_string()),
+                    hypotheses: vec![],
+                });
+            }
+            backend
+                .apply_tactic(&state, &Tactic::Reflexivity)
+                .await
+                .unwrap()
+        }
+        let fails = "echo \"a.lean:2:2: error: tactic 'rfl' failed\"; exit 1";
+        assert!(matches!(run(fails, 1).await, TacticResult::Error(_)));
+        assert!(matches!(run("exit 0", 1).await, TacticResult::QED));
+        let TacticResult::Success(rest) = run("exit 0", 2).await else {
+            panic!("one of two goals is still open");
+        };
+        assert_eq!(rest.goals.len(), 1);
+        let open = "printf 'a.lean:2:2: error: unsolved goals\\n\\342\\212\\242 1 = 1\\n'; exit 1";
+        let TacticResult::Success(rest) = run(open, 2).await else {
+            panic!("the tactic left a goal");
+        };
+        assert_eq!(rest.goals.len(), 2);
     }
 }

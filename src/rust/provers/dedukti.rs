@@ -20,10 +20,10 @@
 
 #![allow(dead_code)]
 
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use super::process::{check_text, version_or_note};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -55,17 +55,7 @@ impl ProverBackend for DeduktiBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            },
-            Ok(out) => Ok(format!(
-                "dedukti@unavailable (status {:?})",
-                out.status.code()
-            )),
-            Err(_) => Ok("dedukti@not-installed".to_string()),
-        }
+        Ok(version_or_note(&self.binary(), "dedukti", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -100,33 +90,11 @@ impl ProverBackend for DeduktiBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let source: String = state
-            .metadata
-            .get("dedukti_source")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-dedukti-")
-            .tempdir()
-            .context("Dedukti: tempdir")?;
-        let input = tmp_dir.path().join("check.dk");
-        tokio::fs::write(&input, source.as_bytes())
-            .await
-            .context("Dedukti: writing input")?;
+        let source = super::verdict::required_source("Dedukti", state, "dedukti_source")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg("-q")
-            .arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-        match cmd.output().await {
-            Ok(out) if out.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("Dedukti: binary not runnable: {}", e)),
-        }
+        cmd.arg("-q");
+        let out = check_text("Dedukti", &mut cmd, "check.dk", source, &self.config).await?;
+        Ok(out.status.success())
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -204,5 +172,49 @@ mod tests {
     fn kind_is_dedukti() {
         let backend = DeduktiBackend::new(ProverConfig::default());
         assert_eq!(backend.kind(), ProverKind::Dedukti);
+    }
+    /// `(source, output, exit status, proved)`; real runs of `dk check`
+    /// (Dedukti 2.7), `-q` for the accepted file.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        ("A : Type. a : A. def b : A := a.\n", "", 0, true),
+        (
+            "A : Type. B : Type. a : A. def b : B := a.\n",
+            "[ERROR CODE:101] [d2.dk][line:1 column:40] \nError while typing 'd2.a'.\n",
+            255,
+            false,
+        ),
+        ("", "", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\ncat '{}'\nexit {exit}\n", text.display()),
+            );
+            let backend = DeduktiBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = DeduktiBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

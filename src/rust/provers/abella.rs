@@ -25,16 +25,36 @@
 
 #![allow(dead_code)]
 
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use super::process::{check_text, version_or_note};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Abella backend.
+/// Whether Abella's batch output reports a completed proof and nothing skipped.
+///
+/// Abella exits 0 on a proof closed with `skip` and prints
+/// `Proof completed *** USING skip ***` for it. No error is not a proof: a
+/// file that states no theorem also ends without one.
+fn proof_completed(output: &str) -> bool {
+    let completed = output.lines().map(str::trim).any(|line| {
+        line.strip_prefix("Abella < ")
+            .unwrap_or(line)
+            .trim_end_matches('.')
+            == "Proof completed"
+    });
+    completed
+        && !output.contains("USING skip")
+        && !output.contains("There were skips in")
+        && !output.contains("Proof NOT")
+        && !output.contains("Proof ABORTED")
+        && !output.lines().any(|line| line.contains("Error:"))
+}
+
 pub struct AbellaBackend {
     config: ProverConfig,
 }
@@ -60,17 +80,7 @@ impl ProverBackend for AbellaBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            },
-            Ok(out) => Ok(format!(
-                "abella@unavailable (status {:?})",
-                out.status.code()
-            )),
-            Err(_) => Ok("abella@not-installed".to_string()),
-        }
+        Ok(version_or_note(&self.binary(), "abella", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -109,53 +119,10 @@ impl ProverBackend for AbellaBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let source: String = state
-            .metadata
-            .get("abella_source")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| {
-                state
-                    .goals
-                    .first()
-                    .map(|g| format!("{}", g.target))
-                    .unwrap_or_default()
-            });
-
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-abella-")
-            .tempdir()
-            .context("Abella: tempdir")?;
-        let input = tmp_dir.path().join("check.thm");
-        tokio::fs::write(&input, source.as_bytes())
-            .await
-            .context("Abella: writing input")?;
-
+        let source = super::verdict::required_source("Abella", state, "abella_source")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-
-        match cmd.output().await {
-            Ok(out) if out.status.success() => {
-                // Abella prints "Proof completed." on success; double-check
-                // via stdout scan to guard against processes that exit 0
-                // without completing the proof (rare but possible with
-                // partial scripts).
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                Ok(stdout.contains("Proof completed.") || !stdout.contains("Error"))
-            },
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                tracing::debug!(status = ?out.status.code(), "Abella: verify_proof rejected");
-                tracing::trace!(stderr = %stderr);
-                Ok(false)
-            },
-            Err(e) => Err(anyhow!("Abella: binary not runnable: {}", e)),
-        }
+        let out = check_text("Abella", &mut cmd, "check.thm", source, &self.config).await?;
+        Ok(out.status.success() && proof_completed(&super::verdict::combined(&out)))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -331,5 +298,58 @@ mod tests {
             .collect();
         assert!(names.contains(&"search"), "expected 'search' tactic");
         assert!(names.contains(&"induction"), "expected 'induction' tactic");
+    }
+    /// `(source, output, exit status, proved)`; output of real runs of
+    /// Abella 2.0.8.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        (
+            "Kind i type.\nTheorem id : forall (x:i), x = x.\nintros. search.\n",
+            "Kind i Type.\n\nTheorem id : \nforall x, x = x.\n\nintros.\nsearch.\nProof completed\n",
+            0,
+            true,
+        ),
+        (
+            "Theorem bad : false.\nskip.\n",
+            "Theorem bad : \nfalse.\n\nskip.\nProof completed *** USING skip ***\n             There were skips in these theorem(s): bad\n",
+            0,
+            false,
+        ),
+        ("Theorem bad : false.\nabort.\n", "Theorem bad : \nfalse.\n\nabort.\nProof ABORTED\n", 0, false),
+        ("Theorem bad : false.\n", "Theorem bad : \nfalse.\n\nProof NOT Completed.\n", 1, false),
+        ("Theorem bad : false.\nsearch.\n", "search.\nError: Search failed\n", 1, false),
+        ("% Proof completed\n", "", 0, false),
+        ("", "", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\ncat '{}'\nexit {exit}\n", text.display()),
+            );
+            let backend = AbellaBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = AbellaBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

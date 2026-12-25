@@ -18,13 +18,14 @@
 
 #![allow(dead_code)]
 
+use super::process::OutputWithin;
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 
 pub struct CameleerBackend {
@@ -52,14 +53,7 @@ impl ProverBackend for CameleerBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("cameleer@unavailable".to_string()),
-            Err(_) => Ok("cameleer@not-installed".to_string()),
-        }
+        Ok(super::process::version_or_note(&self.binary(), "cameleer", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -94,12 +88,7 @@ impl ProverBackend for CameleerBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let source: String = state
-            .metadata
-            .get("cameleer_source")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
+        let source = verdict::required_source("Cameleer", state, "cameleer_source")?;
         let tmp_dir = tempfile::Builder::new()
             .prefix("echidna-cameleer-")
             .tempdir()
@@ -109,17 +98,37 @@ impl ProverBackend for CameleerBackend {
             .await
             .context("Cameleer: writing input")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
+        // Without `--batch` Cameleer opens the Why3 IDE, and closing that
+        // window exits 0 whatever was proved.
+        cmd.arg("--batch");
+        if !self.config.args.iter().any(|a| a == "--prover") {
+            cmd.args(["--prover", "alt-ergo"]);
+        }
+        cmd.args(&self.config.args)
+            .arg(&input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
+        let output = cmd
+            .output_within(self.config.timeout)
+            .await
+            .map_err(|e| anyhow!("Cameleer: binary not runnable: {}", e))?;
+        // Batch mode runs `why3 prove`, which prints one result per goal.
+        let text = verdict::combined(&output);
+        let results: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("Prover result is: "))
+            .collect();
+        if results.is_empty() {
+            return Err(anyhow!(
+                "Cameleer gave no verdict: {}",
+                verdict::excerpt(&text)
+            ));
         }
-        match cmd.output().await {
-            Ok(out) if out.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("Cameleer: binary not runnable: {}", e)),
+        if !results.iter().all(|r| r.starts_with("Valid (")) {
+            return Ok(false);
         }
+        verdict::require_success("Cameleer", &output)?;
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -206,5 +215,34 @@ mod tests {
                 .unwrap(),
             src
         );
+    }
+
+    /// Result lines from a real run of Why3 1.6.0, which Cameleer's batch
+    /// mode calls (`bin/cli.ml`, `why3 prove ... -a split_vc`). Cameleer
+    /// itself was not available to run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_needs_every_goal_valid_in_batch_mode() {
+        let valid = "Goal g.\nProver result is: Valid (0.01s, 14 steps).";
+        let unknown = "Goal h.\nProver result is: Unknown (sat) (0.01s, 11 steps).";
+        for (out, exit, want) in [
+            (valid.to_string(), 0, Some(true)),
+            (format!("{valid}\n{unknown}"), 2, Some(false)),
+            (valid.to_string(), 2, None),
+            (String::new(), 0, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("cameleer");
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\n[ \"$1\" = --batch ] || exit 0\necho '{out}'\nexit {exit}\n"),
+            );
+            let backend = CameleerBackend::new(ProverConfig {
+                executable: exe,
+                ..Default::default()
+            });
+            let state = backend.parse_string("let x = 1").await.unwrap();
+            assert_eq!(backend.verify_proof(&state).await.ok(), want, "{out}");
+        }
     }
 }

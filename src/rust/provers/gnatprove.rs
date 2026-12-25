@@ -19,7 +19,7 @@
 //! a minimal `.gpr` project file in a temp dir alongside the source.
 
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -36,8 +36,6 @@ impl GNATproveBackend {
         GNATproveBackend { config }
     }
 
-    /// Generate a minimal SPARK .ads/.adb pair from a ProofState.  The
-    /// goal is wired as a procedure post-condition so GNATprove proves it.
     fn to_input_format(&self, state: &ProofState) -> Result<(String, String)> {
         let mut spec = String::from(
             "-- SPDX-License-Identifier: MPL-2.0\n\
@@ -47,58 +45,103 @@ impl GNATproveBackend {
             "-- SPDX-License-Identifier: MPL-2.0\n\
              package body Echidna_Goal with SPARK_Mode => On is\n",
         );
-
-        if let Some(g) = state.goals.first() {
-            let post = self.term_to_ada_expr(&g.target);
-            spec.push_str(&format!("   procedure Goal\n   with Post => {};\n", post));
-            body.push_str("   procedure Goal is\n   begin\n      null;\n   end Goal;\n");
+        for (i, g) in state.goals.iter().enumerate() {
+            let post = self.term_to_ada_expr(&g.target)?;
+            spec.push_str(&format!("   procedure Goal_{i}\n   with Post => {post};\n"));
+            body.push_str(&format!(
+                "   procedure Goal_{i} is\n   begin\n      null;\n   end Goal_{i};\n"
+            ));
         }
-
         spec.push_str("end Echidna_Goal;\n");
         body.push_str("end Echidna_Goal;\n");
         Ok((spec, body))
     }
 
-    /// Render a Term into an Ada Boolean expression.  Best-effort for
-    /// generated tests; real SPARK source flows through verbatim via
-    /// `state.metadata["spark_source"]`.
-    fn term_to_ada_expr(&self, term: &Term) -> String {
-        match term {
+    /// Render a term as an Ada expression. A term with no Ada form is an
+    /// error: writing `True` in its place would prove a different goal.
+    fn term_to_ada_expr(&self, term: &Term) -> Result<String> {
+        Ok(match term {
             Term::Const(name) | Term::Var(name) => name.clone(),
             Term::App { func, args } => {
-                let f = self.term_to_ada_expr(func);
+                let f = self.term_to_ada_expr(func)?;
                 let a = args
                     .iter()
                     .map(|x| self.term_to_ada_expr(x))
-                    .collect::<Vec<_>>()
+                    .collect::<Result<Vec<_>>>()?
                     .join(", ");
                 format!("{}({})", f, a)
             },
-            _ => "True".to_string(),
+            other => anyhow::bail!("GNATprove: no translation for the term `{}`", other),
+        })
+    }
+
+    /// Read GNATprove's messages and its summary table (`gnatprove.out`).
+    ///
+    /// An unproved check is a message `file.adb:5:7: medium: ...`. The proof
+    /// is complete when the table's `Total` row counts at least one check and
+    /// its last column, `Unproved`, is `.`.
+    fn parse_result(&self, output: &str) -> Result<bool> {
+        let failed_check = |line: &str| {
+            [": high: ", ": medium: ", ": low: "]
+                .iter()
+                .any(|severity| line.contains(severity))
+        };
+        if output.lines().any(failed_check) {
+            return Ok(false);
+        }
+        if let Some(line) = output
+            .lines()
+            .find(|l| l.contains("error: ") || l.trim_start().starts_with("gprbuild: *** "))
+        {
+            anyhow::bail!("GNATprove reported an error: {}", line.trim());
+        }
+        let mut rows = output
+            .lines()
+            .skip_while(|l| !l.trim_start().starts_with("SPARK Analysis results"))
+            .filter_map(|l| l.trim_start().strip_prefix("Total "));
+        let (Some(total), None) = (rows.next(), rows.next()) else {
+            anyhow::bail!("GNATprove inconclusive: {}", verdict::excerpt(output));
+        };
+        let mut cells = total.split_whitespace();
+        let checks = cells.next().and_then(|c| c.parse::<u64>().ok());
+        match (checks, cells.last()) {
+            (Some(n), Some(unproved)) if n > 0 => Ok(unproved == "."),
+            _ => anyhow::bail!("GNATprove found nothing to prove"),
         }
     }
 
-    /// Parse GNATprove output: success when "0 unproved check(s)" or
-    /// "everything proved" is found.  Failure when "unproved" or "error"
-    /// appears.  Inconclusive otherwise.
-    fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        if l.contains("0 unproved")
-            || l.contains("everything proved")
-            || l.contains("phase 1 of 2: generation of global contracts ...")
-                && !l.contains("unproved")
-        {
-            Ok(true)
-        } else if l.contains("unproved")
-            || l.contains("not proved")
-            || l.contains("medium: ")
-            || l.contains("error: ")
-            || l.contains("severe: ")
-        {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!("GNATprove inconclusive"))
+    /// Run GNATprove on a project and read its messages and summary table.
+    async fn run_project(&self, gpr: &std::path::Path) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout + 5),
+            Command::new(&self.config.executable)
+                .arg("-P")
+                .arg(gpr)
+                .arg("--mode=prove")
+                .arg("--report=fail")
+                .arg("--level=2")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("GNATprove timed out")??;
+        let mut text = verdict::combined(&output);
+        // `Summary logged in <dir>/gnatprove.out`
+        let summary = text
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("Summary logged in "))
+            .next_back()
+            .map(PathBuf::from);
+        if let Some(path) = summary {
+            text.push_str(&super::bounded_read_proof_file(&path).await?);
         }
+        let proved = self.parse_result(&text)?;
+        if proved {
+            verdict::require_success("GNATprove", &output)?;
+        }
+        Ok(proved)
     }
 }
 
@@ -106,17 +149,6 @@ impl GNATproveBackend {
 impl ProverBackend for GNATproveBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::GNATprove
-    }
-    async fn version(&self) -> Result<String> {
-        let o = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-            .to_string())
     }
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
@@ -166,65 +198,28 @@ impl ProverBackend for GNATproveBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         // If a project file was provided in metadata, use it.
         if let Some(gpr) = state.metadata.get("project_file").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg("-P")
-                    .arg(gpr)
-                    .arg("--mode=prove")
-                    .arg("--report=fail")
-                    .arg("--level=2")
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("GNATprove timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
+            return self.run_project(std::path::Path::new(gpr)).await;
         }
-
         // Otherwise: stage source + minimal .gpr in a temp dir.
-        let (spec, body) =
-            if let Some(src) = state.metadata.get("spark_source").and_then(|v| v.as_str()) {
-                // Raw source — split into spec/body by package boundary if
-                // possible, else treat the whole thing as a body.
-                split_ada_source(src)
-            } else {
-                self.to_input_format(state)?
-            };
-
+        let (spec, body) = if state.metadata.contains_key("spark_source") {
+            // Raw source — split into spec/body by package boundary if
+            // possible, else treat the whole thing as a body.
+            split_ada_source(verdict::required_source(
+                "GNATprove",
+                state,
+                "spark_source",
+            )?)
+        } else {
+            // One procedure per goal; the summary table covers them all.
+            verdict::single_goal_states("GNATprove", state)?;
+            self.to_input_format(state)?
+        };
         let dir = tempfile::tempdir().context("tempdir")?;
-        let spec_path = dir.path().join("echidna_goal.ads");
-        let body_path = dir.path().join("echidna_goal.adb");
         let gpr_path = dir.path().join("echidna_goal.gpr");
-        tokio::fs::write(&spec_path, spec.as_bytes()).await?;
-        tokio::fs::write(&body_path, body.as_bytes()).await?;
+        tokio::fs::write(dir.path().join("echidna_goal.ads"), spec.as_bytes()).await?;
+        tokio::fs::write(dir.path().join("echidna_goal.adb"), body.as_bytes()).await?;
         tokio::fs::write(&gpr_path, MIN_GPR.as_bytes()).await?;
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            Command::new(&self.config.executable)
-                .arg("-P")
-                .arg(&gpr_path)
-                .arg("--mode=prove")
-                .arg("--report=fail")
-                .arg("--level=2")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .context("GNATprove timed out")??;
-
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+        self.run_project(&gpr_path).await
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         let (spec, body) = self.to_input_format(state)?;
@@ -318,7 +313,8 @@ mod tests {
     #[test]
     fn parse_result_proved() {
         let b = GNATproveBackend::new(ProverConfig::default());
-        let out = "Phase 1 of 2: generation of global contracts ...\n0 unproved check(s)\n";
+        let out = "SPARK Analysis results  Total  Flow  Provers  Justified  Unproved\n\
+                   Total                       1     .  1 (100%)          .         .\n";
         assert!(b.parse_result(out).unwrap());
     }
 
@@ -349,5 +345,57 @@ mod tests {
         let (spec, body) = split_ada_source("procedure Bar is begin null; end Bar;\n");
         assert!(spec.contains("Echidna_Goal"));
         assert!(body.contains("procedure Bar"));
+    }
+
+    /// Messages and summary table as given in the SPARK User's Guide, "How to
+    /// View GNATprove Output". GNATprove itself was not available to run.
+    #[test]
+    fn verdict_reads_messages_and_the_summary_table() {
+        let b = GNATproveBackend::new(ProverConfig::default());
+        let phases = "Phase 1 of 2: generation of Global contracts ...\n\
+                      Phase 2 of 2: flow analysis and proof ...\n";
+        let table = |total: &str| {
+            format!(
+                "{phases}SPARK Analysis results        Total          Flow   Interval   \
+                 Provers   Justified   Unproved\n{total}\n"
+            )
+        };
+        for (out, want) in [
+            (
+                table("Total          2025    1201 (59%)   .   805 (40%)     19 (1%)     ."),
+                Some(true),
+            ),
+            (
+                table("Total            12       2 (17%)   .     9 (75%)   .     1 (8%)"),
+                Some(false),
+            ),
+            (
+                table("Total             .             .   .           .   .          ."),
+                None,
+            ),
+            (
+                format!("{phases}g.adb:12:37: medium: divide by zero might fail\n"),
+                Some(false),
+            ),
+            (
+                format!("{phases}g.adb:12:37: high: postcondition might fail\n"),
+                Some(false),
+            ),
+            // The phase banner alone is no verdict, and 10 is not 0.
+            (phases.to_string(), None),
+            ("10 unproved check(s)\n".to_string(), None),
+        ] {
+            assert_eq!(b.parse_result(&out).ok(), want, "{out}");
+        }
+    }
+
+    #[test]
+    fn verdict_states_every_goal_or_refuses() {
+        let b = GNATproveBackend::new(ProverConfig::default());
+        let mut s = verdict::state_of(&["True", "False"]);
+        let (spec, _) = b.to_input_format(&s).unwrap();
+        assert!(spec.contains("Post => True") && spec.contains("Post => False"));
+        s.goals[0].target = Term::Hole("h".into());
+        assert!(b.to_input_format(&s).is_err());
     }
 }

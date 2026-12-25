@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Default WP prover used by Frama-C (Alt-Ergo is the standard default)
@@ -426,71 +426,63 @@ impl FramaCBackend {
         Ok(source)
     }
 
-    /// Parse Frama-C WP output to determine verification result
+    /// Read the line Frama-C WP ends a run with, `[wp] Proved goals:  N / M`.
     ///
-    /// Frama-C WP reports per-goal results. The overall verification succeeds
-    /// when all goals are "Proved". Any "Unknown", "Timeout", or "Failed"
-    /// result means the overall verification did not fully succeed.
-    ///
-    /// Output patterns:
-    /// - `[wp] Proved goals:    N / N` — all proved
-    /// - `[wp] Qed:             N`     — goals discharged by Qed
-    /// - `[wp] Alt-Ergo:        N`     — goals discharged by Alt-Ergo
-    /// - Goal status lines contain "Valid", "Unknown", "Timeout"
+    /// Proved means N = M and M > 0. A run with no goals, or one without that
+    /// line, proved nothing. `Valid` elsewhere in the output is not a verdict.
     fn parse_wp_result(output: &str) -> Result<bool> {
-        let mut total_goals: Option<u32> = None;
-        let mut proved_goals: Option<u32> = None;
-        let mut has_unknown = false;
-        let mut has_timeout = false;
-        let mut has_failed = false;
-
-        for line in output.lines() {
-            let line = line.trim();
-
-            // Parse "[wp] Proved goals:    N / M"
-            if line.contains("Proved goals:") || line.contains("proved goals:") {
-                if let Some(fraction) = Self::extract_fraction(line) {
-                    proved_goals = Some(fraction.0);
-                    total_goals = Some(fraction.1);
-                }
-            }
-
-            // Detect failure indicators
-            if line.contains("Unknown") && !line.contains("Proved") {
-                has_unknown = true;
-            }
-            if line.contains("Timeout") {
-                has_timeout = true;
-            }
-            if line.contains("Failed") || line.contains("FAILED") {
-                has_failed = true;
-            }
-        }
-
-        // If we found a proved goals fraction, check if all are proved
-        if let (Some(proved), Some(total)) = (proved_goals, total_goals) {
-            if total == 0 {
-                // No goals to prove — vacuously true
-                return Ok(true);
-            }
-            return Ok(proved == total);
-        }
-
-        // If no fraction found but we have explicit failure indicators
-        if has_failed || has_unknown || has_timeout {
+        let totals: Vec<(u32, u32)> = output
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("[wp] Proved goals:"))
+            .filter_map(Self::extract_fraction)
+            .collect();
+        if totals.iter().any(|(proved, total)| proved != total) {
             return Ok(false);
         }
-
-        // Look for simple "Valid" / "Proved" with no failure markers
-        let has_valid = output.contains("Valid") || output.contains("Proved");
-        if has_valid && !has_unknown && !has_timeout && !has_failed {
-            return Ok(true);
+        if totals.is_empty() || totals.iter().any(|(_, total)| *total == 0) {
+            return Err(anyhow!(
+                "Frama-C WP output inconclusive: {}",
+                verdict::excerpt(output)
+            ));
         }
+        Ok(true)
+    }
 
-        Err(anyhow!(
-            "Frama-C WP output inconclusive: {}",
-            output.lines().take(15).collect::<Vec<_>>().join("\n")
-        ))
+    /// Run Frama-C WP on one C file and read its verdict.
+    async fn run_file(
+        &self,
+        path: &std::path::Path,
+        wp_prover: &str,
+        wp_timeout: u32,
+    ) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout + 10),
+            Command::new(&self.config.executable)
+                .arg("-wp")
+                .arg("-wp-prover")
+                .arg(wp_prover)
+                .arg("-wp-timeout")
+                .arg(format!("{}", wp_timeout))
+                .arg(path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "Frama-C WP verification timed out after {} seconds",
+                self.config.timeout
+            )
+        })?
+        .context("Failed to execute Frama-C")?;
+        let proved = Self::parse_wp_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("Frama-C", &output)?;
+        }
+        Ok(proved)
     }
 
     /// Extract a "N / M" fraction from a Frama-C output line
@@ -517,28 +509,7 @@ impl ProverBackend for FramaCBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-version")
-            .output()
-            .await
-            .context("Failed to run frama-c -version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| {
-                l.contains("Frama-C")
-                    || l.contains("frama-c")
-                    || l.contains("Version")
-                    || l.contains("version")
-            })
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        super::process::version_matching(&self.config, &["-version"], "frama-c").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -681,6 +652,12 @@ impl ProverBackend for FramaCBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        if state.metadata.contains_key("framac_source") {
+            let source = verdict::required_source("Frama-C", state, "framac_source")?;
+            if verdict::assumes_a_claim(ProverKind::FramaC, source) {
+                return Ok(false);
+            }
+        }
         // Read WP prover from metadata (may have been changed via tactic)
         let wp_prover = state
             .metadata
@@ -692,63 +669,40 @@ impl ProverBackend for FramaCBackend {
         let wp_timeout = state
             .metadata
             .get("framac_wp_timeout")
-            .and_then(|v| v.as_str().or_else(|| v.as_u64().map(|_| "")))
-            .and_then(|s| s.parse::<u32>().ok())
-            .or_else(|| {
-                state
-                    .metadata
-                    .get("framac_wp_timeout")
-                    .and_then(|v| v.as_u64())
+            .and_then(|v| {
+                v.as_u64()
                     .map(|n| n as u32)
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<u32>().ok()))
             })
             .unwrap_or(self.wp_timeout);
 
         // Prefer the original ACSL-annotated .c file; `to_acsl_source` is
         // lossy for anything beyond trivial function stubs.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 10),
-                Command::new(&self.config.executable)
-                    .arg("-wp")
-                    .arg("-wp-prover")
-                    .arg(wp_prover)
-                    .arg("-wp-timeout")
-                    .arg(format!("{}", wp_timeout))
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "Frama-C WP verification timed out after {} seconds",
-                    self.config.timeout
-                )
-            })?
-            .context("Failed to execute Frama-C")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return Self::parse_wp_result(&combined);
+            return self
+                .run_file(std::path::Path::new(path), wp_prover, wp_timeout)
+                .await;
         }
 
-        if state.goals.is_empty()
-            && state
-                .metadata
-                .get("framac_source")
-                .and_then(|v| v.as_str())
-                .is_none()
-        {
-            return Ok(true);
-        }
-
-        let acsl_source =
-            if let Some(src) = state.metadata.get("framac_source").and_then(|v| v.as_str()) {
-                src.to_string()
-            } else {
-                self.to_acsl_source(state)?
-            };
+        let acsl_source = if state.metadata.contains_key("framac_source") {
+            verdict::required_source("Frama-C", state, "framac_source")?.to_string()
+        } else {
+            verdict::single_goal_states("Frama-C", state)?;
+            // Without its function a contract clause is either assumed
+            // (`requires`) or attached to nothing and dropped.
+            if let Some(goal) = state.goals.iter().find(|g| {
+                let target = g.target.to_string();
+                ["requires ", "ensures ", "loop ", "decreases "]
+                    .iter()
+                    .any(|clause| target.starts_with(clause))
+            }) {
+                return Err(anyhow!(
+                    "Frama-C: the clause `{}` needs the function it belongs to",
+                    goal.target
+                ));
+            }
+            self.to_acsl_source(state)?
+        };
 
         // Write ACSL-annotated C source to a temporary file
         let tmp_dir =
@@ -757,36 +711,7 @@ impl ProverBackend for FramaCBackend {
         tokio::fs::write(&tmp_file, &acsl_source)
             .await
             .context("Failed to write temporary ACSL-annotated C file")?;
-
-        // Run: frama-c -wp -wp-prover <prover> -wp-timeout <timeout> <file>
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
-            Command::new(&self.config.executable)
-                .arg("-wp")
-                .arg("-wp-prover")
-                .arg(wp_prover)
-                .arg("-wp-timeout")
-                .arg(format!("{}", wp_timeout))
-                .arg(&tmp_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "Frama-C WP verification timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to execute Frama-C")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        Self::parse_wp_result(&combined)
+        self.run_file(&tmp_file, wp_prover, wp_timeout).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -1120,5 +1045,37 @@ int positive(int n) {
             Some((0, 5))
         );
         assert_eq!(FramaCBackend::extract_fraction("no fraction here"), None);
+    }
+
+    /// Summary format from the Frama-C WP manual. Frama-C itself was not
+    /// available to run.
+    #[test]
+    fn verdict_reads_the_proved_goals_line() {
+        for (out, want) in [
+            (
+                "[wp] 3 goals scheduled\n[wp] Proved goals:    3 / 3\n",
+                Some(true),
+            ),
+            ("[wp] Proved goals:    2 / 3\n", Some(false)),
+            ("[wp] Proved goals:    0 / 0\n", None),
+            ("[kernel] Parsing Valid.c (with preprocessing)\n", None),
+            ("[kernel] a.c:1: Warning: Proved goals: 1 / 1\n", None),
+        ] {
+            assert_eq!(FramaCBackend::parse_wp_result(out).ok(), want, "{out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn verdict_refuses_states_it_cannot_check() {
+        let b = test_backend();
+        assert!(b.verify_proof(&ProofState::default()).await.is_err());
+        let mut s = ProofState::default();
+        s.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("requires \\false".to_string()),
+            hypotheses: vec![],
+        });
+        let e = b.verify_proof(&s).await.unwrap_err();
+        assert!(e.to_string().contains("needs the function"), "{e}");
     }
 }

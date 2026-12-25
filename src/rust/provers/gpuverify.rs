@@ -22,11 +22,11 @@
 
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Backend wrapping the `gpuverify` command-line tool.
@@ -113,31 +113,40 @@ impl GpuVerifyBackend {
         }
     }
 
-    /// Parse `gpuverify` output to determine verification outcome.
+    /// Whether GPUVerify said it verified the kernels.
     ///
-    /// GPUVerify writes `"GPUVerify: 0 verified, 0 errors"` on full success,
-    /// or contains `"verified"` in a summary line. Failures mention `"error"`,
-    /// `"race condition"`, or `"barrier divergence"`.
+    /// In verify mode GPUVerify prints `Verified: <files>` (GPUVerify.py).
+    /// Its bug-finding mode prints `No defects were found while analysing`,
+    /// which it says itself is not a proof. No verdict line is not a proof.
     fn parse_output(&self, stdout: &str, stderr: &str) -> bool {
         let combined = format!("{}\n{}", stdout, stderr);
-        // Explicit success phrases
-        if combined.contains("GPUVerify found no errors")
-            || combined.contains("0 errors")
-            || (combined.to_lowercase().contains("verified")
-                && !combined.to_lowercase().contains("error"))
-        {
-            return true;
+        let refuted = combined.lines().any(|l| l.contains("error:"));
+        !refuted
+            && combined
+                .lines()
+                .map(str::trim)
+                .any(|l| l.starts_with("Verified: ") || l == "GPUVerify found no errors")
+    }
+
+    /// Run GPUVerify on a kernel file and read the verdict.
+    async fn run_kernel(&self, kernel: &Path) -> Result<bool> {
+        let mut cmd = Command::new(self.binary());
+        cmd.arg(kernel).args(&self.config.args);
+        let out = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout + 10),
+            cmd.kill_on_drop(true).output(),
+        )
+        .await
+        .map_err(|_| anyhow!("GPUVerify timed out after {} s", self.config.timeout))?
+        .context("GPUVerify: binary not runnable")?;
+        let proved = self.parse_output(
+            &String::from_utf8_lossy(&out.stdout),
+            &String::from_utf8_lossy(&out.stderr),
+        );
+        if proved {
+            verdict::require_success("GPUVerify", &out)?;
         }
-        // Explicit failure phrases
-        if combined.to_lowercase().contains("error")
-            || combined.contains("race condition")
-            || combined.contains("race detected")
-            || combined.contains("barrier divergence")
-        {
-            return false;
-        }
-        // Exit 0 with no recognisable failure phrase → treat as success
-        true
+        Ok(proved)
     }
 }
 
@@ -235,12 +244,11 @@ impl ProverBackend for GpuVerifyBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let source = state
-            .metadata
-            .get("gpuverify_source")
-            .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
+        // If we have the original file path, use it directly.
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            return self.run_kernel(Path::new(path)).await;
+        }
+        let source = verdict::required_source("GPUVerify", state, "gpuverify_source")?;
 
         // Determine extension from dialect; default to .cu (CUDA).
         let dialect = state
@@ -249,24 +257,6 @@ impl ProverBackend for GpuVerifyBackend {
             .and_then(|v| v.as_str())
             .unwrap_or("cuda");
         let ext = if dialect == "opencl" { "cl" } else { "cu" };
-
-        // If we have the original file path, use it directly.
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let out = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 10),
-                Command::new(self.binary())
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| anyhow!("GPUVerify timed out after {} s", self.config.timeout))?
-            .context("GPUVerify: binary not runnable")?;
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Ok(self.parse_output(&stdout, &stderr));
-        }
 
         // Otherwise write source to a temporary file.
         let tmp_dir = tempfile::Builder::new()
@@ -277,26 +267,7 @@ impl ProverBackend for GpuVerifyBackend {
         tokio::fs::write(&input_path, source.as_bytes())
             .await
             .context("GPUVerify: writing temp source")?;
-
-        let mut cmd = Command::new(self.binary());
-        cmd.arg(&input_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-
-        let out = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
-            cmd.output(),
-        )
-        .await
-        .map_err(|_| anyhow!("GPUVerify timed out after {} s", self.config.timeout))?
-        .context("GPUVerify: binary not runnable")?;
-
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        Ok(self.parse_output(&stdout, &stderr))
+        self.run_kernel(&input_path).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -681,5 +652,34 @@ __global__ void addKernel(float* a, float* b, float* c) {
     fn parse_output_failure_barrier() {
         let backend = GpuVerifyBackend::new(ProverConfig::default());
         assert!(!backend.parse_output("barrier divergence at line 42\n", ""));
+    }
+
+    /// Lines from GPUVerify's own source (GPUVerify.py); not run against the
+    /// real prover.
+    #[test]
+    fn verdict_no_message_is_not_a_proof() {
+        let backend = GpuVerifyBackend::new(ProverConfig::default());
+        assert!(backend.parse_output(
+            "Verified: kernel.cl\n- no data races within work groups\n- no barrier divergence\n- no assertion failures\n(but absolutely no warranty provided)\n",
+            ""
+        ));
+        for refuted in [
+            "",
+            "No defects were found while analysing: kernel.cl\nNotes:\n- Re-run in verification mode to try to prove absence of defects.\n",
+            "GPUVerify kernel analyser finished with 0 verified, 10 errors\n",
+            "kernel could not be verified\n",
+        ] {
+            assert!(!backend.parse_output(refuted, ""), "{refuted}");
+        }
+    }
+
+    #[tokio::test]
+    async fn verdict_an_empty_state_is_refused() {
+        let backend = GpuVerifyBackend::new(ProverConfig::default());
+        let error = backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no source"), "{error}");
     }
 }

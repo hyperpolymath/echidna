@@ -46,6 +46,18 @@ impl ScriptVerdict {
             },
         }
     }
+
+    /// The verdict as the yes, no or error that `verify_proof` answers with.
+    pub fn into_result(self, solver: &str) -> anyhow::Result<bool> {
+        match self {
+            ScriptVerdict::Discharged => Ok(true),
+            ScriptVerdict::Open(_) => Ok(false),
+            ScriptVerdict::SolverError(e) => {
+                Err(anyhow::anyhow!("{solver} reported an error: {e}"))
+            },
+            ScriptVerdict::Unreadable(reason) => Err(anyhow::anyhow!("{solver}: {reason}")),
+        }
+    }
 }
 
 /// Classify an SMT solver's `(error ...)` text.
@@ -267,6 +279,17 @@ fn smt_commands(source: &str) -> Option<Vec<&str>> {
     }
     (depth == 0).then_some(commands)
 }
+
+/// Answers to one query that every backend reading them alone must read the
+/// same way. The error line is from a real OpenSMT 2.7.0 run.
+#[cfg(test)]
+pub(crate) const SMTLIB_CASES: &[(&str, Option<bool>)] = &[
+    ("unsat", Some(true)),
+    ("unsat\nsat", Some(false)),
+    ("unknown", Some(false)),
+    ("(error \"Unknown symbol `zz '\")\n\nunsat", None),
+    ("", None),
+];
 
 #[cfg(test)]
 mod tests {

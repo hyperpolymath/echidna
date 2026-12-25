@@ -29,7 +29,7 @@ use crate::core::{
     Context as ProofContext, Definition, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
     Theorem,
 };
-use crate::provers::{ProverBackend, ProverConfig, ProverKind};
+use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
 
 pub use typed_wasm::{
     analyse, generate_proof_obligations, parse_twasm, parse_wasm_type, Analysis, Field, LevelProof,
@@ -353,7 +353,12 @@ impl ProverBackend for TypedWasmBackend {
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
         let analysis = self.run(content)?;
-        Ok(self.analysis_to_proof_state(&analysis))
+        let mut state = self.analysis_to_proof_state(&analysis);
+        state.metadata.insert(
+            "twasm_source".to_string(),
+            serde_json::Value::String(content.to_string()),
+        );
+        Ok(state)
     }
 
     async fn apply_tactic(&self, state: &ProofState, tactic: &Tactic) -> Result<TacticResult> {
@@ -384,18 +389,27 @@ impl ProverBackend for TypedWasmBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let all_satisfied = state
-            .metadata
-            .get("twasm_all_levels_satisfied")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        if !all_satisfied {
-            return Ok(false);
+        // Analyse the source again: the goals and the recorded totals of a
+        // state can be changed by a tactic or by the caller.
+        let source = verdict::required_source("TypedWasm", state, "twasm_source")?;
+        let analysis = self.run(source)?;
+        if analysis.obligations.is_empty() {
+            anyhow::bail!("TypedWasm: the module has no obligation, so nothing is proved");
         }
-
-        let all_witnessed = state.goals.iter().all(|g| !g.hypotheses.is_empty());
-        Ok(all_witnessed)
+        let proved = analysis
+            .obligations
+            .iter()
+            .all(|o| o.verified && o.witness.is_some());
+        let known: Vec<Goal> = analysis
+            .obligations
+            .iter()
+            .map(|o| self.obligation_to_goal(o))
+            .collect();
+        let covers_goals = state
+            .goals
+            .iter()
+            .all(|g| known.iter().any(|k| k.id == g.id && k.target == g.target));
+        Ok(proved && covers_goals)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -617,5 +631,26 @@ region.get Foo[0] .nonexistent
         let ti = type_info_for(ProverKind::Z3);
         assert_eq!(ti.discipline, "typed-wasm");
         assert_eq!(ti.active_levels.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn verdict_comes_from_the_analysis_not_the_state() {
+        let b = TypedWasmBackend::new(ProverConfig::default());
+        // The recorded totals of a failing module, edited by hand.
+        let mut state = b.parse_string(BAD_FIELD_TWASM).await.unwrap();
+        state
+            .metadata
+            .insert("twasm_all_levels_satisfied".into(), true.into());
+        state.goals.clear();
+        assert!(!b.verify_proof(&state).await.unwrap());
+        // A goal the module says nothing about.
+        let mut state = b.parse_string(VALID_TWASM).await.unwrap();
+        let mut foreign = state.goals[0].clone();
+        foreign.target = Term::Const("anything".to_string());
+        state.goals.push(foreign);
+        assert!(!b.verify_proof(&state).await.unwrap());
+        // No obligation at all.
+        let empty = b.parse_string("").await.unwrap();
+        assert!(b.verify_proof(&empty).await.is_err());
     }
 }

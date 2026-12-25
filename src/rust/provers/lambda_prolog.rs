@@ -9,13 +9,26 @@
 //! Vendor: github.com/teyjus/teyjus or github.com/LPCIC/elpi
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+/// Whether a query was solved.
+///
+/// Loading a module proves nothing, and both simulators exit 0 when a query
+/// fails. A solved query prints `yes` in Teyjus (`simulatorfront.ml`, which
+/// prints `no (more) solutions` otherwise) and `Success:` in Elpi (`Failure`
+/// otherwise).
+fn query_succeeded(output: &str) -> bool {
+    use super::verdict::has_line;
+    (has_line(output, "yes") || has_line(output, "Success:"))
+        && !has_line(output, "no (more) solutions")
+        && !has_line(output, "Failure")
+}
 
 pub struct LambdaPrologBackend {
     config: ProverConfig,
@@ -39,13 +52,7 @@ impl ProverBackend for LambdaPrologBackend {
         ProverKind::LambdaProlog
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("--version").output().await {
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("lambda-prolog@unavailable".into()),
-            Err(_) => Ok("lambda-prolog@not-installed".into()),
-        }
+        Ok(version_or_note(&self.binary(), "lambda-prolog", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -76,32 +83,18 @@ impl ProverBackend for LambdaPrologBackend {
         Ok(TacticResult::Success(n))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let src: String = state
-            .metadata
-            .get("lambda_prolog_source")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_default();
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-lambda-prolog-")
-            .tempdir()
-            .context("λProlog: tempdir")?;
-        let input = dir.path().join("check.mod");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("λProlog: writing")?;
+        let src = super::verdict::required_source("λProlog", state, "lambda_prolog_source")?;
+        if let Some(word) = src
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .find(|word| matches!(*word, "print" | "output" | "printterm"))
+        {
+            return Err(anyhow!(
+                "λProlog: the source uses `{word}`, so its output is not evidence of an answer"
+            ));
+        }
         let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output().await {
-            Ok(o) if o.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("λProlog: binary not runnable: {}", e)),
-        }
+        let out = check_text("λProlog", &mut cmd, "check.mod", src, &self.config).await?;
+        Ok(out.status.success() && query_succeeded(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata
@@ -169,5 +162,46 @@ mod tests {
             LambdaPrologBackend::new(ProverConfig::default()).kind(),
             ProverKind::LambdaProlog
         );
+    }
+    /// `(source, output, exit status, proved)`; formats from Teyjus'
+    /// `simulatorfront.ml`, not a real run.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        ("module check. p. ?- p.", "\nyes\n\n", 0, true),
+        ("module check. p.", "\nno (more) solutions\n\n", 0, false),
+        ("module check. p.", "", 0, false),
+        ("module check. p :- print \"yes\\n\".", "yes\n", 0, false),
+        ("", "", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\ncat '{}'\nexit {exit}\n", text.display()),
+            );
+            let backend = LambdaPrologBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = LambdaPrologBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

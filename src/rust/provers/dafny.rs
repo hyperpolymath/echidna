@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Dafny auto-active verification backend
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -18,36 +18,31 @@ impl DafnyBackend {
         DafnyBackend { config }
     }
 
-    /// Generate a minimal valid Dafny program with assertions for the goal and axioms.
     fn to_input_format(&self, state: &ProofState) -> Result<String> {
         let mut s = String::from("// SPDX-License-Identifier: MPL-2.0\nmethod EchidnaGoal() {\n");
-
-        // Add axioms as assume statements
-        for (i, ax) in state.context.axioms.iter().enumerate() {
-            s.push_str(&format!("  assume ax_{}: {};\n", i, ax));
+        // Axioms are stated assumptions; without `{:axiom}` Dafny 4 fails the run.
+        for ax in &state.context.axioms {
+            s.push_str(&format!("  assume {{:axiom}} {};\n", ax));
         }
-
-        // Add the goal as an assert
-        if let Some(g) = state.goals.first() {
-            let goal_expr = self.term_to_dafny_expr(&g.target);
+        for g in &state.goals {
+            let goal_expr = self.term_to_dafny_expr(&g.target)?;
             s.push_str(&format!("  assert {};\n", goal_expr));
         }
-
         s.push_str("}\n");
         Ok(s)
     }
 
-    /// Convert a Term to a Dafny-compatible expression.
-    fn term_to_dafny_expr(&self, term: &Term) -> String {
-        match term {
-            Term::Const(name) => name.clone(),
-            Term::Var(name) => name.clone(),
+    /// Render a term as a Dafny expression. A term with no Dafny form is an
+    /// error: writing `true` in its place would prove a different goal.
+    fn term_to_dafny_expr(&self, term: &Term) -> Result<String> {
+        Ok(match term {
+            Term::Const(name) | Term::Var(name) => name.clone(),
             Term::App { func, args } => {
-                let f = self.term_to_dafny_expr(func);
+                let f = self.term_to_dafny_expr(func)?;
                 let a = args
                     .iter()
                     .map(|arg| self.term_to_dafny_expr(arg))
-                    .collect::<Vec<_>>()
+                    .collect::<Result<Vec<_>>>()?
                     .join(", ");
                 format!("{}({})", f, a)
             },
@@ -56,43 +51,56 @@ impl DafnyBackend {
                 param_type,
                 body,
             } => {
-                let t = self.term_to_dafny_expr(param_type);
-                let b = self.term_to_dafny_expr(body);
-                format!("forall {}: {} :: {}", param, t, b)
+                let t = self.term_to_dafny_expr(param_type)?;
+                let b = self.term_to_dafny_expr(body)?;
+                format!("(forall {}: {} :: {})", param, t, b)
             },
             Term::Lambda {
                 param,
-                param_type,
+                param_type: Some(param_type),
                 body,
             } => {
-                let t = param_type
-                    .as_ref()
-                    .map(|x| self.term_to_dafny_expr(x))
-                    .unwrap_or_else(|| "?".to_string());
-                let b = self.term_to_dafny_expr(body);
+                let t = self.term_to_dafny_expr(param_type)?;
+                let b = self.term_to_dafny_expr(body)?;
                 format!("(({}: {}) => {})", param, t, b)
             },
-            _ => "true".to_string(),
-        }
+            other => anyhow::bail!("Dafny: no translation for the term `{}`", other),
+        })
     }
 
-    /// Parse Dafny output: check for verification success.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        if l.contains("verified")
-            || l.contains("successful")
-            || l.contains("dafny program verifier finished with 0 errors")
-        {
-            Ok(true)
-        } else if l.contains("error")
-            || l.contains("failed")
-            || l.contains("inconclusive")
-            || l.contains("verification might not have been performed")
-        {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!("Dafny inconclusive"))
+        verifier_summary("Dafny", output)
+    }
+
+    /// Run Dafny on one file and read its verdict.
+    async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout + 5),
+            Command::new(&self.config.executable)
+                .arg("verify")
+                .arg(path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("Dafny timed out")??;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("Dafny", &output)?;
         }
+        Ok(proved)
+    }
+
+    /// Run Dafny on `source`, in a file with the extension Dafny insists on.
+    async fn run_source(&self, source: &str) -> Result<bool> {
+        let dir = tempfile::tempdir().context("Failed to create temp dir")?;
+        let path = dir.path().join("goal.dfy");
+        tokio::fs::write(&path, source.as_bytes())
+            .await
+            .context("Failed to write Dafny source to temp file")?;
+        self.run_file(&path).await
     }
 
     /// Extract named declarations (method, lemma, function, predicate) from Dafny source.
@@ -148,21 +156,30 @@ impl DafnyBackend {
         goals
     }
 }
+/// Read the summary line that Dafny and Boogie end a run with, for example
+/// `Dafny program verifier finished with 2 verified, 0 errors`. Anything
+/// after the error count (`1 time out`, `1 inconclusive`) is an open goal.
+/// A run that verified nothing proves nothing.
+pub(super) fn verifier_summary(tool: &str, output: &str) -> Result<bool> {
+    let prefix = format!("{tool} program verifier finished with ");
+    let summary: Vec<&str> = output
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(prefix.as_str()))
+        .collect();
+    let [summary] = summary[..] else {
+        anyhow::bail!("{tool} gave no verdict: {}", verdict::excerpt(output));
+    };
+    match summary.strip_suffix(" verified, 0 errors") {
+        Some("0") => anyhow::bail!("{tool} found nothing to verify"),
+        Some(count) => Ok(count.parse::<u64>().is_ok()),
+        None => Ok(false),
+    }
+}
+
 #[async_trait]
 impl ProverBackend for DafnyBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::Dafny
-    }
-    async fn version(&self) -> Result<String> {
-        let o = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-            .to_string())
     }
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
@@ -215,60 +232,25 @@ impl ProverBackend for DafnyBackend {
         ))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // If source_path is provided, use it directly
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg("verify")
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("Dafny timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
+        if state.metadata.contains_key("dafny_source") {
+            let source = verdict::required_source("Dafny", state, "dafny_source")?;
+            if verdict::assumes_a_claim(ProverKind::Dafny, source) {
+                return Ok(false);
+            }
         }
-
-        // Otherwise, get the source content (from dafny_source or generate it)
-        let input = if let Some(src) = state.metadata.get("dafny_source").and_then(|v| v.as_str()) {
-            src.to_string()
-        } else {
-            self.to_input_format(state)?
-        };
-
-        // Write to a temp file (Dafny requires a .dfy file, not stdin)
-        let temp_file = tempfile::NamedTempFile::new().context("Failed to create temp file")?;
-        let temp_path = temp_file.path().to_path_buf();
-
-        // Write content to the temp file
-        tokio::fs::write(&temp_path, input.as_bytes())
-            .await
-            .context("Failed to write Dafny source to temp file")?;
-
-        // Run Dafny on the temp file
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            Command::new(&self.config.executable)
-                .arg("verify")
-                .arg(&temp_path)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .context("Dafny timed out")??;
-
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            return self.run_file(std::path::Path::new(path)).await;
+        }
+        if state.metadata.contains_key("dafny_source") {
+            let source = verdict::required_source("Dafny", state, "dafny_source")?;
+            return self.run_source(source).await;
+        }
+        for goal in verdict::single_goal_states("Dafny", state)? {
+            if !self.run_source(&self.to_input_format(&goal)?).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)
@@ -382,6 +364,167 @@ mod tests {
             timeout: 10,
             ..Default::default()
         });
-        assert!(b.parse_result("Dafny program verified").unwrap());
+        assert!(b
+            .parse_result("Dafny program verifier finished with 1 verified, 0 errors")
+            .unwrap());
+    }
+
+    /// Summary lines from real runs of Dafny 4.11.0 and 2.3.0.
+    #[test]
+    fn verdict_reads_the_summary_line() {
+        let b = DafnyBackend::new(ProverConfig::default());
+        let line = |s: &str| format!("\nDafny program verifier finished with {s}\n");
+        for (out, want) in [
+            (line("1 verified, 0 errors"), Some(true)),
+            (line("1 verified, 1 error"), Some(false)),
+            (line("0 verified, 10 errors"), Some(false)),
+            (line("3 verified, 0 errors, 1 time out"), Some(false)),
+            // A file with no proof obligation, or an empty one.
+            (line("0 verified, 0 errors"), None),
+            // The quoted source line of a failed run.
+            ("1 | method verified() { }\n".to_string(), None),
+            (
+                "Dafny program verifier did not attempt verification".into(),
+                None,
+            ),
+            (String::new(), None),
+        ] {
+            assert_eq!(b.parse_result(&out).ok(), want, "{out}");
+        }
+    }
+
+    #[test]
+    fn verdict_untranslatable_goal_is_an_error() {
+        let b = DafnyBackend::new(ProverConfig::default());
+        let mut s = ProofState::default();
+        s.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Hole("h".to_string()),
+            hypotheses: vec![],
+        });
+        assert!(b.to_input_format(&s).is_err());
+    }
+
+    /// A fake Dafny that proves any file without `false` in an `assert`, and
+    /// exits 2 after a clean summary when it meets `warn`, as Dafny 4 does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_covers_every_goal_and_the_exit_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("dafny");
+        super::super::test_fixture::write_executable(
+            &exe,
+            "#!/bin/sh\n[ \"$1\" = verify ] || exit 1\n\
+             if grep -q 'assert false' \"$2\"; then\n\
+             echo 'Dafny program verifier finished with 0 verified, 1 error'; exit 4; fi\n\
+             echo 'Dafny program verifier finished with 1 verified, 0 errors'\n\
+             if grep -q warn \"$2\"; then exit 2; fi\n",
+        );
+        let b = DafnyBackend::new(ProverConfig {
+            executable: exe,
+            timeout: 10,
+            ..Default::default()
+        });
+        let state = |goals: &[&str]| {
+            let mut s = ProofState::default();
+            for g in goals {
+                s.goals.push(Goal {
+                    id: g.to_string(),
+                    target: Term::Const(g.to_string()),
+                    hypotheses: vec![],
+                });
+            }
+            s
+        };
+        assert!(b.verify_proof(&state(&["true", "1 == 1"])).await.unwrap());
+        assert!(!b.verify_proof(&state(&["true", "false"])).await.unwrap());
+        assert!(b.verify_proof(&state(&["warn"])).await.is_err());
+        assert!(b.verify_proof(&state(&[])).await.is_err());
+        assert!(b
+            .verify_proof(&b.parse_string(" ").await.unwrap())
+            .await
+            .is_err());
+    }
+
+    /// Against the real tool, when one with the `verify` command (Dafny 4)
+    /// is installed.
+    #[tokio::test]
+    async fn verdict_matches_a_real_dafny() {
+        let b = DafnyBackend::new(ProverConfig {
+            executable: PathBuf::from("dafny"),
+            timeout: 60,
+            ..Default::default()
+        });
+        let help = Command::new("dafny").args(["verify", "--help"]).output();
+        if !help.await.is_ok_and(|o| o.status.success()) {
+            eprintln!("SKIP: no Dafny 4 binary");
+            return;
+        }
+        let state = |axioms: &[&str], goals: &[&str]| {
+            let mut s = ProofState::default();
+            s.context.axioms = axioms.iter().map(|a| a.to_string()).collect();
+            for g in goals {
+                s.goals.push(Goal {
+                    id: g.to_string(),
+                    target: Term::Const(g.to_string()),
+                    hypotheses: vec![],
+                });
+            }
+            s
+        };
+        assert!(b.verify_proof(&state(&[], &["1 + 1 == 2"])).await.unwrap());
+        assert!(!b
+            .verify_proof(&state(&[], &["1 + 1 == 2", "1 + 1 == 3"]))
+            .await
+            .unwrap());
+        let axiom = "forall x: int :: x * x >= 0";
+        assert!(b
+            .verify_proof(&state(&[axiom], &["3 * 3 >= 0"]))
+            .await
+            .unwrap());
+        let nothing = b.parse_string("datatype T = A").await.unwrap();
+        assert!(b.verify_proof(&nothing).await.is_err());
+    }
+
+    /// Dafny 4.11.0 answers "1 verified, 0 errors" and exits 0 for each of the
+    /// refused files; the fake prover here says the same for all of them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_an_assumed_claim_is_not_proved() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("dafny");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\necho 'Dafny program verifier finished with 1 verified, 0 errors'\n",
+        );
+        let b = DafnyBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        for (source, proved) in [
+            ("lemma L() ensures false { assume {:axiom} false; }", false),
+            ("lemma {:axiom} L() ensures false", false),
+            ("lemma {:\naxiom} L() ensures false", false),
+            ("method M() ensures false { expect false; }", false),
+            ("const s := \"// \"; method M() { assume false; }", false),
+            (
+                "const s := \"/*\"; method M() { assume false; } // */",
+                false,
+            ),
+            ("/* \" */ method M() { assume false; }", false),
+            (
+                "// assume, expect\n/* a /* b */ {:axiom} */ lemma assumed() {}",
+                true,
+            ),
+        ] {
+            let state = b.parse_string(source).await.unwrap();
+            assert_eq!(b.verify_proof(&state).await.unwrap(), proved, "{source}");
+        }
+        let comments = b
+            .parse_string("// lemma L() ensures false\n")
+            .await
+            .unwrap();
+        assert!(b.verify_proof(&comments).await.is_err());
     }
 }

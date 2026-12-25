@@ -12,14 +12,12 @@
 
 #![allow(dead_code)]
 
-use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
 
 /// Zipperposition ATP backend
@@ -36,26 +34,9 @@ impl ZipperpositionBackend {
 
     /// Parse Zipperposition output to determine success or failure
     ///
-    /// "SZS status Theorem" → success; "CounterSatisfiable", "Satisfiable", or "Unknown" → failure.
+    /// Proved when the SZS status is "Theorem".
     fn parse_result(&self, output: &str) -> Result<bool> {
-        for line in output.lines() {
-            let trimmed = line.trim();
-
-            // Success
-            if trimmed.contains("SZS status Theorem") {
-                return Ok(true);
-            }
-
-            // Failure
-            if trimmed.contains("SZS status CounterSatisfiable")
-                || trimmed.contains("SZS status Satisfiable")
-                || trimmed.contains("SZS status Unknown")
-            {
-                return Ok(false);
-            }
-        }
-
-        Ok(false)
+        tptp_output::parse_szs_status(output)
     }
 }
 
@@ -65,30 +46,13 @@ impl ProverBackend for ZipperpositionBackend {
         ProverKind::Zipperposition
     }
 
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to get Zipperposition version")?;
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    }
-
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
         self.parse_string(&content).await
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let temp_path = "/tmp/echidna_zipperposition.p";
-        tokio::fs::write(temp_path, content).await?;
-        Ok(ProofState {
-            goals: vec![],
-            context: crate::core::Context::default(),
-            proof_script: vec![],
-            metadata: std::collections::HashMap::new(),
-        })
+        Ok(tptp_output::file_state("zipperposition", content))
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -98,33 +62,19 @@ impl ProverBackend for ZipperpositionBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if state.proof_script.is_empty() {
-            return Ok(false);
-        }
-        let content = state
-            .proof_script
-            .iter()
-            .map(|t| format!("{:?}", t))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let temp_path = "/tmp/echidna_zipperposition.p";
-        tokio::fs::write(temp_path, &content).await?;
-
-        let output = Command::new(&self.config.executable)
-            .arg("--input")
-            .arg("tptp")
-            .arg(temp_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .await
-            .context("Failed to run Zipperposition")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        self.parse_result(&combined)
+        let source = verdict::required_source("Zipperposition", state, "zipperposition_source")?;
+        tptp_output::one_conjecture("Zipperposition", source)?;
+        tptp_output::check_source(
+            "Zipperposition",
+            Command::new(&self.config.executable)
+                .arg("--input")
+                .arg("tptp"),
+            source,
+            ".p",
+            self.config.timeout + 5,
+            |out| self.parse_result(out),
+        )
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -211,5 +161,22 @@ mod tests {
         let backend = ZipperpositionBackend::new(config);
         let output = "% SZS status Unknown\n";
         assert!(!backend.parse_result(output).unwrap());
+    }
+
+    #[test]
+    fn verdict_szs_line_only() {
+        let backend = ZipperpositionBackend::new(ProverConfig::default());
+        for (output, want) in [
+            // The TPTP SZS convention; not checked against a real run.
+            ("% SZS status Theorem for 't.p'", Some(true)),
+            ("% SZS status GaveUp for 't.p'", Some(false)),
+            (
+                "% SZS status Theorem for a\n% SZS status Satisfiable for b",
+                Some(false),
+            ),
+            ("name: SZS status Theorem", Some(false)),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
     }
 }
