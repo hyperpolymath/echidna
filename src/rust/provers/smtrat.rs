@@ -16,11 +16,10 @@ use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
-use crate::core::{ProofState, Tactic, TacticResult};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
+use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// SMT-RAT nonlinear arithmetic SMT solver backend
 pub struct SmtRatBackend {
@@ -36,23 +35,9 @@ impl SmtRatBackend {
 
     /// Parse SMT-RAT output to determine success or failure
     ///
-    /// Same as OpenSMT: "unsat" → success; "sat" or "unknown" → failure.
+    /// Proved when every answer is "unsat"; an error line or no answer is an error.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        for line in output.lines() {
-            let trimmed = line.trim().to_lowercase();
-
-            // Success
-            if trimmed == "unsat" {
-                return Ok(true);
-            }
-
-            // Failure
-            if trimmed == "sat" || trimmed == "unknown" {
-                return Ok(false);
-            }
-        }
-
-        Ok(false)
+        verdict::smtlib_verdict("SMT-RAT", "", output)
     }
 }
 
@@ -78,14 +63,19 @@ impl ProverBackend for SmtRatBackend {
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let temp_path = "/tmp/echidna_smtrat.smt2";
-        tokio::fs::write(temp_path, content).await?;
-        Ok(ProofState {
-            goals: vec![],
-            context: crate::core::Context::default(),
-            proof_script: vec![],
-            metadata: std::collections::HashMap::new(),
-        })
+        let mut state = ProofState {
+            goals: vec![Goal {
+                id: "smtrat-file".to_string(),
+                target: Term::Const(content.to_string()),
+                hypotheses: vec![],
+            }],
+            ..ProofState::default()
+        };
+        state.metadata.insert(
+            "smtrat_source".to_string(),
+            serde_json::Value::String(content.to_string()),
+        );
+        Ok(state)
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -95,28 +85,26 @@ impl ProverBackend for SmtRatBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if state.proof_script.is_empty() {
-            return Ok(false);
-        }
-        let content = state
-            .proof_script
-            .iter()
-            .map(|t| format!("{:?}", t))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let temp_path = "/tmp/echidna_smtrat.smt2";
-        tokio::fs::write(temp_path, &content).await?;
+        let source = verdict::required_source("SMT-RAT", state, "smtrat_source")?;
 
-        let output = Command::new(&self.config.executable)
-            .arg(temp_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
+        let file = tempfile::Builder::new()
+            .prefix("echidna_smtrat_")
+            .suffix(".smt2")
+            .tempfile()
+            .context("SMT-RAT: creating the problem file")?;
+        tokio::fs::write(file.path(), source)
             .await
-            .context("Failed to run SMT-RAT")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+            .context("SMT-RAT: writing the problem file")?;
+        let output = tptp_output::run(
+            "SMT-RAT",
+            Command::new(&self.config.executable).arg(file.path()),
+            "",
+            self.config.timeout + 5,
+        )
+        .await?;
+        tptp_output::settle("SMT-RAT", &output, |out| {
+            verdict::smtlib_verdict("SMT-RAT", source, out)
+        })
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -199,5 +187,19 @@ mod tests {
         let backend = SmtRatBackend::new(config);
         let output = "sat\n";
         assert!(!backend.parse_result(output).unwrap());
+    }
+
+    #[test]
+    fn verdict_every_answer_counts() {
+        let backend = SmtRatBackend::new(ProverConfig::default());
+        for (output, want) in [
+            ("unsat\nsat", Some(false)),
+            ("unknown", Some(false)),
+            // What OpenSMT 2.7.0 prints for `(assert (not zz))(assert false)`.
+            ("(error \"Unknown symbol `zz '\")\n\nunsat", None),
+            ("", None),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
     }
 }

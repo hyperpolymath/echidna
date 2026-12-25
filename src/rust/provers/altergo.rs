@@ -19,8 +19,30 @@ use async_trait::async_trait;
 use std::path::PathBuf;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
+
+/// The answer one line of Alt-Ergo output states, if any.
+///
+/// Native goals are answered as
+/// `File "t.ae", line 1, characters 1-15: Valid (0.0049) (0 steps) (goal g)`,
+/// SMT-LIB ones as a bare `unsat`. The path and the goal name are the user's, so
+/// only the text straight after the last `characters N-M: ` counts.
+fn answer(line: &str) -> Option<&str> {
+    let line = line.trim();
+    if matches!(
+        line,
+        "Valid" | "Invalid" | "unsat" | "sat" | "unknown" | "timeout"
+    ) {
+        return Some(line);
+    }
+    if !line.starts_with("File \"") {
+        return None;
+    }
+    let (_, place) = line.rsplit_once(", characters ")?;
+    let (_, answer) = place.split_once(": ")?;
+    Some(answer.split(" (").next().unwrap_or(answer).trim())
+}
 
 /// Alt-Ergo theorem prover backend
 pub struct AltErgoBackend {
@@ -40,14 +62,14 @@ impl AltErgoBackend {
 
         // Axioms
         for (i, axiom) in state.context.axioms.iter().enumerate() {
-            ae.push_str(&format!("axiom axiom_{} : {};\n", i, axiom));
+            ae.push_str(&format!("axiom axiom_{} : {}\n", i, axiom));
         }
 
         ae.push('\n');
 
         // Goal
         if let Some(goal) = state.goals.first() {
-            ae.push_str(&format!("goal conjecture : {};\n", goal.target));
+            ae.push_str(&format!("goal conjecture : {}\n", goal.target));
         }
 
         Ok(ae)
@@ -74,17 +96,34 @@ impl AltErgoBackend {
         Ok(smt)
     }
 
-    /// Parse Alt-Ergo output
+    async fn run_file(&self, path: &std::path::Path) -> Result<std::process::Output> {
+        tptp_output::run(
+            "Alt-Ergo",
+            Command::new(&self.config.executable)
+                .arg(path)
+                .arg("--timelimit")
+                .arg(self.config.timeout.to_string()),
+            "",
+            self.config.timeout + 5,
+        )
+        .await
+    }
+
+    /// Proved when Alt-Ergo answered `Valid` or `unsat` for every goal.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("Valid") || output.contains("unsat") {
-            Ok(true)
-        } else if output.contains("Invalid") || output.contains("sat") {
+        let answers: Vec<&str> = output.lines().filter_map(answer).collect();
+        let inconclusive = answers
+            .iter()
+            .any(|a| !matches!(*a, "Valid" | "Invalid" | "unsat" | "sat"));
+        if answers.iter().any(|a| matches!(*a, "Invalid" | "sat")) {
             Ok(false)
-        } else {
+        } else if answers.is_empty() || inconclusive {
             Err(anyhow::anyhow!(
                 "Alt-Ergo inconclusive: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                verdict::excerpt(output)
             ))
+        } else {
+            Ok(true)
         }
     }
 }
@@ -167,46 +206,45 @@ impl ProverBackend for AltErgoBackend {
         // Prefer the original .ae source — `to_altergo(state)` round-trips
         // Alt-Ergo syntax through the generic Term IR, which mangles
         // anything beyond toy inputs.
-        let (path_to_check, is_temp): (PathBuf, bool) =
-            if let Some(p) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-                (PathBuf::from(p), false)
-            } else if let Some(src) = state
-                .metadata
-                .get("altergo_source")
-                .and_then(|v| v.as_str())
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            let output = self.run_file(std::path::Path::new(path)).await?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if std::path::Path::new(path)
+                .extension()
+                .is_some_and(|e| e == "smt2" || e == "psmt2")
             {
-                let tmp = std::env::temp_dir()
-                    .join(format!("echidna_altergo_{}.ae", crate::ids::temp_token()));
-                tokio::fs::write(&tmp, src)
-                    .await
-                    .context("Failed to write temp file")?;
-                (tmp, true)
-            } else {
-                let ae_code = self.to_altergo(state)?;
-                let tmp = std::env::temp_dir().join("echidna_altergo_input.ae");
-                tokio::fs::write(&tmp, ae_code.as_bytes())
-                    .await
-                    .context("Failed to write temp file")?;
-                (tmp, true)
-            };
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            Command::new(&self.config.executable)
-                .arg(&path_to_check)
-                .arg("--timelimit")
-                .arg(format!("{}", self.config.timeout))
-                .output(),
-        )
-        .await
-        .context("Alt-Ergo timed out")??;
-
-        if is_temp {
-            let _ = tokio::fs::remove_file(&path_to_check).await;
+                let script = verdict::required_source("Alt-Ergo", state, "altergo_source")?;
+                let proved = verdict::smtlib_verdict("Alt-Ergo", script, &stdout)?;
+                verdict::require_success("Alt-Ergo", &output)?;
+                return Ok(proved);
+            }
+            return tptp_output::settle("Alt-Ergo", &output, |out| self.parse_result(out));
         }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        let problems = if state.metadata.contains_key("altergo_source") {
+            vec![verdict::required_source("Alt-Ergo", state, "altergo_source")?.to_string()]
+        } else {
+            verdict::single_goal_states("Alt-Ergo", state)?
+                .iter()
+                .map(|goal| self.to_altergo(goal))
+                .collect::<Result<_>>()?
+        };
+        for problem in &problems {
+            // A fresh file per run: with a fixed name, two runs at once could
+            // each be answered about the other's goal.
+            let file = tempfile::Builder::new()
+                .prefix("echidna_altergo_")
+                .suffix(".ae")
+                .tempfile()
+                .context("Failed to create temp file")?;
+            tokio::fs::write(file.path(), problem)
+                .await
+                .context("Failed to write temp file")?;
+            let output = self.run_file(file.path()).await?;
+            if !tptp_output::settle("Alt-Ergo", &output, |out| self.parse_result(out))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -370,5 +408,62 @@ mod tests {
         let state = backend.parse_string("").await.unwrap();
         assert!(state.goals.is_empty());
         assert!(state.context.axioms.is_empty());
+    }
+
+    /// Lines from real runs of Alt-Ergo 2.6.2.
+    #[test]
+    fn verdict_real_output() {
+        let backend = AltErgoBackend::new(ProverConfig::default());
+        for (output, want) in [
+            ("File \"t.ae\", line 1, characters 1-15: Valid (0.0049) (0 steps) (goal g)", Some(true)),
+            ("; File \"u.smt2\", line 1, characters 67-78: Valid (0.0077) (2 steps) (goal g_1)\n\nunsat", Some(true)),
+            // One goal proved, the other (named `Valid`) not.
+            (
+                "File \"two.ae\", line 1, characters 1-16: Valid (0.0049) (0 steps) (goal g1)\n\
+                 File \"two.ae\", line 2, characters 1-19: I don't know (0.0052) (3 steps) (goal Valid)",
+                None,
+            ),
+            ("File \"Valid.ae\", line 1, characters 1-41: I don't know (0.0050) (5 steps) (goal g)", None),
+            ("Error Syntax error (state 92) while reading the end of file token.", None),
+            ("", None),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
+    }
+
+    /// Runs the real prover. `None` means the problem must be refused.
+    #[tokio::test]
+    #[ignore] // Requires alt-ergo on PATH
+    async fn verdict_live() {
+        let backend = AltErgoBackend::new(ProverConfig {
+            executable: PathBuf::from("alt-ergo"),
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in [
+            ("goal g : 1 = 1", Some(true)),
+            ("goal g : forall x:int. x*x >= 0 -> x > 3", None),
+            ("goal g1 : 1 = 1\ngoal Valid : 1 = 2\n", None),
+            ("axiom a : 1 = 2", None),
+            ("goal g : (", None),
+        ] {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await;
+            assert_eq!(got.as_ref().ok(), want.as_ref(), "{source}: {got:?}");
+        }
+
+        // Without a source, every goal has to be proved, not just the first.
+        let mut state = ProofState::default();
+        state.context.axioms.push("0 = 0".to_string());
+        for target in ["1 = 1", "1 = 2"] {
+            state.goals.push(Goal {
+                id: target.to_string(),
+                target: Term::Const(target.to_string()),
+                hypotheses: vec![],
+            });
+        }
+        assert_ne!(backend.verify_proof(&state).await.ok(), Some(true));
+        state.goals.pop();
+        assert!(backend.verify_proof(&state).await.unwrap());
     }
 }
