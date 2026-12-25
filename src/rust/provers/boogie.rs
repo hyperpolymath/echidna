@@ -14,11 +14,9 @@
 
 #![allow(dead_code)]
 
-use super::process::OutputWithin;
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
@@ -88,32 +86,18 @@ impl ProverBackend for BoogieBackend {
         if verdict::assumes_a_claim(ProverKind::Boogie, source) {
             return Ok(false);
         }
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-boogie-")
-            .tempdir()
-            .context("Boogie: tempdir")?;
-        let input = tmp_dir.path().join("check.bpl");
-        tokio::fs::write(&input, source.as_bytes())
-            .await
-            .context("Boogie: writing input")?;
-        let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-        let output = cmd
-            .output_within(self.config.timeout)
-            .await
-            .map_err(|e| anyhow!("Boogie: binary not runnable: {}", e))?;
+        let out = super::process::check_text(
+            "Boogie",
+            &mut Command::new(self.binary()),
+            "check.bpl",
+            source,
+            &self.config,
+        )
+        .await?;
         // Boogie exits 0 after a failed verification and after a parse
         // error, so the summary line is the verdict.
-        let proved = super::dafny::verifier_summary("Boogie", &verdict::combined(&output))?;
-        if proved {
-            verdict::require_success("Boogie", &output)?;
-        }
-        Ok(proved)
+        let answer = super::dafny::verifier_summary("Boogie", &verdict::combined(&out));
+        verdict::confirmed("Boogie", &out, answer)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

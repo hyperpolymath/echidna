@@ -27,11 +27,9 @@
 
 #![allow(dead_code)]
 
-use super::process::OutputWithin;
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -116,39 +114,16 @@ impl ProverBackend for Lean3Backend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = super::verdict::required_source("Lean 3", state, "lean3_source")?;
-
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-lean3-")
-            .tempdir()
-            .context("Lean 3: tempdir")?;
-        let input = tmp_dir.path().join("check.lean");
-        tokio::fs::write(&input, source.as_bytes())
-            .await
-            .context("Lean 3: writing input")?;
-
-        let mut cmd = Command::new(self.binary());
-        cmd.arg("--make")
-            .arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-
-        match cmd.output_within(self.config.timeout).await {
-            // Lean 3 exits 0 on a `sorry` and only warns about it.
-            Ok(out) if out.status.success() => Ok(!reports_sorry(&super::verdict::combined(&out))),
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                tracing::debug!(
-                    status = ?out.status.code(),
-                    "Lean 3: verify_proof rejected"
-                );
-                tracing::trace!(stderr = %stderr);
-                Ok(false)
-            },
-            Err(e) => Err(anyhow!("Lean 3: binary not runnable: {}", e)),
-        }
+        let out = super::process::check_text(
+            "Lean 3",
+            Command::new(self.binary()).arg("--make"),
+            "check.lean",
+            source,
+            &self.config,
+        )
+        .await?;
+        // Lean 3 exits 0 on a `sorry` and only warns about it.
+        Ok(out.status.success() && !reports_sorry(&super::verdict::combined(&out)))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

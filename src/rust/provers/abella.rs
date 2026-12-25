@@ -25,11 +25,9 @@
 
 #![allow(dead_code)]
 
-use super::process::OutputWithin;
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -121,34 +119,15 @@ impl ProverBackend for AbellaBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = super::verdict::required_source("Abella", state, "abella_source")?;
-
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-abella-")
-            .tempdir()
-            .context("Abella: tempdir")?;
-        let input = tmp_dir.path().join("check.thm");
-        tokio::fs::write(&input, source.as_bytes())
-            .await
-            .context("Abella: writing input")?;
-
-        let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-
-        match cmd.output_within(self.config.timeout).await {
-            Ok(out) if out.status.success() => Ok(proof_completed(&super::verdict::combined(&out))),
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                tracing::debug!(status = ?out.status.code(), "Abella: verify_proof rejected");
-                tracing::trace!(stderr = %stderr);
-                Ok(false)
-            },
-            Err(e) => Err(anyhow!("Abella: binary not runnable: {}", e)),
-        }
+        let out = super::process::check_text(
+            "Abella",
+            &mut Command::new(self.binary()),
+            "check.thm",
+            source,
+            &self.config,
+        )
+        .await?;
+        Ok(out.status.success() && proof_completed(&super::verdict::combined(&out)))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

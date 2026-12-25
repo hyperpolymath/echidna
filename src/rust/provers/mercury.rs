@@ -9,13 +9,11 @@
 //! Vendor: www.mercurylang.org / github.com/Mercury-Language/mercury
 
 #![allow(dead_code)]
-use super::process::OutputWithin;
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 pub struct MercuryBackend {
@@ -72,27 +70,15 @@ impl ProverBackend for MercuryBackend {
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let src = super::verdict::required_source("Mercury", state, "mercury_source")?;
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-mercury-")
-            .tempdir()
-            .context("Mercury: tempdir")?;
-        let input = dir.path().join("check.m");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("Mercury: writing")?;
-        let mut cmd = Command::new(self.binary());
-        cmd.arg("--check")
-            .arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output_within(self.config.timeout).await {
-            Ok(o) if o.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("Mercury: binary not runnable: {}", e)),
-        }
+        let out = super::process::check_text(
+            "Mercury",
+            Command::new(self.binary()).arg("--check"),
+            "check.m",
+            src,
+            &self.config,
+        )
+        .await?;
+        Ok(out.status.success())
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata

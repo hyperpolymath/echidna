@@ -8,13 +8,11 @@
 //! Vendor: github.com/naproche/naproche
 
 #![allow(dead_code)]
-use super::process::OutputWithin;
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 /// Whether a ForTheL text switches the verifier off with an instruction such
@@ -91,26 +89,15 @@ impl ProverBackend for NaprocheBackend {
                 "Naproche: the text turns proving or checking off, so a pass is not a proof"
             ));
         }
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-naproche-")
-            .tempdir()
-            .context("Naproche: tempdir")?;
-        let input = dir.path().join("check.ftl");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("Naproche: writing")?;
-        let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output_within(self.config.timeout).await {
-            Ok(o) if o.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("Naproche: binary not runnable: {}", e)),
-        }
+        let out = super::process::check_text(
+            "Naproche",
+            &mut Command::new(self.binary()),
+            "check.ftl",
+            src,
+            &self.config,
+        )
+        .await?;
+        Ok(out.status.success())
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata

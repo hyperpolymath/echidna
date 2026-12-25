@@ -9,13 +9,11 @@
 //! Vendor: github.com/teyjus/teyjus or github.com/LPCIC/elpi
 
 #![allow(dead_code)]
-use super::process::OutputWithin;
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 /// Whether a query was solved.
@@ -96,26 +94,15 @@ impl ProverBackend for LambdaPrologBackend {
                 "λProlog: the source uses `{word}`, so its output is not evidence of an answer"
             ));
         }
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-lambda-prolog-")
-            .tempdir()
-            .context("λProlog: tempdir")?;
-        let input = dir.path().join("check.mod");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("λProlog: writing")?;
-        let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output_within(self.config.timeout).await {
-            Ok(o) => Ok(o.status.success() && query_succeeded(&super::verdict::combined(&o))),
-            Err(e) => Err(anyhow!("λProlog: binary not runnable: {}", e)),
-        }
+        let out = super::process::check_text(
+            "λProlog",
+            &mut Command::new(self.binary()),
+            "check.mod",
+            src,
+            &self.config,
+        )
+        .await?;
+        Ok(out.status.success() && query_succeeded(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata

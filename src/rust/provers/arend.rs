@@ -8,13 +8,11 @@
 //! Vendor: github.com/JetBrains/Arend
 
 #![allow(dead_code)]
-use super::process::OutputWithin;
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 /// Whether Arend reported an error or an open goal.
@@ -84,25 +82,15 @@ impl ProverBackend for ArendBackend {
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let src = super::verdict::required_source("Arend", state, "arend_source")?;
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-arend-")
-            .tempdir()
-            .context("Arend: tempdir")?;
-        let input = dir.path().join("Check.ard");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("Arend: writing")?;
-        let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output_within(self.config.timeout).await {
-            Ok(o) => Ok(o.status.success() && !reports_a_problem(&super::verdict::combined(&o))),
-            Err(e) => Err(anyhow!("Arend: binary not runnable: {}", e)),
-        }
+        let out = super::process::check_text(
+            "Arend",
+            &mut Command::new(self.binary()),
+            "Check.ard",
+            src,
+            &self.config,
+        )
+        .await?;
+        Ok(out.status.success() && !reports_a_problem(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata

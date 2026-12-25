@@ -10,7 +10,7 @@
 //! not `exec` its prover can leave it running.
 
 use super::ProverConfig;
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use std::io::{Error, ErrorKind};
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -129,6 +129,31 @@ pub(crate) async fn version_or_note(program: &Path, name: &str, timeout_secs: u6
         Ok(out) => format!("{name}@unavailable ({})", out.status),
         Err(_) => format!("{name}@not-installed"),
     }
+}
+
+/// Run `command` on `source`, written to `file_name` in a fresh directory, with
+/// the configured extra arguments after the path.
+pub(crate) async fn check_text(
+    prover: &str,
+    command: &mut Command,
+    file_name: &str,
+    source: &str,
+    config: &ProverConfig,
+) -> Result<Output> {
+    let dir = tempfile::Builder::new()
+        .prefix("echidna-")
+        .tempdir()
+        .with_context(|| format!("{prover}: creating the input directory"))?;
+    let input = dir.path().join(file_name);
+    tokio::fs::write(&input, source)
+        .await
+        .with_context(|| format!("{prover}: writing the input"))?;
+    command
+        .arg(&input)
+        .args(&config.args)
+        .output_within(config.timeout)
+        .await
+        .map_err(|e| anyhow!("{prover}: binary not runnable: {e}"))
 }
 
 #[cfg(all(test, unix))]

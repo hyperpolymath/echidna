@@ -7,13 +7,11 @@
 //! Vendor: github.com/AthenaFL/athena
 
 #![allow(dead_code)]
-use super::process::OutputWithin;
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 /// Whether Athena's output reports a theorem and no error.
@@ -99,26 +97,15 @@ impl ProverBackend for AthenaBackend {
                 "Athena: the source uses `{word}`, so its output is not evidence of a proof"
             ));
         }
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-athena-")
-            .tempdir()
-            .context("Athena: tempdir")?;
-        let input = dir.path().join("check.ath");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("Athena: writing")?;
-        let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output_within(self.config.timeout).await {
-            Ok(o) => Ok(o.status.success() && proves_a_theorem(&super::verdict::combined(&o))),
-            Err(e) => Err(anyhow!("Athena: binary not runnable: {}", e)),
-        }
+        let out = super::process::check_text(
+            "Athena",
+            &mut Command::new(self.binary()),
+            "check.ath",
+            src,
+            &self.config,
+        )
+        .await?;
+        Ok(out.status.success() && proves_a_theorem(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata
