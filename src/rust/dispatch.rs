@@ -631,6 +631,11 @@ impl ProverDispatcher {
         .await
     }
 
+    /// The time limit one solver run gets.
+    pub fn time_limit(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.config.timeout)
+    }
+
     /// The prover configuration the dispatcher uses when the caller gives
     /// none: defaults, with the dispatch timeout.
     fn base_config(&self) -> ProverConfig {

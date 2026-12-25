@@ -28,6 +28,14 @@ Eight ignored tests that need no prover binary run again.
 * `+ECHIDNA_REQUIRE_PROVERS=z3,cvc5+` makes a missing prover a failure in the
 tests that otherwise skip themselves.
 
+==== Fixed — `+/api/verify_raw+` had no time limit, 2026-12-25
+
+* A solver that never answered held the request for ever, and kept running
+after the client had gone. It now gets the dispatcher's time limit, and it and
+the processes it started are killed at the limit or when the request is
+dropped. The route answers `+valid: false+` and says so in `+message+`;
+`+/api/verify+`, which uses the route for SMT queries, answers `+TIMEOUT+`.
+
 ==== Fixed — false SMT proofs through dispatch and the command line, 2026-12-25
 
 * `+echidna verify+` with a pinned Z3 reported "✓ Proof is valid", Trust

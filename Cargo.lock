@@ -1041,6 +1041,7 @@ dependencies = [
  "indicatif",
  "lazy_static",
  "nalgebra",
+ "nix",
  "nom",
  "num-bigint 0.5.1",
  "num-integer",
