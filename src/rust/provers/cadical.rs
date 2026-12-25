@@ -245,16 +245,7 @@ impl ProverBackend for CaDiCaLBackend {
         let dimacs = Self::to_dimacs(num_vars, &clauses);
 
         // Run CaDiCaL solver via stdin
-        let output = super::process::run(
-            "CaDiCaL",
-            &mut Command::new(&self.config.executable),
-            &dimacs,
-            self.config.timeout,
-        )
-        .await?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        super::dimacs::verdict("CaDiCaL", &stdout, &output, Self::parse_sat_result)
+        super::dimacs::solve("CaDiCaL", &self.config, &dimacs, Self::parse_sat_result).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

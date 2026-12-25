@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Dafny auto-active verification backend
 #![allow(dead_code)]
-use super::process::{version_limit, OutputWithin};
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
@@ -183,15 +182,7 @@ impl ProverBackend for DafnyBackend {
         ProverKind::Dafny
     }
     async fn version(&self) -> Result<String> {
-        let o = Command::new(&self.config.executable)
-            .arg("--version")
-            .output_within(version_limit(self.config.timeout))
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-            .to_string())
+        super::process::version_line(&self.config, "--version").await
     }
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;

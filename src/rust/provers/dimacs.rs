@@ -144,6 +144,19 @@ pub(super) fn verdict(
     Ok(satisfiable)
 }
 
+/// Give the clauses to a SAT solver on standard input and read its verdict.
+pub(super) async fn solve(
+    prover: &str,
+    config: &super::ProverConfig,
+    dimacs: &str,
+    parse_answer: fn(&str) -> Result<bool>,
+) -> Result<bool> {
+    let mut command = tokio::process::Command::new(&config.executable);
+    let output = super::process::run(prover, &mut command, dimacs, config.timeout).await?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    verdict(prover, &stdout, &output, parse_answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -244,16 +244,7 @@ impl ProverBackend for KissatBackend {
 
         // Kissat reads from stdin when given - as filename, or from a file
         // We pipe via stdin for simplicity
-        let output = super::process::run(
-            "Kissat",
-            &mut Command::new(&self.config.executable),
-            &dimacs,
-            self.config.timeout,
-        )
-        .await?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        super::dimacs::verdict("Kissat", &stdout, &output, Self::parse_sat_result)
+        super::dimacs::solve("Kissat", &self.config, &dimacs, Self::parse_sat_result).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

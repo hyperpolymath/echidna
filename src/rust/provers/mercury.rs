@@ -9,7 +9,7 @@
 //! Vendor: www.mercurylang.org / github.com/Mercury-Language/mercury
 
 #![allow(dead_code)]
-use super::process::{version_limit, OutputWithin};
+use super::process::OutputWithin;
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
@@ -40,17 +40,7 @@ impl ProverBackend for MercuryBackend {
         ProverKind::Mercury
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary())
-            .arg("--version")
-            .output_within(version_limit(self.config.timeout))
-            .await
-        {
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("mercury@unavailable".into()),
-            Err(_) => Ok("mercury@not-installed".into()),
-        }
+        Ok(super::process::version_or_note(&self.binary(), "mercury", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)

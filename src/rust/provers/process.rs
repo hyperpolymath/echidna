@@ -9,8 +9,10 @@
 //! was cancelled. Only the direct child is killed: a wrapper script that does
 //! not `exec` its prover can leave it running.
 
+use super::ProverConfig;
 use anyhow::{Context, Result};
 use std::io::{Error, ErrorKind};
+use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -73,11 +75,57 @@ pub(crate) async fn run(
     .with_context(|| format!("{prover} timed out after {limit_secs} seconds"))?;
     output.with_context(|| format!("Failed to wait for {prover}"))
 }
+
+/// The version a prover prints: the first line of standard output, or of
+/// standard error when it prints nothing there.
+pub(crate) async fn version_line(config: &ProverConfig, flag: &str) -> Result<String> {
+    let output = version_output(config, flag).await?;
+    Ok(first_line(&output.stdout, &output.stderr))
+}
+
+/// [`version_line`] for a prover whose standard error, if any, comes first.
+pub(crate) async fn version_line_stderr(config: &ProverConfig, flag: &str) -> Result<String> {
+    let output = version_output(config, flag).await?;
+    Ok(first_line(&output.stderr, &output.stdout))
+}
+
+async fn version_output(config: &ProverConfig, flag: &str) -> Result<Output> {
+    let program = &config.executable;
+    Command::new(program)
+        .arg(flag)
+        .output_within(version_limit(config.timeout))
+        .await
+        .with_context(|| format!("Failed to run {} {flag}", program.display()))
+}
+
+fn first_line(preferred: &[u8], other: &[u8]) -> String {
+    let text = String::from_utf8_lossy(if preferred.is_empty() {
+        other
+    } else {
+        preferred
+    });
+    text.lines().next().unwrap_or("unknown").trim().to_string()
+}
+
+/// The version `program` prints, or `name@unavailable` when it fails and
+/// `name@not-installed` when it cannot be run.
+pub(crate) async fn version_or_note(program: &Path, name: &str, timeout_secs: u64) -> String {
+    match Command::new(program)
+        .arg("--version")
+        .output_within(version_limit(timeout_secs))
+        .await
+    {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        Ok(out) => format!("{name}@unavailable ({})", out.status),
+        Err(_) => format!("{name}@not-installed"),
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::core::{Goal, ProofState, Term};
-    use crate::provers::{ProverConfig, ProverFactory, ProverKind};
+    use crate::provers::{ProverFactory, ProverKind};
     use std::time::Instant;
 
     /// A stand-in that never answers and never reads its input.

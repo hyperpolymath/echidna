@@ -18,7 +18,7 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
+use super::process::OutputWithin;
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -53,17 +53,7 @@ impl ProverBackend for CameleerBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary())
-            .arg("--version")
-            .output_within(version_limit(self.config.timeout))
-            .await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("cameleer@unavailable".to_string()),
-            Err(_) => Ok("cameleer@not-installed".to_string()),
-        }
+        Ok(super::process::version_or_note(&self.binary(), "cameleer", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

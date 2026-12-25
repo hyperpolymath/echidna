@@ -47,11 +47,9 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -98,19 +96,7 @@ impl ProverBackend for ElkBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output_within(version_limit(self.config.timeout))
-            .await
-            .context("Failed to run elk --version")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let version = if !stdout.is_empty() {
-            stdout.lines().next().unwrap_or("elk").to_string()
-        } else {
-            stderr.lines().next().unwrap_or("elk").to_string()
-        };
-        Ok(version.trim().to_string())
+        super::process::version_line(&self.config, "--version").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
