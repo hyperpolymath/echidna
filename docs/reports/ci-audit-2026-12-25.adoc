@@ -49,7 +49,8 @@ and bump the pin here. The second adds no third-party action. Expect the dead
 
 |GitHub Pages (`build`)
 |`ddraig: DDR0301 no non-draft Markdown pages in site`. `site/` holds AsciiDoc
-only; Ddraig reads Markdown only. The builder added this error on 2026-12-24.
+only; Ddraig reads Markdown only. The builder added this error on 2026-12-22
+(`ddraig-ssg` 88d8145).
 The last _green_ run (12-19) logged `Found 0 markdown file(s)` and published a
 5956-byte artifact, so the deployed site had no pages.
 |*Decision needed* (see below). Stays red. This branch only pins the builder.
