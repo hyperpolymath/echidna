@@ -61,7 +61,7 @@ PRs #596 and #597 both edit `dispatch.rs`, `cvc5.rs`, `dreal.rs`, `z3.rs` and
 * Depends on: decision 4 below. Absorbs: #558 (this repo's share). Suits: Opus.
 
 === P03 Lean recheck leg, `Composition.agda`
-* As P02 in Lean. Note `proofs/lean/lean-toolchain` pins `v4.13.0` (checked); use that version.
+* The Lean file is written (see P04a); what remains is the evidence listed there. Note `proofs/lean/lean-toolchain` pins `v4.13.0` (checked); use that version.
 * Command: `lean <file>`; `#print axioms` on each theorem.
 * Done when: no axiom list contains `sorryAx`, and a wrong copy is rejected. Same ledger rule as P02.
 * Depends on: P02 for the agreed statements. Absorbs: #558. Suits: Opus.
@@ -70,6 +70,15 @@ PRs #596 and #597 both edit `dispatch.rs`, `cvc5.rs`, `dreal.rs`, `z3.rs` and
 * One packet per module and per prover, same recipe as P02 and P03.
 * Depends on: P02, P03 as the pattern. Suits: Opus; `ParallelSoundness` (the race protocol) needs deep reasoning.
 * Note: the files in `proofs/agda/` are fixtures, not ledger theorems (the ledger says so). A Lean recheck of one fixture, `proofs/lean/TrustLattice.lean`, is on this branch as a worked pattern. It moves no ledger row.
+
+=== P04a Lean leg for `Composition.agda`: written, evidence still owed
+* On this branch: `proofs/lean/Composition.lean` restates CMP-1 to CMP-5 (`cut`, `explosion`, `compose_realised`, `detector_cannot_miss`, `detector_must_flag`) proof-relevantly (`Type`, `Σ`, `X → Empty`), so no statement is weaker than the Agda.
+* Run: `lean proofs/lean/Composition.lean` with Lean 4.37.1: accepted, `#print axioms` reports no axioms for all five. Control: `explosion` with a consistent (not inconsistent) context is rejected.
+* Spelling changes only: hyphens to underscores; `⊨*` to `SatAll`; `⊩` to `Entails`; `Dec C` to the sum of `C` and `C → Empty`. Module parameters became explicit arguments.
+* Rows that could move: the Lean leg of CMP-1 to CMP-5. No row was moved.
+* Still missing before any row moves: (1) the §2.2 correspondence review marked `RECONCILED` by someone other than the author; (2) a check on the pinned Lean `v4.13.0` (not installed here; not tested); (3) the file in the lakefile and run by CI, with a hosted run id; (4) a §8.5.1 receipt; (5) the Rocq leg (P02).
+* Next: the same for `Receipt.agda` (ten rows) and `ParallelSoundness.agda` (nine rows): not started.
+* Suits: Sonnet for items 2 to 4; item 1 is Jonathan's or a second reviewer's.
 
 === P05 Exact hypervolume and non-dominated sorting in the Pareto module
 * Goal: `src/rust/verification/pareto.rs` has `compute`, `dominates`, `weighted_rank` and no hypervolume or rank layers (checked).
