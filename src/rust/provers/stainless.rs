@@ -335,11 +335,13 @@ mod tests {
             target,
             hypotheses: vec![],
         };
-        let mut s = ProofState::default();
-        s.goals = vec![
-            goal(Term::Const("true".into())),
-            goal(Term::Const("false".into())),
-        ];
+        let mut s = ProofState {
+            goals: vec![
+                goal(Term::Const("true".into())),
+                goal(Term::Const("false".into())),
+            ],
+            ..Default::default()
+        };
         let scala = b().to_input_format(&s).unwrap();
         assert!(scala.contains("goal0: Boolean = { true }"));
         assert!(scala.contains("goal1: Boolean = { false }"));

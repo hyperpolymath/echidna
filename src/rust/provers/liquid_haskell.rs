@@ -301,11 +301,13 @@ mod tests {
             target,
             hypotheses: vec![],
         };
-        let mut s = ProofState::default();
-        s.goals = vec![
-            goal(Term::Const("True".into())),
-            goal(Term::Const("False".into())),
-        ];
+        let mut s = ProofState {
+            goals: vec![
+                goal(Term::Const("True".into())),
+                goal(Term::Const("False".into())),
+            ],
+            ..Default::default()
+        };
         let hs = b().to_input_format(&s).unwrap();
         assert!(hs.contains("goal0 = True") && hs.contains("goal1 = False"));
         s.goals = vec![goal(Term::Hole("h".into()))];
