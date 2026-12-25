@@ -20,7 +20,6 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -231,23 +230,8 @@ impl ProverBackend for UppaalBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-v")
-            .output_within(version_limit(self.config.timeout))
+        super::process::version_matching(&self.config, &["-v"], &["UPPAAL", "verifyta", "version"])
             .await
-            .context("Failed to run verifyta -v")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| l.contains("UPPAAL") || l.contains("verifyta") || l.contains("version"))
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

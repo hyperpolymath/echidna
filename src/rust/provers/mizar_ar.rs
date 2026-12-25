@@ -12,7 +12,7 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
+use super::process::OutputWithin;
 use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -52,16 +52,6 @@ impl MizARBackend {
 impl ProverBackend for MizARBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::MizAR
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output_within(version_limit(self.config.timeout))
-            .await
-            .context("Failed to get MizAR version")?;
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

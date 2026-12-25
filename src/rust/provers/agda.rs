@@ -8,7 +8,7 @@
 //! Agda is a Tier 1 prover in ECHIDNA with dependent type theory support.
 //! This module provides full integration with Agda's dependently-typed proof system.
 
-use super::process::{version_limit, OutputWithin};
+use super::process::OutputWithin;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use nom::{
@@ -286,18 +286,6 @@ impl AgdaBackend {
 impl ProverBackend for AgdaBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::Agda
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output_within(version_limit(self.config.timeout))
-            .await
-            .context("Failed to get Agda version")?;
-
-        String::from_utf8(output.stdout)
-            .context("Invalid UTF-8")
-            .map(|s| s.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

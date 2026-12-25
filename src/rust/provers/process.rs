@@ -79,23 +79,33 @@ pub(crate) async fn run(
 /// The version a prover prints: the first line of standard output, or of
 /// standard error when it prints nothing there.
 pub(crate) async fn version_line(config: &ProverConfig, flag: &str) -> Result<String> {
-    let output = version_output(config, flag).await?;
+    let output = version_output(config, &[flag]).await?;
     Ok(first_line(&output.stdout, &output.stderr))
 }
 
-/// [`version_line`] for a prover whose standard error, if any, comes first.
-pub(crate) async fn version_line_stderr(config: &ProverConfig, flag: &str) -> Result<String> {
-    let output = version_output(config, flag).await?;
-    Ok(first_line(&output.stderr, &output.stdout))
+/// The first line a prover prints for `args` that has one of `words` in it, for a
+/// prover that shows its version only in a banner or its help text.
+pub(crate) async fn version_matching(
+    config: &ProverConfig,
+    args: &[&str],
+    words: &[&str],
+) -> Result<String> {
+    let output = version_output(config, args).await?;
+    Ok(super::verdict::combined(&output)
+        .lines()
+        .find(|line| words.iter().any(|word| line.contains(word)))
+        .unwrap_or("unknown")
+        .trim()
+        .to_string())
 }
 
-async fn version_output(config: &ProverConfig, flag: &str) -> Result<Output> {
+async fn version_output(config: &ProverConfig, args: &[&str]) -> Result<Output> {
     let program = &config.executable;
     Command::new(program)
-        .arg(flag)
+        .args(args)
         .output_within(version_limit(config.timeout))
         .await
-        .with_context(|| format!("Failed to run {} {flag}", program.display()))
+        .with_context(|| format!("Failed to run {} {}", program.display(), args.join(" ")))
 }
 
 fn first_line(preferred: &[u8], other: &[u8]) -> String {

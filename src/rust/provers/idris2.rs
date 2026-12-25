@@ -9,7 +9,7 @@
 //! elaborator reflection, and quantitative type theory (linear types).
 //! This module provides full integration with Idris 2's proof system.
 
-use super::process::{version_limit, OutputWithin};
+use super::process::OutputWithin;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use nom::{
@@ -497,18 +497,6 @@ impl Idris2Backend {
 impl ProverBackend for Idris2Backend {
     fn kind(&self) -> ProverKind {
         ProverKind::Idris2
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output_within(version_limit(self.config.timeout))
-            .await
-            .context("Failed to get Idris 2 version")?;
-
-        String::from_utf8(output.stdout)
-            .context("Invalid UTF-8")
-            .map(|s| s.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

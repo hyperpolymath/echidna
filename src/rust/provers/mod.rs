@@ -315,8 +315,12 @@ pub trait ProverBackend: Send + Sync {
         true
     }
 
-    /// Get prover version
-    async fn version(&self) -> anyhow::Result<String>;
+    /// The version the prover prints for `--version`, `unknown` when it prints
+    /// nothing, or an error when it cannot be run. A prover that shows its
+    /// version some other way overrides this.
+    async fn version(&self) -> anyhow::Result<String> {
+        process::version_line(self.config(), "--version").await
+    }
 
     /// Parse a proof file into ProofState
     async fn parse_file(&self, path: PathBuf) -> anyhow::Result<ProofState>;

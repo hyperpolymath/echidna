@@ -78,7 +78,7 @@ impl ProverBackend for PrincessBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        super::process::version_line_stderr(&self.config, "-help").await
+        super::process::version_line(&self.config, "-help").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

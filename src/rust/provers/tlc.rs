@@ -19,7 +19,6 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -248,24 +247,8 @@ impl ProverBackend for TLCBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        // TLC is Java-based; running with -h or no args typically outputs version
-        let output = Command::new(&self.config.executable)
-            .arg("-h")
-            .output_within(version_limit(self.config.timeout))
+        super::process::version_matching(&self.config, &["-h"], &["TLC", "Version", "version"])
             .await
-            .context("Failed to run tlc2 -h")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| l.contains("TLC") || l.contains("Version") || l.contains("version"))
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

@@ -19,7 +19,6 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -228,24 +227,8 @@ impl ProverBackend for NuSMVBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-help")
-            .output_within(version_limit(self.config.timeout))
+        super::process::version_matching(&self.config, &["-help"], &["NuSMV", "nuXmv", "version"])
             .await
-            .context("Failed to run nuXmv/NuSMV")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // NuSMV/nuXmv prints version info in the first line
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| l.contains("NuSMV") || l.contains("nuXmv") || l.contains("version"))
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

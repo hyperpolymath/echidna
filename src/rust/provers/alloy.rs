@@ -20,7 +20,6 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -253,24 +252,12 @@ impl ProverBackend for AlloyBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        // Alloy is typically a Java JAR; try getting version info
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output_within(version_limit(self.config.timeout))
-            .await
-            .context("Failed to run alloy --version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| l.contains("Alloy") || l.contains("version") || l.contains("Version"))
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        super::process::version_matching(
+            &self.config,
+            &["--version"],
+            &["Alloy", "version", "Version"],
+        )
+        .await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
