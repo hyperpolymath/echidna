@@ -181,16 +181,6 @@ impl ProverBackend for StormBackend {
         ProverKind::Storm
     }
 
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run storm --version")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout.lines().next().unwrap_or("storm").trim().to_string())
-    }
-
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path)
             .await

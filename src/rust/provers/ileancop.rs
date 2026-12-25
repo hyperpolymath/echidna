@@ -42,7 +42,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::connection_method;
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -63,21 +62,6 @@ impl IleanCopBackend {
 impl ProverBackend for IleanCopBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::IleanCoP
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run ileancop --version")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
-            .lines()
-            .next()
-            .unwrap_or("ileancop")
-            .trim()
-            .to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

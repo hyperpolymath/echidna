@@ -8,6 +8,21 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — assumptions in program-verifier sources; provers that hang, 2026-12-25
+
+* The axiom tracker now has rules for Dafny, Boogie, Viper, Liquid Haskell, Why3
+and Frama-C (`+trust::assumptions+`, one table for both copies of the tracker).
+`+assume+`, `+expect+`, `+admit+`, `+inhale+`, `+free+`, `+{:axiom}+`,
+`+{:verify false}+`, `+--no-...+` options, `+lazy+` and `+ignore+` are warnings, and those
+backends refuse them; `+unsafeCoerce+` is rejected; a declared `+axiom+`, and a
+contract on a routine without a body, are noted, as `+Axiom+` is for Coq. Before,
+each of these could prove `+false+` with nothing in the report.
+* Rocq, Cubical Agda, Lean 3 and Isabelle/ZF sources get the rules of the
+language they share with Coq, Agda, Lean and Isabelle; they had none.
+* Every backend that starts a prover now has a time limit and kills the process
+when the run is abandoned. Some 100 calls had no limit, Idris 2 among them.
+Only the process echidna starts is killed, not one that a wrapper script leaves.
+
 ==== Fixed — backends that reported proofs the prover did not give, 2026-12-25
 
 * *Loose verdicts.* Most backends searched the prover's whole output for a word

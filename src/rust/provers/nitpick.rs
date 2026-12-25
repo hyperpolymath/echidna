@@ -11,6 +11,7 @@
 //! theorem that the caller wants refuted.
 
 #![allow(dead_code)]
+use super::process::{version_limit, OutputWithin};
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
@@ -60,7 +61,11 @@ impl ProverBackend for NitpickBackend {
         ProverKind::Nitpick
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("version").output().await {
+        match Command::new(self.binary())
+            .arg("version")
+            .output_within(version_limit(self.config.timeout))
+            .await
+        {
             Ok(o) if o.status.success() => Ok(format!(
                 "{}+nitpick",
                 String::from_utf8_lossy(&o.stdout).trim()
@@ -121,7 +126,7 @@ impl ProverBackend for NitpickBackend {
         for a in &self.config.args {
             cmd.arg(a);
         }
-        match cmd.output().await {
+        match cmd.output_within(self.config.timeout).await {
             Ok(o) => refutation(&String::from_utf8_lossy(&o.stdout)),
             Err(e) => Err(anyhow!("Nitpick: binary not runnable: {}", e)),
         }

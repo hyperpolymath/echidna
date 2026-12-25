@@ -59,17 +59,6 @@ impl ProverBackend for Why3Backend {
     fn kind(&self) -> ProverKind {
         ProverKind::Why3
     }
-    async fn version(&self) -> Result<String> {
-        let o = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-            .to_string())
-    }
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
         let mut state = self.parse_string(&content).await?;
@@ -113,6 +102,12 @@ impl ProverBackend for Why3Backend {
         Err(anyhow::anyhow!("Why3: use built-in transformations"))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        if state.metadata.contains_key("why3_source") {
+            let source = verdict::required_source("Why3", state, "why3_source")?;
+            if verdict::assumes_a_claim(ProverKind::Why3, source) {
+                return Ok(false);
+            }
+        }
         // A state built without a source is stated through the exporter.
         let mut state = state.clone();
         if !state.metadata.contains_key("why3_source") {

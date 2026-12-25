@@ -138,17 +138,6 @@ impl ProverBackend for TLAPSBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::TLAPS
     }
-    async fn version(&self) -> Result<String> {
-        let o = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-            .to_string())
-    }
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
         let mut state = self.parse_string(&content).await?;

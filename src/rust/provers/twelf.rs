@@ -6,8 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 pub struct TwelfBackend {
     config: ProverConfig,
@@ -109,24 +107,13 @@ impl ProverBackend for TwelfBackend {
         if path.contains('\n') {
             return Err(anyhow::anyhow!("Twelf: the source path has a line break"));
         }
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Failed to spawn Twelf")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(format!("loadFile {path}\nOS.exit\n").as_bytes())
-                .await?;
-        }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        let output = super::process::run(
+            "Twelf",
+            &mut Command::new(&self.config.executable),
+            &format!("loadFile {path}\nOS.exit\n"),
+            self.config.timeout + 5,
         )
-        .await
-        .context("Twelf timed out")??;
+        .await?;
         super::verdict::require_success("Twelf", &output)?;
         self.parse_result(&super::verdict::combined(&output))
     }

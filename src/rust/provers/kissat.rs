@@ -15,9 +15,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -113,26 +110,6 @@ impl KissatBackend {
 impl ProverBackend for KissatBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::Kissat
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run kissat --version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // Kissat may print version to stdout or stderr
-        let version = if !stdout.trim().is_empty() {
-            stdout.lines().next().unwrap_or("unknown").to_string()
-        } else {
-            stderr.lines().next().unwrap_or("unknown").to_string()
-        };
-
-        Ok(version.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -245,31 +222,7 @@ impl ProverBackend for KissatBackend {
 
         // Kissat reads from stdin when given - as filename, or from a file
         // We pipe via stdin for simplicity
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Kissat process")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(dimacs.as_bytes())
-                .await
-                .context("Failed to write DIMACS to Kissat stdin")?;
-            stdin.flush().await?;
-            drop(stdin);
-        }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            child.wait_with_output(),
-        )
-        .await
-        .map_err(|_| anyhow!("Kissat timed out after {} seconds", self.config.timeout))??;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        super::dimacs::verdict("Kissat", &stdout, &output, Self::parse_sat_result)
+        super::dimacs::solve("Kissat", &self.config, &dimacs, Self::parse_sat_result).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

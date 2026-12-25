@@ -146,25 +146,6 @@ impl ProverBackend for ViperBackend {
         ProverKind::Viper
     }
 
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run viper --version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let version = if !stderr.is_empty() {
-            stderr.lines().next().unwrap_or("unknown").to_string()
-        } else {
-            stdout.lines().next().unwrap_or("unknown").to_string()
-        };
-
-        Ok(version.trim().to_string())
-    }
-
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path)
             .await
@@ -259,6 +240,9 @@ impl ProverBackend for ViperBackend {
         let has_source = state.metadata.contains_key("viper_source");
         if has_source {
             let source = verdict::required_source("Viper", state, "viper_source")?;
+            if verdict::assumes_a_claim(ProverKind::Viper, source) {
+                return Ok(false);
+            }
             if !["assert", "ensures", "invariant", "exhale", "refute"]
                 .iter()
                 .any(|keyword| source.contains(keyword))

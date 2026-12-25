@@ -118,17 +118,6 @@ impl ProverBackend for LiquidHaskellBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::LiquidHaskell
     }
-    async fn version(&self) -> Result<String> {
-        let o = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-            .to_string())
-    }
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
         let mut state = self.parse_string(&content).await?;
@@ -161,6 +150,12 @@ impl ProverBackend for LiquidHaskellBackend {
         ))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        if state.metadata.contains_key("haskell_source") {
+            let source = verdict::required_source("Liquid Haskell", state, "haskell_source")?;
+            if verdict::assumes_a_claim(ProverKind::LiquidHaskell, source) {
+                return Ok(false);
+            }
+        }
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             return self.run_file(std::path::Path::new(path)).await;
         }

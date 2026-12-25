@@ -97,7 +97,7 @@ impl AltErgoBackend {
     }
 
     async fn run_file(&self, path: &std::path::Path) -> Result<std::process::Output> {
-        tptp_output::run(
+        super::process::run(
             "Alt-Ergo",
             Command::new(&self.config.executable)
                 .arg(path)

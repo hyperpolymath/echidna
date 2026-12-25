@@ -70,16 +70,6 @@ impl ProverBackend for UppaalStrategoBackend {
         ProverKind::UppaalStratego
     }
 
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to get UPPAAL Stratego version")?;
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    }
-
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
         let mut state = self.parse_string(&content).await?;

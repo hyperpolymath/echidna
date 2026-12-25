@@ -14,6 +14,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -48,7 +49,10 @@ impl ProverBackend for IsabelleZfBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("version").output().await;
+        let output = Command::new(self.binary())
+            .arg("version")
+            .output_within(version_limit(self.config.timeout))
+            .await;
         match output {
             Ok(out) if out.status.success() => Ok(format!(
                 "{}-ZF",
@@ -112,7 +116,7 @@ impl ProverBackend for IsabelleZfBackend {
         for arg in &self.config.args {
             cmd.arg(arg);
         }
-        match cmd.output().await {
+        match cmd.output_within(self.config.timeout).await {
             Ok(out) if out.status.success() => Ok(true),
             Ok(_) => Ok(false),
             Err(e) => Err(anyhow!("Isabelle/ZF: binary not runnable: {}", e)),

@@ -282,7 +282,7 @@ impl ProverBackend for SPASSBackend {
             // SPASS flag syntax is `-Name=Value` (not `-Name Value`).  Passing
             // them separated makes SPASS parse the number as a filename and
             // exit with "Error in opening file N for reading".
-            let output = tptp_output::run(
+            let output = super::process::run(
                 "SPASS",
                 Command::new(&self.config.executable)
                     .arg(format!("-TimeLimit={}", self.config.timeout))

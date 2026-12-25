@@ -18,7 +18,6 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -166,6 +165,7 @@ impl ProverBackend for EProverBackend {
                     .arg(path)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
+                    .kill_on_drop(true)
                     .output(),
             )
             .await
@@ -183,31 +183,19 @@ impl ProverBackend for EProverBackend {
             self.to_tptp(state)?
         };
 
-        let mut child = Command::new(&self.config.executable)
-            .arg("--auto")
-            .arg("--tptp3-format")
-            .arg("--cpu-limit")
-            .arg(format!("{}", self.config.timeout))
-            .arg("--proof-object=0")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn E Prover process")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(tptp_code.as_bytes()).await?;
-            stdin.flush().await?;
-            drop(stdin);
-        }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        let output = super::process::run(
+            "E Prover",
+            Command::new(&self.config.executable)
+                .arg("--auto")
+                .arg("--tptp3-format")
+                .arg("--cpu-limit")
+                .arg(format!("{}", self.config.timeout))
+                .arg("--proof-object=0")
+                .arg("-"),
+            &tptp_code,
+            self.config.timeout + 5,
         )
-        .await
-        .context("E Prover timed out")??;
+        .await?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         self.parse_result(&stdout)

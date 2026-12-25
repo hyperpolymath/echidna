@@ -7,12 +7,12 @@
 //! Vendor: github.com/AthenaFL/athena
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 /// Whether Athena's output reports a theorem and no error.
@@ -61,13 +61,7 @@ impl ProverBackend for AthenaBackend {
         ProverKind::Athena
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("--version").output().await {
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("athena@unavailable".into()),
-            Err(_) => Ok("athena@not-installed".into()),
-        }
+        Ok(version_or_note(&self.binary(), "athena", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -104,26 +98,9 @@ impl ProverBackend for AthenaBackend {
                 "Athena: the source uses `{word}`, so its output is not evidence of a proof"
             ));
         }
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-athena-")
-            .tempdir()
-            .context("Athena: tempdir")?;
-        let input = dir.path().join("check.ath");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("Athena: writing")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output().await {
-            Ok(o) => Ok(o.status.success() && proves_a_theorem(&super::verdict::combined(&o))),
-            Err(e) => Err(anyhow!("Athena: binary not runnable: {}", e)),
-        }
+        let out = check_text("Athena", &mut cmd, "check.ath", src, &self.config).await?;
+        Ok(out.status.success() && proves_a_theorem(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata

@@ -227,24 +227,8 @@ impl ProverBackend for NuSMVBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-help")
-            .output()
-            .await
-            .context("Failed to run nuXmv/NuSMV")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // NuSMV/nuXmv prints version info in the first line
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| l.contains("NuSMV") || l.contains("nuXmv") || l.contains("version"))
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        // "*** This is NuSMV 2.6.0", or nuXmv.
+        super::process::version_matching(&self.config, &["-help"], "this is nu").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

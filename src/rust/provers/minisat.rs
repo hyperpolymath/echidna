@@ -137,24 +137,7 @@ impl ProverBackend for MiniSatBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        // MiniSat prints version when invoked with --help or no arguments
-        let output = Command::new(&self.config.executable)
-            .arg("--help")
-            .output()
-            .await
-            .context("Failed to run minisat --help")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| l.contains("MiniSat") || l.contains("minisat") || l.contains("version"))
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        super::process::version_matching(&self.config, &["--help"], "minisat").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -278,6 +261,7 @@ impl ProverBackend for MiniSatBackend {
                 .arg(&output_file)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .output(),
         )
         .await

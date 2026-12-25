@@ -18,6 +18,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -330,7 +331,7 @@ impl ProverBackend for SeaHornBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run sea --version")?;
 
@@ -595,7 +596,7 @@ impl ProverBackend for SeaHornBackend {
 
         let output = tokio::time::timeout(
             tokio::time::Duration::from_secs(self.config.timeout + 10),
-            cmd.output(),
+            cmd.kill_on_drop(true).output(),
         )
         .await
         .map_err(|_| {

@@ -12,6 +12,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -91,7 +92,7 @@ impl ProverBackend for Prover9Backend {
         // Prover9 does not have a standard --version flag; extract from help
         let output = Command::new(&self.config.executable)
             .arg("--help")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await;
 
         match output {

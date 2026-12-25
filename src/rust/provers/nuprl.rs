@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 pub struct NuprlBackend {
     config: ProverConfig,
@@ -92,6 +91,7 @@ impl ProverBackend for NuprlBackend {
                     .arg(path)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
+                    .kill_on_drop(true)
                     .output(),
             )
             .await
@@ -104,22 +104,13 @@ impl ProverBackend for NuprlBackend {
             ));
         }
         let input = super::verdict::required_source("Nuprl", state, "nuprl_source")?;
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Nuprl")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
-        }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        let output = super::process::run(
+            "Nuprl",
+            &mut Command::new(&self.config.executable),
+            input,
+            self.config.timeout + 5,
         )
-        .await
-        .context("Nuprl timed out")??;
+        .await?;
         super::verdict::require_success("Nuprl", &output)?;
         self.parse_result(&format!(
             "{}\n{}",

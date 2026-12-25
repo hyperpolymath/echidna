@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 pub struct ImandraBackend {
     config: ProverConfig,
@@ -82,17 +81,6 @@ impl ProverBackend for ImandraBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::Imandra
     }
-    async fn version(&self) -> Result<String> {
-        let o = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-            .to_string())
-    }
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
         let mut state = self.parse_string(&content).await?;
@@ -139,6 +127,7 @@ impl ProverBackend for ImandraBackend {
                     .arg(path)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
+                    .kill_on_drop(true)
                     .output(),
             )
             .await
@@ -152,22 +141,13 @@ impl ProverBackend for ImandraBackend {
             verdict::single_goal_states("Imandra", state)?;
             self.to_input_format(state)?
         };
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Imandra")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
-        }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        let output = super::process::run(
+            "Imandra",
+            &mut Command::new(&self.config.executable),
+            &input,
+            self.config.timeout + 5,
         )
-        .await
-        .context("Imandra timed out")??;
+        .await?;
         self.verdict_for(&input, &output)
     }
     async fn export(&self, state: &ProofState) -> Result<String> {

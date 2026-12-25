@@ -48,6 +48,7 @@
 
 #![allow(dead_code)]
 
+use super::process::OutputWithin;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -119,7 +120,7 @@ impl CryptoVerifBackend {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run cryptoverif")?;
         let proved = Self::parse_result(&verdict::combined(&output))?;
@@ -146,19 +147,7 @@ impl ProverBackend for CryptoVerifBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-version")
-            .output()
-            .await
-            .context("Failed to run cryptoverif -version")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let version = if !stdout.is_empty() {
-            stdout.lines().next().unwrap_or("cryptoverif").to_string()
-        } else {
-            stderr.lines().next().unwrap_or("cryptoverif").to_string()
-        };
-        Ok(version.trim().to_string())
+        super::process::version_line(&self.config, "-version").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

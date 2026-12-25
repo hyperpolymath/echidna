@@ -467,6 +467,7 @@ impl FramaCBackend {
                 .arg(path)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .output(),
         )
         .await
@@ -508,28 +509,7 @@ impl ProverBackend for FramaCBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-version")
-            .output()
-            .await
-            .context("Failed to run frama-c -version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| {
-                l.contains("Frama-C")
-                    || l.contains("frama-c")
-                    || l.contains("Version")
-                    || l.contains("version")
-            })
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        super::process::version_matching(&self.config, &["-version"], "frama-c").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -672,6 +652,12 @@ impl ProverBackend for FramaCBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        if state.metadata.contains_key("framac_source") {
+            let source = verdict::required_source("Frama-C", state, "framac_source")?;
+            if verdict::assumes_a_claim(ProverKind::FramaC, source) {
+                return Ok(false);
+            }
+        }
         // Read WP prover from metadata (may have been changed via tactic)
         let wp_prover = state
             .metadata

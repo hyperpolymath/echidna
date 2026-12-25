@@ -20,10 +20,10 @@
 
 #![allow(dead_code)]
 
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use super::process::{check_text, version_or_note};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -55,17 +55,7 @@ impl ProverBackend for DeduktiBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            },
-            Ok(out) => Ok(format!(
-                "dedukti@unavailable (status {:?})",
-                out.status.code()
-            )),
-            Err(_) => Ok("dedukti@not-installed".to_string()),
-        }
+        Ok(version_or_note(&self.binary(), "dedukti", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -101,27 +91,10 @@ impl ProverBackend for DeduktiBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = super::verdict::required_source("Dedukti", state, "dedukti_source")?;
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-dedukti-")
-            .tempdir()
-            .context("Dedukti: tempdir")?;
-        let input = tmp_dir.path().join("check.dk");
-        tokio::fs::write(&input, source.as_bytes())
-            .await
-            .context("Dedukti: writing input")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg("-q")
-            .arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-        match cmd.output().await {
-            Ok(out) if out.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("Dedukti: binary not runnable: {}", e)),
-        }
+        cmd.arg("-q");
+        let out = check_text("Dedukti", &mut cmd, "check.dk", source, &self.config).await?;
+        Ok(out.status.success())
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

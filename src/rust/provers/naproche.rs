@@ -8,12 +8,12 @@
 //! Vendor: github.com/naproche/naproche
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 /// Whether a ForTheL text switches the verifier off with an instruction such
@@ -53,13 +53,7 @@ impl ProverBackend for NaprocheBackend {
         ProverKind::Naproche
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("--version").output().await {
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("naproche@unavailable".into()),
-            Err(_) => Ok("naproche@not-installed".into()),
-        }
+        Ok(version_or_note(&self.binary(), "naproche", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -96,26 +90,9 @@ impl ProverBackend for NaprocheBackend {
                 "Naproche: the text turns proving or checking off, so a pass is not a proof"
             ));
         }
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-naproche-")
-            .tempdir()
-            .context("Naproche: tempdir")?;
-        let input = dir.path().join("check.ftl");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("Naproche: writing")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output().await {
-            Ok(o) if o.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("Naproche: binary not runnable: {}", e)),
-        }
+        let out = check_text("Naproche", &mut cmd, "check.ftl", src, &self.config).await?;
+        Ok(out.status.success())
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata

@@ -9,12 +9,12 @@
 //! Vendor: github.com/teyjus/teyjus or github.com/LPCIC/elpi
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 /// Whether a query was solved.
@@ -52,13 +52,7 @@ impl ProverBackend for LambdaPrologBackend {
         ProverKind::LambdaProlog
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("--version").output().await {
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("lambda-prolog@unavailable".into()),
-            Err(_) => Ok("lambda-prolog@not-installed".into()),
-        }
+        Ok(version_or_note(&self.binary(), "lambda-prolog", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -98,26 +92,9 @@ impl ProverBackend for LambdaPrologBackend {
                 "λProlog: the source uses `{word}`, so its output is not evidence of an answer"
             ));
         }
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-lambda-prolog-")
-            .tempdir()
-            .context("λProlog: tempdir")?;
-        let input = dir.path().join("check.mod");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("λProlog: writing")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output().await {
-            Ok(o) => Ok(o.status.success() && query_succeeded(&super::verdict::combined(&o))),
-            Err(e) => Err(anyhow!("λProlog: binary not runnable: {}", e)),
-        }
+        let out = check_text("λProlog", &mut cmd, "check.mod", src, &self.config).await?;
+        Ok(out.status.success() && query_succeeded(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata

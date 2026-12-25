@@ -19,7 +19,9 @@
 //!
 //! When a verdict cannot be settled the answer is an error, never `true`.
 
+use super::ProverKind;
 use crate::core::ProofState;
+use crate::verification::axiom_tracker::{AxiomTracker, DangerLevel};
 use anyhow::{bail, Context, Result};
 use std::io::Write;
 use std::path::PathBuf;
@@ -180,6 +182,26 @@ pub(crate) fn single_conjecture(prover: &str, problem: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether `source` assumes a claim or switches a check off, by the axiom
+/// tracker's rules for `kind` (`Warning` or worse). The verifier would report
+/// success all the same, so the backend refuses such a source, as the Coq
+/// backend refuses `Admitted`. A declared `axiom` is `Noted` and is not refused.
+pub(crate) fn assumes_a_claim(kind: ProverKind, source: &str) -> bool {
+    let found = AxiomTracker::new()
+        .scan(kind, source)
+        .into_iter()
+        .find(|usage| usage.danger_level >= DangerLevel::Warning);
+    if let Some(usage) = &found {
+        tracing::warn!(
+            prover = ?kind,
+            construct = %usage.construct,
+            line = usage.line,
+            "the source assumes a claim or switches a check off; not a proof"
+        );
+    }
+    found.is_some()
 }
 
 /// The file to run a prover on: the original file when the state came from

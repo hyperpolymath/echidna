@@ -421,24 +421,7 @@ impl ProverBackend for ProVerifBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--help")
-            .output()
-            .await
-            .context("Failed to run proverif --help (ProVerif has no --version flag)")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // ProVerif typically prints version info in the first line of --help or banner
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| l.contains("ProVerif") || l.contains("proverif") || l.contains("version"))
-            .unwrap_or("ProVerif (unknown version)")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        super::process::version_matching(&self.config, &["--help"], "proverif").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -480,6 +463,7 @@ impl ProverBackend for ProVerifBackend {
                     .arg(path)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
+                    .kill_on_drop(true)
                     .output(),
             )
             .await
@@ -518,6 +502,7 @@ impl ProverBackend for ProVerifBackend {
                 .arg(&tmp_file)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .output(),
         )
         .await

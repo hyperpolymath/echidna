@@ -12,6 +12,7 @@
 
 #![allow(dead_code)]
 
+use super::process::OutputWithin;
 use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -60,16 +61,6 @@ impl ProverBackend for RocqBackend {
         ProverKind::Rocq
     }
 
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to get Rocq version")?;
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    }
-
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
         self.parse_string(&content).await
@@ -115,7 +106,7 @@ impl ProverBackend for RocqBackend {
             .arg(&input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run Rocq")?;
         self.parse_result(output.status.success(), &super::verdict::combined(&output))
@@ -212,7 +203,7 @@ impl ProverBackend for RocqBackend {
             .arg(temp_path)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .output_within(self.config.timeout)
             .await;
 
         match output {

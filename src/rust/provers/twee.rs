@@ -18,7 +18,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -80,25 +79,6 @@ impl TweeBackend {
 impl ProverBackend for TweeBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::Twee
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run twee --version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let version = if !stderr.is_empty() {
-            stderr.lines().next().unwrap_or("unknown").to_string()
-        } else {
-            stdout.lines().next().unwrap_or("unknown").to_string()
-        };
-
-        Ok(version.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

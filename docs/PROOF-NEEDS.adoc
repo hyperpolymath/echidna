@@ -46,7 +46,8 @@ prose, also true.)
 |E2 Axiom tracking completeness
 |`+verification/proofs/idris2/AxiomCompleteness.idr+` |23 dangerous
 patterns across 7 provers; no false negatives; classify covers all
-constructors |I2
+constructors. The program-verifier rules (`+trust::assumptions+`) are not
+modelled |I2
 
 |E3 Dispatch pipeline ordering
 |`+verification/proofs/idris2/DispatchOrdering.idr+` |6 stages

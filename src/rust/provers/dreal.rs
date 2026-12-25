@@ -20,14 +20,13 @@
 //! - **Precision control**: The delta precision parameter controls the trade-off
 //!   between soundness and completeness (smaller delta = tighter bounds).
 
-use anyhow::{anyhow, bail, Context as AnyhowContext, Result};
+use super::process::{version_limit, OutputWithin};
+use anyhow::{bail, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio::time::{timeout, Duration};
 
 use super::smt_verdict::{conjoin, script_verdict, ScriptVerdict};
 use super::z3::SmtParser;
@@ -164,34 +163,8 @@ impl DRealBackend {
             cmd.arg(arg);
         }
 
-        let mut child = cmd.spawn().with_context(|| {
-            format!(
-                "Failed to spawn dReal process: {:?}",
-                self.config.executable
-            )
-        })?;
-
-        // Write SMT-LIB commands to stdin
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| anyhow!("Failed to open dReal stdin"))?;
-
-        stdin.write_all(command.as_bytes()).await?;
-        stdin.write_all(b"\n(exit)\n").await?;
-        stdin.flush().await?;
-        drop(stdin);
-
-        // Wait for output with timeout
-        let timeout_duration = Duration::from_secs(self.config.timeout);
-        let output = timeout(timeout_duration, child.wait_with_output())
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "dReal execution timeout after {} seconds",
-                    self.config.timeout
-                )
-            })??;
+        let script = format!("{command}\n(exit)\n");
+        let output = super::process::run("dReal", &mut cmd, &script, self.config.timeout).await?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -324,7 +297,7 @@ impl ProverBackend for DRealBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get dReal version")?;
 

@@ -230,23 +230,7 @@ impl ProverBackend for UppaalBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-v")
-            .output()
-            .await
-            .context("Failed to run verifyta -v")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| l.contains("UPPAAL") || l.contains("verifyta") || l.contains("version"))
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        super::process::version_matching(&self.config, &["-v"], "uppaal").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

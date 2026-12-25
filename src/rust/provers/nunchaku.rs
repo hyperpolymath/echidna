@@ -9,12 +9,12 @@
 //! Vendor: github.com/nunchaku-inria/nunchaku
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 pub struct NunchakuBackend {
@@ -54,13 +54,7 @@ impl ProverBackend for NunchakuBackend {
         ProverKind::Nunchaku
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("--version").output().await {
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("nunchaku@unavailable".into()),
-            Err(_) => Ok("nunchaku@not-installed".into()),
-        }
+        Ok(version_or_note(&self.binary(), "nunchaku", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -94,25 +88,9 @@ impl ProverBackend for NunchakuBackend {
     // Nunchaku found a counter-example (the input goal is shown false).
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let src = verdict::required_source("Nunchaku", state, "nunchaku_source")?;
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-nunchaku-")
-            .tempdir()
-            .context("Nunchaku: tempdir")?;
-        let input = dir.path().join("check.nun");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("Nunchaku: writing")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output().await {
-            Ok(o) => refutation(&String::from_utf8_lossy(&o.stdout)),
-            Err(e) => Err(anyhow!("Nunchaku: binary not runnable: {}", e)),
-        }
+        let out = check_text("Nunchaku", &mut cmd, "check.nun", src, &self.config).await?;
+        refutation(&String::from_utf8_lossy(&out.stdout))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata

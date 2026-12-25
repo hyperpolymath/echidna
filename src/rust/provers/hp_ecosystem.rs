@@ -37,6 +37,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -175,7 +176,7 @@ impl HPEcosystemBackend {
             .context("HP ecosystem: writing input")?;
 
         let mut cmd = self.check_command(&input);
-        match cmd.output().await {
+        match cmd.output_within(self.config.timeout).await {
             Ok(out) if out.status.success() => Ok(true),
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
@@ -209,7 +210,10 @@ impl ProverBackend for HPEcosystemBackend {
         } else {
             self.config.executable.clone()
         };
-        let output = Command::new(exe).arg("--version").output().await;
+        let output = Command::new(exe)
+            .arg("--version")
+            .output_within(version_limit(self.config.timeout))
+            .await;
         match output {
             Ok(out) => {
                 let s = String::from_utf8_lossy(&out.stdout).trim().to_string();

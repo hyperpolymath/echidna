@@ -60,8 +60,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
@@ -144,7 +142,7 @@ impl RedlogBackend {
     /// Decide a state that holds exactly one goal.
     async fn verify_goal(&self, state: &ProofState) -> Result<bool> {
         let script = self.to_redlog(state)?;
-        let output = tptp_output::run(
+        let output = super::process::run(
             "Redlog",
             &mut Command::new(&self.config.executable),
             &script,
@@ -164,19 +162,13 @@ impl ProverBackend for RedlogBackend {
     async fn version(&self) -> Result<String> {
         // REDUCE prints its banner on startup; capture the first
         // non-empty stdout line.
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn redcsl/redpsl")?;
-        if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(b";end;\n").await;
-        }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for redcsl/redpsl")?;
+        let output = super::process::run(
+            "Redlog",
+            &mut Command::new(&self.config.executable),
+            ";end;\n",
+            super::process::version_limit(self.config.timeout),
+        )
+        .await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let first = stdout
             .lines()

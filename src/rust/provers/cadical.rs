@@ -15,9 +15,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -113,26 +110,6 @@ impl CaDiCaLBackend {
 impl ProverBackend for CaDiCaLBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::CaDiCaL
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run cadical --version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // CaDiCaL may print version to stdout or stderr
-        let version = if !stdout.trim().is_empty() {
-            stdout.lines().next().unwrap_or("unknown").to_string()
-        } else {
-            stderr.lines().next().unwrap_or("unknown").to_string()
-        };
-
-        Ok(version.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -246,31 +223,7 @@ impl ProverBackend for CaDiCaLBackend {
         let dimacs = Self::to_dimacs(num_vars, &clauses);
 
         // Run CaDiCaL solver via stdin
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn CaDiCaL process")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(dimacs.as_bytes())
-                .await
-                .context("Failed to write DIMACS to CaDiCaL stdin")?;
-            stdin.flush().await?;
-            drop(stdin);
-        }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            child.wait_with_output(),
-        )
-        .await
-        .map_err(|_| anyhow!("CaDiCaL timed out after {} seconds", self.config.timeout))??;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        super::dimacs::verdict("CaDiCaL", &stdout, &output, Self::parse_sat_result)
+        super::dimacs::solve("CaDiCaL", &self.config, &dimacs, Self::parse_sat_result).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

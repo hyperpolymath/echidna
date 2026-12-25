@@ -18,6 +18,7 @@
 
 #![allow(dead_code)]
 
+use super::process::OutputWithin;
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -52,14 +53,7 @@ impl ProverBackend for CameleerBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("cameleer@unavailable".to_string()),
-            Err(_) => Ok("cameleer@not-installed".to_string()),
-        }
+        Ok(super::process::version_or_note(&self.binary(), "cameleer", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -115,7 +109,7 @@ impl ProverBackend for CameleerBackend {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let output = cmd
-            .output()
+            .output_within(self.config.timeout)
             .await
             .map_err(|e| anyhow!("Cameleer: binary not runnable: {}", e))?;
         // Batch mode runs `why3 prove`, which prints one result per goal.

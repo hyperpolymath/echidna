@@ -221,6 +221,7 @@ impl AbcBackend {
                 .arg(&tmp_file)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .output(),
         )
         .await
@@ -406,31 +407,7 @@ impl ProverBackend for AbcBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-c")
-            .arg("version; quit")
-            .output()
-            .await
-            .context("Failed to run ABC")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        // ABC prints version info like "UC Berkeley, ABC 1.01" in banner
-        let version = combined
-            .lines()
-            .find(|l| {
-                l.contains("ABC")
-                    || l.contains("abc")
-                    || l.contains("version")
-                    || l.contains("UC Berkeley")
-            })
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        super::process::version_matching(&self.config, &["-c", "version; quit"], "abc").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

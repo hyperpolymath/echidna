@@ -14,10 +14,10 @@
 
 #![allow(dead_code)]
 
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use super::process::{check_text, version_or_note};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
@@ -48,14 +48,7 @@ impl ProverBackend for BoogieBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("/version").output().await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("boogie@unavailable".to_string()),
-            Err(_) => Ok("boogie@not-installed".to_string()),
-        }
+        Ok(version_or_note(&self.binary(), "boogie", self.config.timeout).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -91,32 +84,15 @@ impl ProverBackend for BoogieBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = verdict::required_source("Boogie", state, "boogie_source")?;
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-boogie-")
-            .tempdir()
-            .context("Boogie: tempdir")?;
-        let input = tmp_dir.path().join("check.bpl");
-        tokio::fs::write(&input, source.as_bytes())
-            .await
-            .context("Boogie: writing input")?;
-        let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &self.config.args {
-            cmd.arg(arg);
+        if verdict::assumes_a_claim(ProverKind::Boogie, source) {
+            return Ok(false);
         }
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| anyhow!("Boogie: binary not runnable: {}", e))?;
+        let mut cmd = Command::new(self.binary());
+        let out = check_text("Boogie", &mut cmd, "check.bpl", source, &self.config).await?;
         // Boogie exits 0 after a failed verification and after a parse
         // error, so the summary line is the verdict.
-        let proved = super::dafny::verifier_summary("Boogie", &verdict::combined(&output))?;
-        if proved {
-            verdict::require_success("Boogie", &output)?;
-        }
-        Ok(proved)
+        let answer = super::dafny::verifier_summary("Boogie", &verdict::combined(&out));
+        verdict::confirmed("Boogie", &out, answer)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

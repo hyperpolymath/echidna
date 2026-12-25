@@ -12,7 +12,6 @@
 
 #![allow(dead_code)]
 
-use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -45,16 +44,6 @@ impl ZipperpositionBackend {
 impl ProverBackend for ZipperpositionBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::Zipperposition
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to get Zipperposition version")?;
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

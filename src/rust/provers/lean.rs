@@ -284,7 +284,7 @@ impl LeanBackend {
 
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(self.config.timeout),
-            cmd.output(),
+            cmd.kill_on_drop(true).output(),
         )
         .await
         .map_err(|_| anyhow!("Lean command timed out"))?
@@ -327,7 +327,7 @@ impl LeanBackend {
 
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(self.config.timeout * 2), // Lake can be slow
-            cmd.output(),
+            cmd.kill_on_drop(true).output(),
         )
         .await
         .map_err(|_| anyhow!("Lake command timed out"))?

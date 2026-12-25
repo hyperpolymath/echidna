@@ -180,7 +180,7 @@ impl QepcadBackend {
                 "QEPCAD-B: the session text contains the answer marker"
             ));
         }
-        let output = tptp_output::run(
+        let output = super::process::run(
             "QEPCAD-B",
             &mut Command::new(&self.config.executable),
             script,
@@ -198,18 +198,7 @@ impl ProverBackend for QepcadBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-version")
-            .output()
-            .await
-            .context("Failed to run qepcad -version")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
-            .lines()
-            .next()
-            .unwrap_or("qepcad-b")
-            .trim()
-            .to_string())
+        super::process::version_line(&self.config, "-version").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {

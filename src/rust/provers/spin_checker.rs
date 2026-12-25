@@ -17,6 +17,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -241,7 +242,7 @@ impl ProverBackend for SpinBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("-V")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run spin -V")?;
 

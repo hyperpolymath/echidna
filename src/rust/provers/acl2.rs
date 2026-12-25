@@ -15,6 +15,7 @@
 //! - Industrial strength (AMD, Intel, etc.)
 //! - Executable specifications
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -349,7 +350,10 @@ impl ACL2Backend {
             cmd.arg(arg);
         }
 
-        let process = cmd.spawn().context("Failed to start ACL2 process")?;
+        let process = cmd
+            .kill_on_drop(true)
+            .spawn()
+            .context("Failed to start ACL2 process")?;
 
         Ok(ACL2Session {
             process,
@@ -1242,6 +1246,7 @@ pub(super) async fn run_acl2_events(
     prover: &str,
     mut command: Command,
     source: &str,
+    limit_secs: u64,
 ) -> Result<bool> {
     let lower = source.to_lowercase();
     if let Some(name) = ACL2_UNCHECKED.into_iter().find(|name| lower.contains(name)) {
@@ -1268,21 +1273,7 @@ pub(super) async fn run_acl2_events(
     let token = crate::ids::temp_token();
     let driver = acl2_driver(&input.display().to_string(), &token);
 
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("Failed to run {prover}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A prover that exits early closes the pipe; its output says why.
-        let _ = stdin.write_all(driver.as_bytes()).await;
-    }
-    let output = child
-        .wait_with_output()
-        .await
-        .with_context(|| format!("Failed to run {prover}"))?;
+    let output = super::process::run(prover, &mut command, &driver, limit_secs).await?;
     verdict::require_success(prover, &output)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     Ok(verdict::has_line(&stdout, &acl2_verdict_line(&token)))
@@ -1329,7 +1320,7 @@ impl ProverBackend for ACL2Backend {
                 .unwrap_or("acl2"),
         )
         .arg("--help")
-        .output()
+        .output_within(version_limit(self.config.timeout))
         .await
         .context("Failed to get ACL2 version")?;
 
@@ -1481,7 +1472,14 @@ impl ProverBackend for ACL2Backend {
         } else {
             self.config.executable.clone()
         };
-        match run_acl2_events("ACL2", Command::new(executable), &events).await {
+        match run_acl2_events(
+            "ACL2",
+            Command::new(executable),
+            &events,
+            self.config.timeout,
+        )
+        .await
+        {
             Ok(true) => {
                 let mut new_state = state.clone();
                 new_state.goals.remove(0);
@@ -1517,7 +1515,7 @@ impl ProverBackend for ACL2Backend {
         } else {
             self.goal_events(state).await?
         };
-        run_acl2_events("ACL2", Command::new(exec), &source).await
+        run_acl2_events("ACL2", Command::new(exec), &source, self.config.timeout).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -1812,9 +1810,9 @@ mod tests {
             "(set-ld-error-action :continue state) (defthm bad (equal x y))",
             "(SET-LD-SKIP-PROOFSP t state) (defthm bad (equal x y))",
         ] {
-            let result = run_acl2_events("ACL2", Command::new("/nonexistent"), source).await;
+            let result = run_acl2_events("ACL2", Command::new("/nonexistent"), source, 10).await;
             let error = result.unwrap_err().to_string();
-            assert!(!error.contains("Failed to run"), "{source}: {error}");
+            assert!(!error.contains("Failed to spawn"), "{source}: {error}");
         }
     }
 
@@ -1832,7 +1830,7 @@ mod tests {
             (format!("(encapsulate () {bad})"), false),
             (format!("{good}(defthm"), false),
         ] {
-            let got = run_acl2_events("ACL2", Command::new("acl2"), &source).await;
+            let got = run_acl2_events("ACL2", Command::new("acl2"), &source, 60).await;
             assert_eq!(got.unwrap(), proved, "{source}");
         }
         let backend = ACL2Backend::new(ProverConfig {
