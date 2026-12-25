@@ -139,18 +139,10 @@ impl TLCBackend {
         if let Some(cfg) = cfg {
             cmd.arg("-config").arg(cfg);
         }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            cmd.kill_on_drop(true).output(),
-        )
+        verdict::check_file("TLC", &mut cmd, self.config.timeout, |out| {
+            self.parse_result(out)
+        })
         .await
-        .map_err(|_| anyhow!("TLC timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute TLC")?;
-        let proved = self.parse_result(&verdict::combined(&output))?;
-        if proved {
-            verdict::require_success("TLC", &output)?;
-        }
-        Ok(proved)
     }
 
     /// The invariants and properties a TLC configuration names.

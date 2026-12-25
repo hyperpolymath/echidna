@@ -6,7 +6,7 @@
 //! Parses SZS (Standard Zero Substitution) status lines produced by TPTP-compliant
 //! provers including Leo-III, Satallax, Lash, agsyHOL, Vampire, E-Prover, etc.
 
-use super::verdict;
+use super::{verdict, ProverConfig};
 use crate::core::{Goal, ProofState, Term};
 use anyhow::{bail, Context, Result};
 use std::process::{Output, Stdio};
@@ -188,17 +188,18 @@ pub(crate) fn settle(
     verdict
 }
 
-/// Whether every problem is proved, giving each to a fresh `command` on
-/// standard input.
+/// Whether every problem is proved, giving each to a fresh prover
+/// process on standard input.
 pub(crate) async fn prove_each(
     prover: &str,
+    config: &ProverConfig,
     problems: &[String],
-    timeout_secs: u64,
-    command: impl Fn() -> Command,
+    args: &[&str],
     parse: impl Fn(&str) -> Result<bool>,
 ) -> Result<bool> {
     for problem in problems {
-        let output = run(prover, &mut command(), problem, timeout_secs).await?;
+        let mut command = Command::new(&config.executable);
+        let output = run(prover, command.args(args), problem, config.timeout + 5).await?;
         if !settle(prover, &output, &parse)? {
             return Ok(false);
         }
@@ -243,6 +244,67 @@ pub(crate) async fn check_source(
         .with_context(|| format!("{prover}: writing the problem file"))?;
     let output = run(prover, command.arg(file.path()), "", timeout_secs).await?;
     settle(prover, &output, parse)
+}
+
+/// Prove every problem with Satallax or a prover built from it.
+///
+/// `satallaxmain.ml` (2.7) exits 20 after `SZS status Theorem`, so a plain
+/// success check would refuse its proofs; any other failure still counts. The
+/// problem goes in a file because its default schedule starts one process per
+/// strategy, and each of them reads the problem again.
+pub(crate) async fn prove_each_satallax(
+    prover: &str,
+    problems: &[String],
+    config: &ProverConfig,
+) -> Result<bool> {
+    for problem in problems {
+        let file = tempfile::Builder::new()
+            .prefix("echidna_")
+            .suffix(".p")
+            .tempfile()
+            .with_context(|| format!("{prover}: creating the problem file"))?;
+        tokio::fs::write(file.path(), problem)
+            .await
+            .with_context(|| format!("{prover}: writing the problem file"))?;
+        let output = run(
+            prover,
+            Command::new(&config.executable)
+                .arg("-t")
+                .arg(config.timeout.to_string())
+                .arg(file.path()),
+            "",
+            config.timeout + 5,
+        )
+        .await?;
+        let theorem = parse_szs_status(&String::from_utf8_lossy(&output.stdout));
+        if theorem.as_ref().ok() != Some(&false) && output.status.code() != Some(20) {
+            verdict::require_success(prover, &output)?;
+        }
+        if !theorem? {
+            return Ok(false);
+        }
+    }
+    Ok(!problems.is_empty())
+}
+
+/// Ask a tool that decides one `property` of a rewrite system about the system
+/// stashed under `source_key`. It is checked as written: rebuilt from a state
+/// without rules it would be empty, and an empty system has every property. A
+/// goal is refused, because the tool never sees it.
+pub(crate) async fn decide_property(
+    prover: &str,
+    property: &str,
+    state: &ProofState,
+    source_key: &str,
+    config: &ProverConfig,
+) -> Result<bool> {
+    if !state.goals.is_empty() {
+        bail!("{prover} decides only {property}; a goal is not supported");
+    }
+    let system = verdict::required_source(prover, state, source_key)?;
+    let mut command = Command::new(&config.executable);
+    let output = run(prover, &mut command, system, config.timeout + 5).await?;
+    settle(prover, &output, |out| verdict::yes_no_verdict(prover, out))
 }
 
 #[cfg(test)]
@@ -365,20 +427,17 @@ mod tests {
              case $input in *crash*) exit 3;; esac\n",
         );
         let prove = |targets: &[&str]| {
-            let mut state = ProofState::default();
-            for target in targets {
-                state.goals.push(crate::core::Goal {
-                    id: target.to_string(),
-                    target: crate::core::Term::Const(target.to_string()),
-                    hypotheses: vec![],
-                });
-            }
-            let exe = exe.clone();
+            let state = verdict::state_of(targets);
+            let config = ProverConfig {
+                executable: exe.clone(),
+                timeout: 10,
+                ..ProverConfig::default()
+            };
             async move {
                 let problems = problems("P", &state, "source", |s| {
                     Ok(format!("fof(c, conjecture, {}).", s.goals[0].target))
                 })?;
-                prove_each("P", &problems, 10, || Command::new(&exe), parse_szs_status).await
+                prove_each("P", &config, &problems, &[], parse_szs_status).await
             }
         };
         assert!(prove(&["p", "q"]).await.unwrap());

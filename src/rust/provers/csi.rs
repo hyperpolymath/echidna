@@ -116,22 +116,7 @@ impl ProverBackend for CSIBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // The tool decides confluence of the rewrite system it is given and nothing
-        // else, so check the system as written and refuse any other goal.
-        if !state.goals.is_empty() {
-            return Err(anyhow::anyhow!(
-                "CSI decides only confluence; a goal is not supported"
-            ));
-        }
-        let trs = verdict::required_source("CSI", state, "csi_source")?;
-        let output = tptp_output::run(
-            "CSI",
-            &mut Command::new(&self.config.executable),
-            trs,
-            self.config.timeout + 5,
-        )
-        .await?;
-        tptp_output::settle("CSI", &output, |out| self.parse_result(out))
+        tptp_output::decide_property("CSI", "confluence", state, "csi_source", &self.config).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

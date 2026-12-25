@@ -134,22 +134,12 @@ impl ProverBackend for Leo3Backend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let problems =
             tptp_output::problems("Leo-III", state, "leo3_source", |goal| self.to_tptp(goal))?;
-        tptp_output::prove_each(
-            "Leo-III",
-            &problems,
-            self.config.timeout + 5,
-            || {
-                let mut command = Command::new(&self.config.executable);
-                // `-` is standard input; Leo-III 1.7 has no `--input` flag and
-                // took it for the problem file.
-                command
-                    .arg("-")
-                    .arg("-t")
-                    .arg(self.config.timeout.to_string());
-                command
-            },
-            |output| self.parse_result(output),
-        )
+        // `-` is standard input; Leo-III 1.7 has no `--input` flag and took it
+        // for the problem file.
+        let args = ["-", "-t", &self.config.timeout.to_string()];
+        tptp_output::prove_each("Leo-III", &self.config, &problems, &args, |out| {
+            self.parse_result(out)
+        })
         .await
     }
 

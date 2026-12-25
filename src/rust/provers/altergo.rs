@@ -214,7 +214,8 @@ impl ProverBackend for AltErgoBackend {
                 .is_some_and(|e| e == "smt2" || e == "psmt2")
             {
                 let script = verdict::required_source("Alt-Ergo", state, "altergo_source")?;
-                let proved = verdict::smtlib_verdict("Alt-Ergo", script, &stdout)?;
+                let proved =
+                    super::smt_verdict::script_verdict(script, &stdout).into_result("Alt-Ergo")?;
                 verdict::require_success("Alt-Ergo", &output)?;
                 return Ok(proved);
             }

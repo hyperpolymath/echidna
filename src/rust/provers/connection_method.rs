@@ -14,7 +14,6 @@
 use super::{tptp_output, verdict, ProverConfig};
 use crate::core::ProofState;
 use anyhow::Result;
-use tokio::process::Command;
 
 /// Convert a `ProofState` into a TPTP fof-formatted input.
 ///
@@ -85,14 +84,7 @@ pub(crate) async fn verify(
     // The original source is preferred: `to_tptp` rebuilds the problem from a
     // line-based reading that loses anything it did not recognise.
     let problems = tptp_output::problems(prover, state, "tptp_source", |goal| Ok(to_tptp(goal)))?;
-    tptp_output::prove_each(
-        prover,
-        &problems,
-        config.timeout + 5,
-        || Command::new(&config.executable),
-        parse_szs_or_native,
-    )
-    .await
+    tptp_output::prove_each(prover, config, &problems, &[], parse_szs_or_native).await
 }
 
 #[cfg(test)]

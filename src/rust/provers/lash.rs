@@ -116,22 +116,7 @@ impl ProverBackend for LashBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let problems =
             tptp_output::problems("Lash", state, "lash_source", |goal| self.to_tptp(goal))?;
-        tptp_output::prove_each(
-            "Lash",
-            &problems,
-            self.config.timeout + 5,
-            || {
-                let mut command = Command::new(&self.config.executable);
-                command
-                    .arg("--time-limit")
-                    .arg(self.config.timeout.to_string())
-                    .arg("--format")
-                    .arg("tptp");
-                command
-            },
-            |output| self.parse_result(output),
-        )
-        .await
+        tptp_output::prove_each_satallax("Lash", &problems, &self.config).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

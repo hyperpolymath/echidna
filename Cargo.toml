@@ -162,3 +162,10 @@ exclude = [
     # The governance workflow builds this external checker in a nested checkout.
     ".standards-js/tools/js-runtimes",
 ]
+
+# The integrity gate hashes echidna's own binary with SHAKE3-512. Unoptimised,
+# that takes about 30 s per call for a debug binary of 290 MB, and the CLI
+# tests make several calls. Only the hash is optimised, so the rest of a debug
+# build stays debuggable.
+[profile.dev.package.tiny-keccak]
+opt-level = 3

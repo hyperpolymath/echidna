@@ -23,6 +23,7 @@ use tokio::process::{Child, Command};
 use tokio::time::{timeout, Duration};
 
 use super::outcome::{classify_anyhow_error, ProverOutcome};
+use super::smt_verdict::{conjoin, script_verdict, solver_error, ScriptVerdict};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 
@@ -44,7 +45,9 @@ impl Z3Backend {
             .arg("-smt2") // SMT-LIB 2.0 format
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            // A run abandoned at the time limit must not keep a core busy.
+            .kill_on_drop(true);
 
         // Add custom arguments
         for arg in &self.config.args {
@@ -57,6 +60,26 @@ impl Z3Backend {
 
     /// Execute a single SMT-LIB command and get response
     async fn execute_command(&self, command: &str) -> Result<SmtResult> {
+        let stdout = self.run_commands(command).await?;
+        self.parse_smt_result(&stdout)
+    }
+
+    fn goal_terms(&self, state: &ProofState) -> Vec<String> {
+        state
+            .goals
+            .iter()
+            .map(|g| self.term_to_smt(&g.target))
+            .collect()
+    }
+
+    /// Run the submitted script as it was written and read its verdict.
+    async fn run_script(&self, source: &str) -> Result<ScriptVerdict> {
+        let stdout = self.run_commands(source).await?;
+        Ok(script_verdict(source, &stdout))
+    }
+
+    /// Feed `command` to a fresh Z3 process and return what it printed
+    async fn run_commands(&self, command: &str) -> Result<String> {
         let mut child = self.spawn_z3().await?;
 
         let mut stdin = child
@@ -89,8 +112,7 @@ impl Z3Backend {
             bail!("Z3 failed: {}", error_msg.trim());
         }
 
-        let stdout_str = String::from_utf8_lossy(&output.stdout).to_string();
-        self.parse_smt_result(&stdout_str)
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
 
     /// Parse SMT-LIB result from Z3 output.
@@ -336,8 +358,7 @@ impl ProverBackend for Z3Backend {
         // avoids the lossy parse → Term IR → term_to_smt round-trip,
         // which silently corrupts anything beyond trivial inputs.
         if let Some(source) = state.metadata.get("z3_source").and_then(|v| v.as_str()) {
-            let result = self.execute_command(source).await?;
-            return Ok(matches!(result, SmtResult::Unsat));
+            return Ok(self.run_script(source).await? == ScriptVerdict::Discharged);
         }
 
         if state.goals.is_empty() {
@@ -369,9 +390,8 @@ impl ProverBackend for Z3Backend {
             commands.push_str(&format!("(declare-const {} {})\n", var.name, ty_smt));
         }
 
-        for goal in &state.goals {
-            let smt_goal = self.term_to_smt(&goal.target);
-            commands.push_str(&format!("(assert (not {}))\n", smt_goal));
+        if let Some(goals) = conjoin(&self.goal_terms(state)) {
+            commands.push_str(&format!("(assert (not {goals}))\n"));
         }
 
         commands.push_str("(check-sat)\n");
@@ -390,6 +410,15 @@ impl ProverBackend for Z3Backend {
     async fn check(&self, state: &ProofState) -> Result<ProverOutcome> {
         let start = std::time::Instant::now();
         let limit = self.config.timeout;
+
+        // A submitted script is its own question: run it, as `verify_proof`
+        // does, instead of a query rebuilt from the parsed state.
+        if let Some(source) = state.metadata.get("z3_source").and_then(|v| v.as_str()) {
+            return Ok(match self.run_script(source).await {
+                Ok(verdict) => verdict.into_outcome("Z3", start.elapsed().as_millis() as u64),
+                Err(e) => classify_anyhow_error(&e, limit),
+            });
+        }
 
         // Short-circuit trivial cases exactly as `verify_proof` does.
         if state.goals.is_empty() {
@@ -452,9 +481,8 @@ impl ProverBackend for Z3Backend {
             }
         }
 
-        // Main validity check: assert the negation of each goal (only
-        // useful when we have exactly one goal; the inconsistency probe
-        // above already covers the multi-goal case).
+        // Main validity check: the premises with the negation of all the
+        // goals together must be unsatisfiable.
         let mut commands = String::new();
         commands.push_str("(set-logic ALL)\n");
         for var in &state.context.variables {
@@ -464,16 +492,9 @@ impl ProverBackend for Z3Backend {
         for ax in &state.context.axioms {
             commands.push_str(&format!("(assert {})\n", ax));
         }
-        let goal_for_negation = if state.goals.len() == 1 {
-            &state.goals[0]
-        } else {
-            // Multi-goal: prove the conjunction by negating it.
-            // We already handled the inconsistency case above; here we
-            // assert the negation of all goals together.
-            &state.goals[0]
-        };
-        let smt_goal = self.term_to_smt(&goal_for_negation.target);
-        commands.push_str(&format!("(assert (not {}))\n", smt_goal));
+        if let Some(goals) = conjoin(&self.goal_terms(state)) {
+            commands.push_str(&format!("(assert (not {goals}))\n"));
+        }
         commands.push_str("(check-sat)\n");
 
         let elapsed_ms = |start: std::time::Instant| start.elapsed().as_millis() as u64;
@@ -489,22 +510,7 @@ impl ProverBackend for Z3Backend {
                 elapsed_ms: elapsed_ms(start),
                 reason: Some("Z3 returned unknown".to_string()),
             }),
-            Ok(SmtResult::Error(e)) => {
-                let lower = e.to_lowercase();
-                if lower.contains("unsupported") || lower.contains("not supported") {
-                    Ok(ProverOutcome::UnsupportedFeature { feature: e })
-                } else if lower.contains("parse") || lower.contains("not declared") {
-                    Ok(ProverOutcome::InvalidInput {
-                        reason: e,
-                        location: None,
-                    })
-                } else {
-                    Ok(ProverOutcome::ProverError {
-                        detail: e,
-                        exit_code: None,
-                    })
-                }
-            },
+            Ok(SmtResult::Error(e)) => Ok(solver_error(e)),
             Ok(SmtResult::Output(o)) => Ok(ProverOutcome::ProverError {
                 detail: format!("unexpected Z3 output: {}", o),
                 exit_code: None,
@@ -533,14 +539,26 @@ impl ProverBackend for Z3Backend {
             output.push_str(&format!("(assert {})\n\n", stmt_smt));
         }
 
-        for goal in &state.goals {
-            output.push_str(&format!("; Goal: {}\n", goal.id));
-            let goal_smt = self.term_to_smt(&goal.target);
-            output.push_str(&format!("(assert {})\n\n", goal_smt));
+        // The goals of a parsed script are its assertions, so they go back as
+        // they came. Goals from anywhere else are claims, and `unsat` proves
+        // the negation of what is asserted.
+        if state.metadata.contains_key("z3_source") {
+            for goal in &state.goals {
+                output.push_str(&format!("; Goal: {}\n", goal.id));
+                let goal_smt = self.term_to_smt(&goal.target);
+                output.push_str(&format!("(assert {})\n\n", goal_smt));
+            }
+        } else if let Some(goals) = conjoin(&self.goal_terms(state)) {
+            output.push_str("; Negation of the goals: unsat means they hold\n");
+            output.push_str(&format!("(assert (not {goals}))\n\n"));
         }
 
         output.push_str("(check-sat)\n");
-        output.push_str("(get-model)\n");
+        // A proved claim has no model, and Z3 reports asking for one as an
+        // error.
+        if state.metadata.contains_key("z3_source") {
+            output.push_str("(get-model)\n");
+        }
 
         Ok(output)
     }
@@ -780,7 +798,11 @@ impl SmtParser {
                     self.next();
                     self.expect(")")?;
 
-                    for (idx, assertion) in assertions.iter().enumerate() {
+                    // Only the assertions new since the last query: copying
+                    // all of them each time makes a script of n queries
+                    // cost n squared goals.
+                    let known = state.goals.len();
+                    for (idx, assertion) in assertions.iter().enumerate().skip(known) {
                         state.goals.push(Goal {
                             id: format!("goal_{}", idx),
                             target: self.smt_to_term(assertion),

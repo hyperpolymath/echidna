@@ -117,17 +117,10 @@ impl ProverBackend for AgsyholBackend {
         let problems = tptp_output::problems("agsyHOL", state, "agsyhol_source", |goal| {
             self.to_tptp(goal)
         })?;
-        tptp_output::prove_each(
-            "agsyHOL",
-            &problems,
-            self.config.timeout + 5,
-            || {
-                let mut command = Command::new(&self.config.executable);
-                command.arg(format!("--time-out={}", self.config.timeout));
-                command
-            },
-            |output| self.parse_result(output),
-        )
+        let limit = format!("--time-out={}", self.config.timeout);
+        tptp_output::prove_each("agsyHOL", &self.config, &problems, &[&limit], |out| {
+            self.parse_result(out)
+        })
         .await
     }
 

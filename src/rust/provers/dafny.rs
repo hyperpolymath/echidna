@@ -175,6 +175,74 @@ pub(super) fn verifier_summary(tool: &str, output: &str) -> Result<bool> {
     }
 }
 
+/// Dafny `source` without its comments, as far as that is certain. A quote in
+/// what looks like a comment may mean that it is a string instead, so from
+/// there on the text is kept: that can refuse a file, never hide code.
+fn without_comments(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find("//").into_iter().chain(rest.find("/*")).min() {
+        code.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = if rest.starts_with("//") {
+            Some(rest.find('\n').unwrap_or(rest.len()))
+        } else {
+            block_comment_end(rest)
+        };
+        match end {
+            Some(end) if !rest[..end].contains('"') => rest = &rest[end..],
+            _ => break,
+        }
+        code.push(' ');
+    }
+    code + rest
+}
+
+/// Where the block comment that `text` starts with ends. They nest.
+fn block_comment_end(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = 0;
+    while let Some(next) = text[at..]
+        .find("/*")
+        .into_iter()
+        .chain(text[at..].find("*/"))
+        .min()
+    {
+        at += next;
+        if text[at..].starts_with("/*") {
+            depth += 1;
+        } else {
+            depth -= 1;
+        }
+        at += 2;
+        if depth == 0 {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The first construct in Dafny `source` that makes the verifier take a claim
+/// on trust: `assume`, `expect` (checked only when the program runs) or an
+/// `{:axiom}` attribute. Dafny 4.11 proves `ensures false` with any of them,
+/// prints "0 errors" and exits 0, and the axiom tracker has no Dafny rules.
+fn dafny_assumption(source: &str) -> Option<&'static str> {
+    let code = without_comments(source);
+    let words: Vec<&str> = code
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '\'' | '?')))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let attribute = code.split(':').skip(1).any(|rest| {
+        rest.trim_start()
+            .strip_prefix("axiom")
+            .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    });
+    if attribute {
+        return Some("{:axiom}");
+    }
+    ["assume", "expect"].into_iter().find(|k| words.contains(k))
+}
+
 #[async_trait]
 impl ProverBackend for DafnyBackend {
     fn kind(&self) -> ProverKind {
@@ -242,6 +310,13 @@ impl ProverBackend for DafnyBackend {
         ))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        if state.metadata.contains_key("dafny_source") {
+            let source = verdict::required_source("Dafny", state, "dafny_source")?;
+            if let Some(construct) = dafny_assumption(source) {
+                tracing::warn!(construct, "Dafny source assumes a claim; not a proof");
+                return Ok(false);
+            }
+        }
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             return self.run_file(std::path::Path::new(path)).await;
         }
@@ -488,5 +563,47 @@ mod tests {
             .unwrap());
         let nothing = b.parse_string("datatype T = A").await.unwrap();
         assert!(b.verify_proof(&nothing).await.is_err());
+    }
+
+    /// Dafny 4.11.0 answers "1 verified, 0 errors" and exits 0 for each of the
+    /// refused files; the fake prover here says the same for all of them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_an_assumed_claim_is_not_proved() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("dafny");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\necho 'Dafny program verifier finished with 1 verified, 0 errors'\n",
+        );
+        let b = DafnyBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        for (source, proved) in [
+            ("lemma L() ensures false { assume {:axiom} false; }", false),
+            ("lemma {:axiom} L() ensures false", false),
+            ("lemma { : axiom} L() ensures false", false),
+            ("method M() ensures false { expect false; }", false),
+            ("const s := \"// \"; method M() { assume false; }", false),
+            (
+                "const s := \"/*\"; method M() { assume false; } // */",
+                false,
+            ),
+            ("/* \" */ method M() { assume false; }", false),
+            (
+                "// assume, expect\n/* a /* b */ {:axiom} */ lemma assumed() {}",
+                true,
+            ),
+        ] {
+            let state = b.parse_string(source).await.unwrap();
+            assert_eq!(b.verify_proof(&state).await.unwrap(), proved, "{source}");
+        }
+        let comments = b
+            .parse_string("// lemma L() ensures false\n")
+            .await
+            .unwrap();
+        assert!(b.verify_proof(&comments).await.is_err());
     }
 }

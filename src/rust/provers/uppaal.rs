@@ -134,18 +134,10 @@ impl UppaalBackend {
     async fn run_verifyta(&self, model: &Path, queries: Option<&Path>) -> Result<bool> {
         let mut cmd = Command::new(&self.config.executable);
         cmd.arg(model).args(queries);
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            cmd.kill_on_drop(true).output(),
-        )
+        verdict::check_file("UPPAAL", &mut cmd, self.config.timeout, |out| {
+            self.parse_result(out)
+        })
         .await
-        .map_err(|_| anyhow!("UPPAAL timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute verifyta")?;
-        let proved = self.parse_result(&verdict::combined(&output))?;
-        if proved {
-            verdict::require_success("UPPAAL", &output)?;
-        }
-        Ok(proved)
     }
 
     /// Parse UPPAAL XML model to extract templates, locations,

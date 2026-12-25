@@ -587,6 +587,12 @@ mod tests {
                 "admit",
                 DangerLevel::Warning,
             ),
+            (
+                ProverKind::FStar,
+                "let f () : Lemma False = assume False\n",
+                "assume",
+                DangerLevel::Warning,
+            ),
         ] {
             let usages = tracker.scan(prover, content);
             let found = usages.iter().find(|u| u.construct == construct);

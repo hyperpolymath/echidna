@@ -139,13 +139,9 @@ impl ProverBackend for MetiTarskiBackend {
         let problems = tptp_output::problems("MetiTarski", state, "metitarski_source", |goal| {
             self.to_tptp(goal)
         })?;
-        tptp_output::prove_each(
-            "MetiTarski",
-            &problems,
-            self.config.timeout + 5,
-            || Command::new(&self.config.executable),
-            |output| self.parse_result(output),
-        )
+        tptp_output::prove_each("MetiTarski", &self.config, &problems, &[], |out| {
+            self.parse_result(out)
+        })
         .await
     }
 

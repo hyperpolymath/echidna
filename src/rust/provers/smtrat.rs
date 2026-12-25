@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use std::path::PathBuf;
 use tokio::process::Command;
 
+use super::smt_verdict::script_verdict;
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
 
@@ -37,7 +38,7 @@ impl SmtRatBackend {
     ///
     /// Proved when every answer is "unsat"; an error line or no answer is an error.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        verdict::smtlib_verdict("SMT-RAT", "", output)
+        script_verdict("(check-sat)", output).into_result("SMT-RAT")
     }
 }
 
@@ -80,7 +81,7 @@ impl ProverBackend for SmtRatBackend {
             source,
             ".smt2",
             self.config.timeout + 5,
-            |out| verdict::smtlib_verdict("SMT-RAT", source, out),
+            |out| script_verdict(source, out).into_result("SMT-RAT"),
         )
         .await
     }
@@ -143,6 +144,7 @@ impl ProverBackend for SmtRatBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provers::smt_verdict::SMTLIB_CASES;
 
     #[test]
     fn test_smtrat_backend_creation() {
@@ -170,6 +172,6 @@ mod tests {
     #[test]
     fn verdict_every_answer_counts() {
         let backend = SmtRatBackend::new(ProverConfig::default());
-        verdict::assert_verdicts(|out| backend.parse_result(out), verdict::SMTLIB_CASES);
+        verdict::assert_verdicts(|out| backend.parse_result(out), SMTLIB_CASES);
     }
 }

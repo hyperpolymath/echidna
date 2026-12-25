@@ -116,22 +116,14 @@ impl ProverBackend for AProVEBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // The tool decides termination of the rewrite system it is given and nothing
-        // else, so check the system as written and refuse any other goal.
-        if !state.goals.is_empty() {
-            return Err(anyhow::anyhow!(
-                "AProVE decides only termination; a goal is not supported"
-            ));
-        }
-        let trs = verdict::required_source("AProVE", state, "aprove_source")?;
-        let output = tptp_output::run(
+        tptp_output::decide_property(
             "AProVE",
-            &mut Command::new(&self.config.executable),
-            trs,
-            self.config.timeout + 5,
+            "termination",
+            state,
+            "aprove_source",
+            &self.config,
         )
-        .await?;
-        tptp_output::settle("AProVE", &output, |out| self.parse_result(out))
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

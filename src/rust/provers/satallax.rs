@@ -114,18 +114,7 @@ impl ProverBackend for SatallaxBackend {
         let problems = tptp_output::problems("Satallax", state, "satallax_source", |goal| {
             self.to_tptp(goal)
         })?;
-        tptp_output::prove_each(
-            "Satallax",
-            &problems,
-            self.config.timeout + 5,
-            || {
-                let mut command = Command::new(&self.config.executable);
-                command.arg("-t").arg(self.config.timeout.to_string());
-                command
-            },
-            |output| self.parse_result(output),
-        )
-        .await
+        tptp_output::prove_each_satallax("Satallax", &problems, &self.config).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -180,5 +169,35 @@ mod tests {
         let config = ProverConfig::default();
         let backend = SatallaxBackend::new(config);
         assert!(!backend.parse_result("% SZS status Satisfiable\n").unwrap());
+    }
+
+    /// Exit statuses from Satallax 2.7's `satallaxmain.ml`: 20 for a theorem,
+    /// 10 for a countermodel. The problem has to arrive as a file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_exit_twenty_is_a_theorem() {
+        for (status, exit, want) in [
+            ("Theorem", 20, Some(true)),
+            ("CounterSatisfiable", 10, Some(false)),
+            ("Theorem", 3, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let executable = dir.path().join("satallax");
+            crate::provers::test_fixture::write_executable(
+                &executable,
+                &format!("#!/bin/sh\ngrep -q conjecture \"$3\" || exit 1\necho '% SZS status {status}'\nexit {exit}\n"),
+            );
+            let backend = SatallaxBackend::new(ProverConfig {
+                executable,
+                timeout: 10,
+                ..Default::default()
+            });
+            let state = backend
+                .parse_string("thf(c, conjecture, $true).")
+                .await
+                .unwrap();
+            let got = backend.verify_proof(&state).await;
+            assert_eq!(got.as_ref().ok(), want.as_ref(), "{status} {exit}: {got:?}");
+        }
     }
 }

@@ -346,7 +346,21 @@ proc tryProver(info: ProverInfo, goal: string, timeout: int = defaultTimeout,
 
     // Write goal to temp file
     const tmpDir = "/tmp/echidna-chapel";
-    if !exists(tmpDir) then mkdir(tmpDir);
+    // Another search, in this process or another, may create it first.
+    try {
+        if !exists(tmpDir) then mkdir(tmpDir);
+    } catch e {
+        if !(try! exists(tmpDir)) then
+            return new ProofResult(
+                success = false,
+                prover = info.name,
+                proverId = info.id,
+                time = timer.elapsed(),
+                exitCode = -2,
+                output = "Failed to create " + tmpDir + ": " + e.message(),
+                category = info.category
+            );
+    }
 
     // #159: provers that enforce module-name = filename (Agda, Idris2)
     // override the generic basename via filenameOverride. Default keeps

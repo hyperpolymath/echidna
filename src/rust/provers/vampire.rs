@@ -17,7 +17,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{tptp_output, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -146,25 +145,24 @@ impl ProverBackend for VampireBackend {
             self.to_tptp(goal)
         })?;
         let path = state.metadata.get("source_path").and_then(|v| v.as_str());
-        tptp_output::prove_each(
-            "Vampire",
-            &problems,
-            self.config.timeout + 5,
-            || {
-                let mut command = Command::new(&self.config.executable);
-                command
-                    .args(["--mode", "casc", "--input_syntax", "tptp"])
-                    .arg("--time_limit")
-                    .arg(self.config.timeout.to_string())
-                    .args(["--proof", "off", "--statistics", "brief"]);
-                // Given the file itself, Vampire can resolve relative includes.
-                if let Some(path) = path {
-                    command.arg(path);
-                }
-                command
-            },
-            |output| self.parse_result(output),
-        )
+        let limit = self.config.timeout.to_string();
+        let mut args = vec![
+            "--mode",
+            "casc",
+            "--input_syntax",
+            "tptp",
+            "--time_limit",
+            &limit,
+            "--proof",
+            "off",
+            "--statistics",
+            "brief",
+        ];
+        // Given the file itself, Vampire can resolve relative includes.
+        args.extend(path);
+        tptp_output::prove_each("Vampire", &self.config, &problems, &args, |out| {
+            self.parse_result(out)
+        })
         .await
     }
 

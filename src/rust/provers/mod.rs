@@ -106,6 +106,7 @@ pub mod rocq;
 pub mod satallax;
 pub mod scip;
 pub mod seahorn;
+pub mod smt_verdict;
 pub mod smtrat;
 pub mod spass;
 pub mod spin_checker;

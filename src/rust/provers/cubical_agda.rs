@@ -20,6 +20,7 @@ use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
+use crate::verification::axiom_tracker::{AxiomTracker, DangerLevel};
 
 /// Cubical Agda proof assistant backend
 pub struct CubicalAgdaBackend {
@@ -91,6 +92,16 @@ impl ProverBackend for CubicalAgdaBackend {
         let source = super::verdict::required_source("Cubical Agda", state, "cubical_agda_source")?;
         if let Some(construct) = super::agda::agda_refusal(source) {
             tracing::warn!(construct, "Cubical Agda source is not checked in full");
+            return Ok(false);
+        }
+        // The axiom tracker has no rules for this prover kind, so what it rates
+        // `Warning` or worse for Agda (`postulate`) is refused here.
+        if let Some(usage) = AxiomTracker::new()
+            .scan(ProverKind::Agda, source)
+            .into_iter()
+            .find(|u| u.danger_level >= DangerLevel::Warning)
+        {
+            tracing::warn!(construct = %usage.construct, "Cubical Agda source assumes a claim");
             return Ok(false);
         }
         // Agda wants the file name to match the top-level module name.
@@ -272,5 +283,22 @@ mod tests {
             .verify_proof(&ProofState::default())
             .await
             .unwrap_or(false));
+    }
+
+    #[tokio::test]
+    async fn verdict_a_postulate_is_not_a_proof() {
+        // `true` accepts anything, as Agda accepts a postulate.
+        let backend = CubicalAgdaBackend::new(ProverConfig {
+            executable: PathBuf::from("true"),
+            ..ProverConfig::default()
+        });
+        let source = "module M where\ndata Empty : Set where\npostulate bad : Empty\n";
+        let state = backend.parse_string(source).await.unwrap();
+        assert!(!backend.verify_proof(&state).await.unwrap());
+        let clean = backend
+            .parse_string("module M where\n-- postulate\n")
+            .await
+            .unwrap();
+        assert!(backend.verify_proof(&clean).await.unwrap());
     }
 }

@@ -138,13 +138,9 @@ impl ProverBackend for IProverBackend {
         let problems = tptp_output::problems("iProver", state, "iprover_source", |goal| {
             self.to_tptp(goal)
         })?;
-        tptp_output::prove_each(
-            "iProver",
-            &problems,
-            self.config.timeout + 5,
-            || Command::new(&self.config.executable),
-            |output| self.parse_result(output),
-        )
+        tptp_output::prove_each("iProver", &self.config, &problems, &[], |out| {
+            self.parse_result(out)
+        })
         .await
     }
 

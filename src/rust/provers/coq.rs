@@ -997,7 +997,7 @@ impl ProverBackend for CoqBackend {
             let source = super::bounded_read_proof_file(std::path::Path::new(path))
                 .await
                 .context("Failed to read Coq file")?;
-            if source.trim().is_empty() {
+            if !super::verdict::states_something("coq_source", &source) {
                 return Err(anyhow!(
                     "Coq: {path} is empty, so there is nothing to prove"
                 ));
@@ -1043,21 +1043,15 @@ impl ProverBackend for CoqBackend {
         }
 
         // Fallback: reconstruct from IR. Lossy; only hit for synthetic states
-        // that were never parsed from real Coq source. `export` writes the
-        // theorems that carry a proof and nothing about the open goals, so
-        // coqc accepting its text says nothing about those.
-        if !state.goals.is_empty() {
-            return Err(anyhow!(
-                "Coq: {} open goal(s) and no Coq source to check",
-                state.goals.len()
-            ));
+        // that were never parsed from real Coq source.
+        //
+        // A goal still in the state is open, and `export` leaves it so. A state
+        // with no theorem would be an empty file, which coqc accepts.
+        if !state.goals.is_empty() || state.context.theorems.is_empty() {
+            return Ok(false);
         }
-        if state.context.theorems.is_empty()
-            || state.context.theorems.iter().any(|t| t.proof.is_none())
-        {
-            return Err(anyhow!(
-                "Coq: no Coq source, and no complete theorem to check"
-            ));
+        if state.context.theorems.iter().any(|t| t.proof.is_none()) {
+            return Err(anyhow!("Coq: no Coq source, and a theorem without a proof"));
         }
         let proof_script = self.export(state).await?;
         if coq_refusal(&proof_script).is_some() {
@@ -1075,6 +1069,7 @@ impl ProverBackend for CoqBackend {
             .output()
             .await
             .context("Failed to run coqc")?;
+        let _ = tokio::fs::remove_file(&temp_file).await;
 
         Ok(output.status.success())
     }
@@ -1103,6 +1098,12 @@ impl ProverBackend for CoqBackend {
                 }
                 output.push_str("Qed.\n\n");
             }
+        }
+
+        // Open goals are stated and left open, so that the file neither loses
+        // them nor claims them.
+        for goal in &state.goals {
+            output.push_str(&format!("Goal {}.\nProof.\nAdmitted.\n\n", goal.target));
         }
 
         Ok(output)
@@ -1250,6 +1251,38 @@ mod tests {
             .await?;
         assert!(backend.verify_proof(&state).await?);
         assert!(ran.exists());
+        Ok(())
+    }
+
+    /// Regression: export left the goals out, and coqc accepts the empty file
+    /// that remained, so an open goal `False` was reported as proved.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_open_goal_is_not_proved() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let coqc = dir.path().join("coqc");
+        std::fs::write(&coqc, "#!/bin/sh\nexit 0\n")?;
+        std::fs::set_permissions(&coqc, std::fs::Permissions::from_mode(0o755))?;
+        let backend = CoqBackend::new(ProverConfig {
+            executable: coqc,
+            ..ProverConfig::default()
+        });
+
+        assert!(!backend.verify_proof(&ProofState::default()).await?);
+        let state = ProofState {
+            goals: vec![Goal {
+                id: "g".to_string(),
+                target: Term::Const("False".to_string()),
+                hypotheses: vec![],
+            }],
+            ..Default::default()
+        };
+        assert!(!backend.verify_proof(&state).await?);
+        let exported = backend.export(&state).await?;
+        assert!(exported.contains("Goal False."), "{exported}");
+        assert!(coq_unproved_marker(&exported).is_some(), "{exported}");
         Ok(())
     }
 

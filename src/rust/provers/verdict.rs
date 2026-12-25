@@ -14,7 +14,7 @@
 //!   proves only that *one* of them holds.
 //! - [`required_source`] refuses to run a prover on an empty file, which most
 //!   provers accept.
-//! - [`smtlib_verdict`], [`flatzinc_verdict`] and [`single_conjecture`] do the
+//! - [`flatzinc_verdict`] and [`single_conjecture`] do the
 //!   same for formats many backends share.
 //!
 //! When a verdict cannot be settled the answer is an error, never `true`.
@@ -79,68 +79,80 @@ pub(crate) fn single_goal_states(prover: &str, state: &ProofState) -> Result<Vec
         .collect())
 }
 
+/// How comments look in the source stashed under `key`: line markers, and the
+/// block delimiters. Listed for the provers whose verdict on a file is, or
+/// partly is, that they accepted it.
+fn comment_marks(
+    key: &str,
+) -> (
+    &'static [&'static str],
+    Option<(&'static str, &'static str)>,
+) {
+    match key {
+        "lean_source" | "lean3_source" => (&["--"], Some(("/-", "-/"))),
+        "agda_source" | "cubical_agda_source" | "arend_source" => (&["--"], Some(("{-", "-}"))),
+        "idris2_source" => (&["--", "|||"], Some(("{-", "-}"))),
+        "coq_source" | "rocq_source" | "matita_source" | "ec_source" | "cameleer_source"
+        | "raw_thy_content" | "isabelle_zf_source" | "why3_source" | "hol4_source"
+        | "hol_light_source" => (&[], Some(("(*", "*)"))),
+        "fstar_source" => (&["//"], Some(("(*", "*)"))),
+        "dedukti_source" => (&[], Some(("(;", ";)"))),
+        "mercury_source" => (&["%"], Some(("/*", "*/"))),
+        "naproche_source" => (&["%", "#"], None),
+        "dafny_source" | "boogie_source" => (&["//"], Some(("/*", "*/"))),
+        "acl2_source" | "acl2s_source" => (&[";"], Some(("#|", "|#"))),
+        _ => (&[], None),
+    }
+}
+
+/// Whether the source stashed under `key` holds anything but blanks and
+/// comments. A prover accepts a file that does not, and proves nothing.
+///
+/// Blocks are taken to nest. Where a language ends them at the first closer,
+/// that can only refuse a file, never pass one.
+pub(crate) fn states_something(key: &str, source: &str) -> bool {
+    let (line_marks, block) = comment_marks(key);
+    let mut rest = source.trim_start_matches('\u{feff}').trim_start();
+    while !rest.is_empty() {
+        if let Some((open, close)) = block.filter(|(open, _)| rest.starts_with(open)) {
+            let mut depth = 0usize;
+            loop {
+                if rest.starts_with(open) {
+                    depth += 1;
+                    rest = &rest[open.len()..];
+                } else if rest.starts_with(close) {
+                    depth -= 1;
+                    rest = &rest[close.len()..];
+                } else {
+                    let mut chars = rest.chars();
+                    chars.next();
+                    rest = chars.as_str();
+                }
+                if depth == 0 || rest.is_empty() {
+                    break;
+                }
+            }
+        } else if line_marks.iter().any(|mark| rest.starts_with(mark)) {
+            rest = rest.split_once('\n').map_or("", |(_, next)| next);
+        } else {
+            return true;
+        }
+        rest = rest.trim_start();
+    }
+    false
+}
+
 /// The original source stashed under `key`, or an error when it is missing or
-/// blank. A prover run on an empty file succeeds without proving anything.
+/// states nothing (blank, or comments only).
 pub(crate) fn required_source<'a>(
     prover: &str,
     state: &'a ProofState,
     key: &str,
 ) -> Result<&'a str> {
     match state.metadata.get(key).and_then(|v| v.as_str()) {
-        Some(source) if !source.trim().is_empty() => Ok(source),
-        _ => bail!("{prover}: no source to check (`{key}` is missing or empty)"),
+        Some(source) if states_something(key, source) => Ok(source),
+        _ => bail!("{prover}: no source to check (`{key}` is missing or states nothing)"),
     }
-}
-
-/// Verdict of an SMT-LIB 2 run whose script asserts negated goals: proved
-/// when the solver answered `unsat` to every `check-sat`.
-///
-/// `script` is the input the solver was given. A script with `echo` can print
-/// a verdict of its own, which no output parser can tell from the solver's, so
-/// it is refused. So is a run that printed an `(error ...)`: solvers drop the
-/// failing command and carry on, and the answer is then about another problem.
-pub(crate) fn smtlib_verdict(prover: &str, script: &str, output: &str) -> Result<bool> {
-    if smtlib_code(script)
-        .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
-        .any(|token| token == "echo")
-    {
-        bail!("{prover}: a script that uses `echo` can print its own verdict");
-    }
-    if let Some(line) = output
-        .lines()
-        .find(|l| l.trim_start().starts_with("(error"))
-    {
-        bail!("{prover} reported an error: {}", line.trim());
-    }
-    let answers: Vec<&str> = output
-        .lines()
-        .map(str::trim)
-        .filter(|l| matches!(*l, "sat" | "unsat" | "unknown" | "timeout"))
-        .collect();
-    if answers.is_empty() {
-        bail!("{prover} inconclusive: {}", excerpt(output));
-    }
-    Ok(answers.iter().all(|a| *a == "unsat"))
-}
-
-/// `script` without SMT-LIB comments, string literals and quoted symbols.
-fn smtlib_code(script: &str) -> String {
-    let mut code = String::with_capacity(script.len());
-    let mut chars = script.chars();
-    while let Some(c) = chars.next() {
-        let end = match c {
-            ';' => '\n',
-            '"' => '"',
-            '|' => '|',
-            _ => {
-                code.push(c);
-                continue;
-            },
-        };
-        let _ = chars.by_ref().find(|&d| d == end);
-        code.push(' ');
-    }
-    code
 }
 
 /// Refuse a TPTP problem with more than one conjecture. Provers negate each
@@ -302,17 +314,6 @@ pub(crate) fn state_of(goals: &[&str]) -> ProofState {
     }
 }
 
-/// SMT-LIB answers every such backend must read the same way. The error line
-/// is what OpenSMT 2.7.0 prints for `(assert (not zz))(assert false)`.
-#[cfg(test)]
-pub(crate) const SMTLIB_CASES: &[(&str, Option<bool>)] = &[
-    ("unsat", Some(true)),
-    ("unsat\nsat", Some(false)),
-    ("unknown", Some(false)),
-    ("(error \"Unknown symbol `zz '\")\n\nunsat", None),
-    ("", None),
-];
-
 /// Entailment answers every reasoner backend must read the same way. The last
 /// is a real `Konclude consistency` line, about the premises only.
 #[cfg(test)]
@@ -385,24 +386,6 @@ mod tests {
         assert_eq!(required_source("P", &state, "k").unwrap(), "x");
     }
 
-    #[test]
-    fn smtlib_needs_unsat_for_every_check() {
-        let v = |out| smtlib_verdict("P", "(check-sat)", out);
-        assert!(v("unsat\n").unwrap());
-        assert!(!v("sat\n").unwrap());
-        assert!(!v("unsat\nsat\n").unwrap());
-        assert!(!v("unknown\n").unwrap());
-        assert!(v("").is_err());
-        assert!(v("(error \"line 1: unknown constant\")\nunsat\n").is_err());
-    }
-
-    #[test]
-    fn smtlib_echo_cannot_forge_a_verdict() {
-        assert!(smtlib_verdict("P", "( echo \"unsat\")", "unsat\n").is_err());
-        assert!(smtlib_verdict("P", "; echo\n(check-sat)", "unsat\n").unwrap());
-        assert!(smtlib_verdict("P", "(assert (= |echo| 1))", "unsat\n").unwrap());
-    }
-
     /// Lines from real MiniZinc 2.8 with Gecode and OR-Tools 9.11 runs.
     #[test]
     fn flatzinc_status_lines_decide() {
@@ -415,6 +398,39 @@ mod tests {
         assert!(!v("----------\n=====UNSATISFIABLE=====\n").unwrap());
         assert!(v("==========\n").is_err());
         assert!(v("Error: syntax error\n").is_err());
+    }
+
+    #[test]
+    fn a_source_of_comments_states_nothing() {
+        for (key, comments, code) in [
+            (
+                "lean_source",
+                "-- a\n/- b /- c -/ d -/ ",
+                "example : True := trivial",
+            ),
+            ("agda_source", "{- a -}\n-- b", "module M where"),
+            ("idris2_source", "||| a\n{- b -}", "total"),
+            ("coq_source", "(* a (* b *) c *)\n", "Lemma x : True."),
+            ("fstar_source", "// a\n(* b *)", "module M"),
+            ("dedukti_source", "(; a ;)", "a : Type."),
+            ("mercury_source", "% a\n/* b */", ":- module m."),
+            ("dafny_source", "/* a */ // b", "lemma l() {}"),
+            ("acl2_source", "; a\n#| b |#", "(defthm a t)"),
+        ] {
+            assert!(!states_something(key, comments), "{key}");
+            assert!(!states_something(key, " \n"), "{key}");
+            assert!(
+                states_something(key, &format!("{comments}\n{code}")),
+                "{key}"
+            );
+            assert!(
+                states_something(key, &format!("{code}\n{comments}")),
+                "{key}"
+            );
+        }
+        // An open block swallows the rest, as it does for the prover.
+        assert!(!states_something("coq_source", "(* Lemma x : True."));
+        assert!(!states_something("coq_source", "(* \u{3b1}"));
     }
 
     #[test]

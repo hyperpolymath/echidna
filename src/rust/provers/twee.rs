@@ -154,18 +154,10 @@ impl ProverBackend for TweeBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let problems =
             tptp_output::problems("Twee", state, "twee_source", |goal| self.to_tptp(goal))?;
-        tptp_output::prove_each(
-            "Twee",
-            &problems,
-            self.config.timeout + 5,
-            || {
-                let mut command = Command::new(&self.config.executable);
-                // Without `-` Twee reads no input at all.
-                command.arg("-");
-                command
-            },
-            |output| self.parse_result(output),
-        )
+        // Without `-` Twee reads no input at all.
+        tptp_output::prove_each("Twee", &self.config, &problems, &["-"], |out| {
+            self.parse_result(out)
+        })
         .await
     }
 
