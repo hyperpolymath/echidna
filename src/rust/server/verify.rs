@@ -34,7 +34,13 @@ pub(super) async fn verify_handler(
         let verified =
             raw.valid && script_verdict(&req.content, &raw.stdout) == ScriptVerdict::Discharged;
         let goals_remaining = if verified { 0 } else { 1 };
-        let outcome_str = if verified { "PROVED" } else { "NO_PROOF_FOUND" };
+        let outcome_str = if verified {
+            "PROVED"
+        } else if raw.timed_out {
+            "TIMEOUT"
+        } else {
+            "NO_PROOF_FOUND"
+        };
         return Ok(Json(VerifyResponse {
             valid: verified,
             outcome: outcome_str.to_string(),
@@ -108,6 +114,8 @@ pub(super) async fn verify_parallel_handler(
 ///
 /// This is the real fix for the parse+export round-trip bug: no
 /// information is lost between the wire and the prover binary.
+/// The solver gets the dispatcher's time limit, then it and the processes it
+/// started are killed.
 /// Currently supports: z3, cvc5, coq, lean, agda, idris2, vampire,
 /// eprover. Other provers fall through to the legacy verify_handler path.
 #[instrument(skip(app_state, req))]
@@ -120,13 +128,9 @@ pub(super) async fn verify_raw_handler(
     info!("Verify_raw request for prover: {:?}", req.prover);
 
     if req.content.trim().is_empty() {
-        return Ok(Json(VerifyRawResponse {
-            valid: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            message: "empty content".to_string(),
-        }));
+        return Ok(Json(VerifyRawResponse::no_answer(
+            "empty content".to_string(),
+        )));
     }
 
     type Interpret = fn(i32, &str, &str) -> (bool, String);
@@ -180,16 +184,10 @@ pub(super) async fn verify_raw_handler(
             },
         ),
         _ => {
-            return Ok(Json(VerifyRawResponse {
-                valid: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                message: format!(
-                    "verify_raw not yet implemented for {:?} — use /api/verify",
-                    req.prover
-                ),
-            }));
+            return Ok(Json(VerifyRawResponse::no_answer(format!(
+                "verify_raw not yet implemented for {:?} — use /api/verify",
+                req.prover
+            ))));
         },
     };
 
@@ -200,16 +198,10 @@ pub(super) async fn verify_raw_handler(
     // external binary passes here.
     let IntegrityCheck::Binary(program) = app_state.dispatcher.check_integrity(req.prover).await
     else {
-        return Ok(Json(VerifyRawResponse {
-            valid: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            message: format!(
-                "solver integrity check failed for {:?}: no pinned, verified binary",
-                req.prover
-            ),
-        }));
+        return Ok(Json(VerifyRawResponse::no_answer(format!(
+            "solver integrity check failed for {:?}: no pinned, verified binary",
+            req.prover
+        ))));
     };
 
     // Write content to a temp file with the right extension.
@@ -221,26 +213,20 @@ pub(super) async fn verify_raw_handler(
     {
         Ok(dir) => dir,
         Err(e) => {
-            return Ok(Json(VerifyRawResponse {
-                valid: false,
-                exit_code: -1,
-                stdout: String::new(),
-                stderr: String::new(),
-                message: format!("tmpdir create failed: {}", e),
-            }));
+            return Ok(Json(VerifyRawResponse::no_answer(format!(
+                "tmpdir create failed: {}",
+                e
+            ))));
         },
     };
     let tmpdir = tmp.path();
     let filename = format!("Input.{}", ext);
     let path = tmpdir.join(&filename);
     if let Err(e) = tokio::fs::write(&path, req.content.as_bytes()).await {
-        return Ok(Json(VerifyRawResponse {
-            valid: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            message: format!("write failed: {}", e),
-        }));
+        return Ok(Json(VerifyRawResponse::no_answer(format!(
+            "write failed: {}",
+            e
+        ))));
     }
 
     // Run the prover. cd to tmpdir for provers that care about module
@@ -252,12 +238,20 @@ pub(super) async fn verify_raw_handler(
     }
     cmd.arg(&filename);
 
-    let output_result = cmd.output().await;
+    let limit = app_state.dispatcher.time_limit();
+    let output_result = run_limited(&mut cmd, limit).await;
     // Best-effort cleanup; ignore errors.
     drop(tmp);
 
     match output_result {
-        Ok(output) => {
+        Ok(None) => Ok(Json(VerifyRawResponse {
+            timed_out: true,
+            ..VerifyRawResponse::no_answer(format!(
+                "stopped at the time limit of {} s",
+                limit.as_secs()
+            ))
+        })),
+        Ok(Some(output)) => {
             let exit_code = output.status.code().unwrap_or(-1);
             let stdout = String::from_utf8_lossy(&output.stdout).to_string();
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -268,15 +262,72 @@ pub(super) async fn verify_raw_handler(
                 stdout: stdout.chars().take(1024).collect(),
                 stderr: stderr.chars().take(1024).collect(),
                 message,
+                timed_out: false,
             }))
         },
-        Err(e) => Ok(Json(VerifyRawResponse {
-            valid: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            message: format!("spawn failed: {} ({})", e, program.display()),
-        })),
+        Err(e) => Ok(Json(VerifyRawResponse::no_answer(format!(
+            "spawn failed: {} ({})",
+            e,
+            program.display()
+        )))),
+    }
+}
+
+/// Run `cmd` for at most `limit`. `None` means it was stopped at the limit.
+///
+/// The solver leads a process group of its own, and the whole group is killed
+/// at the limit or when this future is dropped (the client went away), so
+/// helpers it started do not outlive it. A process that moves itself to
+/// another group or session is not reached.
+async fn run_limited(
+    cmd: &mut tokio::process::Command,
+    limit: std::time::Duration,
+) -> std::io::Result<Option<std::process::Output>> {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let child = cmd.spawn()?;
+    #[cfg(unix)]
+    let pid = child.id();
+    let run = child.wait_with_output();
+    tokio::pin!(run);
+    // Declared after `run`, so dropped before it: the group is signalled while
+    // its leader is unreaped or a helper still holds a pipe, so the id is still
+    // this group's.
+    #[cfg(unix)]
+    let mut group = KillGroup(pid);
+    match tokio::time::timeout(limit, &mut run).await {
+        Ok(output) => {
+            #[cfg(unix)]
+            group.disarm();
+            output.map(Some)
+        },
+        Err(_) => Ok(None),
+    }
+}
+
+/// Kills the process group led by this process id when dropped.
+#[cfg(unix)]
+struct KillGroup(Option<u32>);
+
+#[cfg(unix)]
+impl KillGroup {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        use nix::{sys::signal, unistd::Pid};
+        if let Some(pid) = self.0.and_then(|p| i32::try_from(p).ok()) {
+            // It fails only when the whole group has already gone.
+            let _ = signal::killpg(Pid::from_raw(pid), signal::Signal::SIGKILL);
+        }
     }
 }
 
@@ -339,4 +390,144 @@ pub(super) struct VerifyRawResponse {
     stdout: String,
     stderr: String,
     message: String,
+    /// The solver was stopped at the time limit. For `/api/verify`; the raw
+    /// route says so in `message`.
+    #[serde(skip)]
+    timed_out: bool,
+}
+
+impl VerifyRawResponse {
+    /// The solver gave no answer: it was not run, or was stopped.
+    fn no_answer(message: String) -> Self {
+        Self {
+            valid: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+            message,
+            timed_out: false,
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod raw_time_limit_tests {
+    use super::*;
+    use crate::server::state_for_tests;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    const LIMIT_SECS: u64 = 1;
+
+    /// Server state whose pinned `z3` is the shell script `body`.
+    fn state(dir: &Path, body: &str) -> AppState {
+        let z3 = dir.join("z3");
+        let source = dir.join("z3.source");
+        std::fs::write(&source, format!("#!/bin/sh\n{body}")).unwrap();
+        // Copied by a child process: this one never holds the script open for
+        // writing, so a solver another test starts cannot make it "busy".
+        let copy = std::process::Command::new("/bin/sh")
+            .args(["-c", "cp \"$1\" \"$2\" && chmod 755 \"$2\"", "sh"])
+            .args([&source, &z3])
+            .status()
+            .unwrap();
+        assert!(copy.success());
+        state_for_tests(&z3, LIMIT_SECS)
+    }
+
+    fn request() -> VerifyRequest {
+        VerifyRequest {
+            prover: ProverKind::Z3,
+            content: "(declare-const p Bool)\n(assert (and p (not p)))\n(check-sat)\n".into(),
+        }
+    }
+
+    /// A solver that never answers and has started a helper that never ends.
+    /// Both write their process ids to `pids`.
+    fn hanging(dir: &Path) -> String {
+        format!(
+            "sleep 30 &\necho \"$$ $!\" > '{0}/pids.new'\nmv '{0}/pids.new' '{0}/pids'\nwait\n",
+            dir.display()
+        )
+    }
+
+    /// Running, and not merely waiting to be reaped.
+    fn alive(pid: &str) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .ok()
+            .and_then(|s| s.rsplit(')').next()?.trim().chars().next())
+            .is_some_and(|state| state != 'Z')
+    }
+
+    async fn assert_all_stopped(dir: &Path) {
+        let pids = std::fs::read_to_string(dir.join("pids")).unwrap();
+        let pids: Vec<&str> = pids.split_whitespace().collect();
+        assert_eq!(pids.len(), 2, "{pids:?}");
+        for _ in 0..100 {
+            if !pids.iter().any(|p| alive(p)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let left: Vec<_> = pids.iter().map(|p| (p, alive(p))).collect();
+        panic!("solver processes still running (solver, helper): {left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_hanging_solver_is_stopped_with_its_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = state(dir.path(), &hanging(dir.path()));
+        let start = Instant::now();
+        let Ok(Json(r)) = verify_raw_handler(State(app), Json(request())).await else {
+            panic!("the raw route must answer, not fail");
+        };
+        assert!(start.elapsed() < Duration::from_secs(LIMIT_SECS + 5));
+        assert!(!r.valid);
+        assert_eq!(r.exit_code, -1);
+        assert!(r.message.contains("time limit"), "{}", r.message);
+        assert_all_stopped(dir.path()).await;
+    }
+
+    #[tokio::test]
+    async fn a_dropped_request_stops_the_solver_and_its_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = state(dir.path(), &hanging(dir.path()));
+        let run = tokio::spawn(verify_raw_handler(State(app), Json(request())));
+        for _ in 0..200 {
+            if dir.path().join("pids").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        run.abort();
+        let _ = run.await;
+        assert_all_stopped(dir.path()).await;
+    }
+
+    #[tokio::test]
+    async fn verify_reports_the_time_limit_as_a_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = state(dir.path(), &hanging(dir.path()));
+        let Ok(Json(r)) = verify_handler(State(app), Json(request())).await else {
+            panic!("the route must answer, not fail");
+        };
+        assert!(!r.valid);
+        assert_eq!(r.outcome, "TIMEOUT");
+    }
+
+    #[tokio::test]
+    async fn an_answer_in_time_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = state(dir.path(), "echo unsat\necho note >&2\n");
+        let Ok(Json(r)) = verify_raw_handler(State(app), Json(request())).await else {
+            panic!("the raw route must answer, not fail");
+        };
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            serde_json::json!({
+                "valid": true, "exit_code": 0, "stdout": "unsat\n", "stderr": "note\n",
+                "message": "exit=0 smt-output",
+            })
+        );
+    }
 }
