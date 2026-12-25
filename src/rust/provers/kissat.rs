@@ -38,62 +38,7 @@ impl KissatBackend {
     /// Returns (num_vars, num_clauses, clauses) where each clause is a `Vec<i64>`
     /// of signed literals (positive = variable, negative = negation).
     fn parse_dimacs(content: &str) -> Result<(usize, usize, Vec<Vec<i64>>)> {
-        let mut num_vars: usize = 0;
-        let mut num_clauses: usize = 0;
-        let mut clauses: Vec<Vec<i64>> = Vec::new();
-        let mut current_clause: Vec<i64> = Vec::new();
-        let mut header_found = false;
-
-        for line in content.lines() {
-            let line = line.trim();
-
-            // Skip empty lines and comments
-            if line.is_empty() || line.starts_with('c') {
-                continue;
-            }
-
-            // Parse problem line: p cnf <vars> <clauses>
-            if line.starts_with("p cnf") {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 4 {
-                    num_vars = parts[2]
-                        .parse()
-                        .map_err(|_| anyhow!("Invalid variable count in DIMACS header"))?;
-                    num_clauses = parts[3]
-                        .parse()
-                        .map_err(|_| anyhow!("Invalid clause count in DIMACS header"))?;
-                    header_found = true;
-                }
-                continue;
-            }
-
-            if !header_found {
-                continue;
-            }
-
-            // Parse clause literals
-            for token in line.split_whitespace() {
-                let lit: i64 = token
-                    .parse()
-                    .map_err(|_| anyhow!("Invalid literal in DIMACS: {}", token))?;
-                if lit == 0 {
-                    // End of clause
-                    if !current_clause.is_empty() {
-                        clauses.push(current_clause.clone());
-                        current_clause.clear();
-                    }
-                } else {
-                    current_clause.push(lit);
-                }
-            }
-        }
-
-        // Handle trailing clause without terminating 0
-        if !current_clause.is_empty() {
-            clauses.push(current_clause);
-        }
-
-        Ok((num_vars, num_clauses, clauses))
+        super::dimacs::parse(content)
     }
 
     /// Convert clauses back to DIMACS CNF format string
@@ -110,64 +55,6 @@ impl KissatBackend {
         }
 
         output
-    }
-
-    /// Extract clauses from ProofState metadata or goal representation
-    fn state_to_clauses(state: &ProofState) -> (usize, Vec<Vec<i64>>) {
-        let mut clauses: Vec<Vec<i64>> = Vec::new();
-        let mut max_var: usize = 0;
-
-        for goal in &state.goals {
-            let clause = Self::term_to_clause(&goal.target);
-            for lit in &clause {
-                let var = lit.unsigned_abs() as usize;
-                if var > max_var {
-                    max_var = var;
-                }
-            }
-            if !clause.is_empty() {
-                clauses.push(clause);
-            }
-        }
-
-        (max_var, clauses)
-    }
-
-    /// Convert a Term into a clause (vector of literals).
-    ///
-    /// Interprets App("or", [...]) as a disjunction of literals,
-    /// App("not", [Const(n)]) as negated literal, and Const(n) as positive literal.
-    fn term_to_clause(term: &Term) -> Vec<i64> {
-        match term {
-            Term::Const(s) => {
-                if let Ok(lit) = s.parse::<i64>() {
-                    vec![lit]
-                } else {
-                    vec![]
-                }
-            },
-            Term::App { func, args } => {
-                if let Term::Const(f) = func.as_ref() {
-                    match f.as_str() {
-                        "or" | "clause" => args.iter().flat_map(Self::term_to_clause).collect(),
-                        "not" | "neg" => {
-                            if let Some(inner) = args.first() {
-                                Self::term_to_clause(inner)
-                                    .into_iter()
-                                    .map(|l| -l)
-                                    .collect()
-                            } else {
-                                vec![]
-                            }
-                        },
-                        _ => vec![],
-                    }
-                } else {
-                    vec![]
-                }
-            },
-            _ => vec![],
-        }
     }
 
     /// Convert a clause (`Vec<i64>`) into a Term representation
@@ -351,15 +238,8 @@ impl ProverBackend for KissatBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if state.goals.is_empty() {
-            return Ok(true);
-        }
-
         // Build DIMACS CNF from state
-        let (num_vars, clauses) = Self::state_to_clauses(state);
-        if clauses.is_empty() {
-            return Ok(true);
-        }
+        let (num_vars, clauses) = super::dimacs::state_clauses("Kissat", state)?;
 
         let dimacs = Self::to_dimacs(num_vars, &clauses);
 
@@ -389,11 +269,11 @@ impl ProverBackend for KissatBackend {
         .map_err(|_| anyhow!("Kissat timed out after {} seconds", self.config.timeout))??;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        Self::parse_sat_result(&stdout)
+        super::dimacs::verdict("Kissat", &stdout, &output, Self::parse_sat_result)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
-        let (num_vars, clauses) = Self::state_to_clauses(state);
+        let (num_vars, clauses) = super::dimacs::state_clauses("Kissat", state)?;
         Ok(Self::to_dimacs(num_vars, &clauses))
     }
 
@@ -487,5 +367,43 @@ mod tests {
             state.metadata.get("num_vars"),
             Some(&serde_json::Value::Number(serde_json::Number::from(3)))
         );
+    }
+
+    /// A solver that logs its input and answers like the real one: status
+    /// line, then exit 10 (satisfiable) or 20 (unsatisfiable). Checked against
+    /// real Kissat runs.
+    #[cfg(unix)]
+    async fn run_fake(answer: &str, exit: i32, cnf: &str) -> Result<bool> {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("solver");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            &format!("#!/bin/sh\n[ \"$1\" = --echidna-fixture-ready ] && exit 0\n[ $# -eq 0 ] && cat > /dev/null\necho '{answer}'\nexit {exit}\n"),
+        );
+        let backend = KissatBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        let state = backend.parse_string(cnf).await?;
+        backend.verify_proof(&state).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_comes_from_the_solver_and_its_exit_status() {
+        // Two clauses: the old code dropped the conjunction and answered
+        // "proved" without running the solver.
+        let contradiction = "p cnf 1 2\n1 0\n-1 0\n";
+        assert!(!run_fake("s UNSATISFIABLE", 20, contradiction)
+            .await
+            .unwrap());
+        let sat = "p cnf 2 2\n1 2 0\n-1 0\n";
+        let yes = "s UNSATISFIABLE".replace("UNSAT", "SAT");
+        assert!(run_fake(&yes, 10, sat).await.unwrap());
+        assert!(run_fake(&yes, 1, sat).await.is_err());
+        assert!(run_fake(&yes, 20, sat).await.is_err());
+        // No clause at all is not a solved problem.
+        assert!(run_fake(&yes, 10, "p cnf 0 0\n").await.is_err());
     }
 }
