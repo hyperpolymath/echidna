@@ -64,7 +64,7 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Redlog backend (REDUCE-CAS frontend for real algebra).
@@ -91,14 +91,21 @@ impl RedlogBackend {
         s.push_str(&format!("rlset {};\n", context));
 
         // Build the formula: each axiom implies the goal.
-        let mut formula = String::new();
-        for axiom in &state.context.axioms {
-            formula.push_str(&format!("({}) impl ", axiom));
+        let mut formula = match state.goals.first() {
+            Some(goal) => goal.target.to_string(),
+            None => "true".to_string(),
+        };
+        // Bracket both sides: a goal with a looser connective (`equiv`) would
+        // otherwise swallow the implication.
+        for axiom in state.context.axioms.iter().rev() {
+            formula = format!("({}) impl ({})", axiom, formula);
         }
-        if let Some(goal) = state.goals.first() {
-            formula.push_str(&goal.target.to_string());
-        } else {
-            formula.push_str("true");
+        // These characters end the statement or comment out the rest of it, so
+        // REDUCE would decide something else than the formula.
+        if formula.contains([';', '$', '%', '\n']) {
+            return Err(anyhow::anyhow!(
+                "Redlog: `{formula}` is not a single REDUCE expression"
+            ));
         }
         s.push_str(&format!("formula := {};\n", formula));
 
@@ -108,36 +115,57 @@ impl RedlogBackend {
         Ok(s)
     }
 
-    /// Parse Redlog output to determine proof success.
+    /// The answer is the one line that is just `true` or `false`, after an
+    /// optional `N:` prompt. REDUCE reports an error and carries on, so any
+    /// `*****` line makes the run an error, and so do two answers. No answer
+    /// means a residual formula: not proved.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        // Redlog prints lines like "4: true" or "5: false" or
-        // "5: x > 0 and y > 0" (residual formula).
-        for raw_line in output.lines() {
-            let line = raw_line.trim();
-            // Strip a leading "N:" if present.
-            let payload = if let Some(idx) = line.find(':') {
-                line[idx + 1..].trim()
-            } else {
-                line
-            };
-            if payload.eq_ignore_ascii_case("true") {
-                return Ok(true);
-            }
-            if payload.eq_ignore_ascii_case("false") {
-                return Ok(false);
-            }
-        }
-
-        let lower = output.to_ascii_lowercase();
-        if lower.contains("error") || lower.contains("***") {
+        if output.lines().any(|l| l.contains("*****")) {
             return Err(anyhow::anyhow!(
                 "Redlog error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                verdict::excerpt(output)
             ));
         }
-        // No clean true/false means residual formula or inconclusive →
-        // treat as not-closed.
-        Ok(false)
+        let answers: Vec<&str> = output
+            .lines()
+            .map(|l| {
+                l.trim_start_matches(|c: char| c.is_ascii_digit() || c.is_whitespace() || c == ':')
+                    .trim()
+            })
+            .filter(|l| matches!(*l, "true" | "false"))
+            .collect();
+        match answers[..] {
+            [] => Ok(false),
+            [answer] => Ok(answer == "true"),
+            _ => Err(anyhow::anyhow!("Redlog printed {} answers", answers.len())),
+        }
+    }
+
+    /// Decide a state that holds exactly one goal.
+    async fn verify_goal(&self, state: &ProofState) -> Result<bool> {
+        let script = self.to_redlog(state)?;
+        let mut child = Command::new(&self.config.executable)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Failed to spawn redcsl/redpsl")?;
+        {
+            let stdin = child
+                .stdin
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("Failed to open redcsl stdin"))?;
+            stdin
+                .write_all(script.as_bytes())
+                .await
+                .context("Failed to write Redlog script")?;
+        }
+        let output = child
+            .wait_with_output()
+            .await
+            .context("Failed to wait for redcsl/redpsl")?;
+        let answer = self.parse_result(&String::from_utf8_lossy(&output.stdout));
+        verdict::confirmed("Redlog", &output, answer)
     }
 }
 
@@ -191,21 +219,35 @@ impl ProverBackend for RedlogBackend {
             "redlog_source".to_string(),
             serde_json::Value::String(content.to_string()),
         );
-        // Heuristic: pull the right-hand side of `formula := <expr>;`.
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("formula") {
-                let rest =
-                    rest.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '=');
-                let rest = rest.trim_end_matches(|c: char| c.is_whitespace() || c == ';');
-                if !rest.is_empty() {
-                    state.goals.push(Goal {
-                        id: "goal_0".to_string(),
-                        target: Term::Const(rest.to_string()),
-                        hypotheses: vec![],
-                    });
-                    break;
-                }
+        // Read every statement. One that is not understood would change the
+        // problem without the check noticing, so it is an error.
+        let code = content
+            .lines()
+            .map(|l| l.split('%').next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for statement in code.split([';', '$']).map(str::trim) {
+            if let Some(formula) = statement
+                .strip_prefix("formula")
+                .and_then(|rest| rest.trim_start().strip_prefix(":="))
+            {
+                state.goals.push(Goal {
+                    id: format!("goal_{}", state.goals.len()),
+                    target: Term::Const(formula.trim().to_string()),
+                    hypotheses: vec![],
+                });
+            } else if let Some(context) = statement.strip_prefix("rlset ") {
+                state.metadata.insert(
+                    "redlog_context".to_string(),
+                    serde_json::Value::String(context.trim().to_string()),
+                );
+            } else if !matches!(
+                statement,
+                "" | "end" | "load_package redlog" | "rlqe formula" | "rlqe(formula)"
+            ) {
+                return Err(anyhow::anyhow!(
+                    "Redlog: statement `{statement}` is not supported"
+                ));
             }
         }
         Ok(state)
@@ -218,29 +260,13 @@ impl ProverBackend for RedlogBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let script = self.to_redlog(state)?;
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn redcsl/redpsl")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open redcsl stdin"))?;
-            stdin
-                .write_all(script.as_bytes())
-                .await
-                .context("Failed to write Redlog script")?;
+        // One goal per run; every one of them has to hold.
+        for single in verdict::single_goal_states("Redlog", state)? {
+            if !self.verify_goal(&single).await? {
+                return Ok(false);
+            }
         }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for redcsl/redpsl")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -346,5 +372,56 @@ mod tests {
             .await
             .expect("parse_string failed");
         assert_eq!(state.goals.len(), 1);
+    }
+
+    /// Output of real REDUCE (CSL, rev 6657) runs.
+    #[test]
+    fn verdict_is_the_single_answer_line() {
+        let b = RedlogBackend::new(ProverConfig::default());
+        let run = |answer: &str| {
+            format!("3: \nformula := true and ex x (x  + 1 < 0)\n\n4: \n{answer}\n\n5: \n")
+        };
+        assert!(b.parse_result(&run("true")).unwrap());
+        assert!(!b.parse_result(&run("false")).unwrap());
+        assert!(!b.parse_result(&run("y > 0")).unwrap());
+        assert!(!b.parse_result("3: \nformula := true\n\n").unwrap());
+        // REDUCE carries on after an error and answers for the old formula.
+        assert!(b
+            .parse_result("***** Too few right parentheses \n\n7: \ntrue\n")
+            .is_err());
+        assert!(b.parse_result("4: \ntrue\n\n5: \nfalse\n").is_err());
+    }
+
+    #[test]
+    fn verdict_formula_reaches_reduce_whole() {
+        let b = RedlogBackend::new(ProverConfig::default());
+        let mut state = ProofState::default();
+        state.context.axioms.push("x > 0".to_string());
+        state.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("a equiv b".to_string()),
+            hypotheses: vec![],
+        });
+        let script = b.to_redlog(&state).unwrap();
+        assert!(script.contains("formula := (x > 0) impl (a equiv b);"));
+        for cut in ["true; false", "true % and false", "true $ false"] {
+            state.goals[0].target = Term::Const(cut.to_string());
+            assert!(b.to_redlog(&state).is_err(), "{cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn verdict_source_is_read_whole() {
+        let b = RedlogBackend::new(ProverConfig::default());
+        let source = "rlset integers;\nformula := true\n and false;\nformula := x > 0;\nend;\n";
+        let state = b.parse_string(source).await.unwrap();
+        assert_eq!(state.goals.len(), 2);
+        assert_eq!(state.goals[0].target, Term::Const("true  and false".into()));
+        assert!(b.to_redlog(&state).unwrap().contains("rlset integers;"));
+        assert!(b
+            .parse_string("let x = 1;\nformula := x > 0;")
+            .await
+            .is_err());
+        assert!(b.verify_proof(&ProofState::default()).await.is_err());
     }
 }
