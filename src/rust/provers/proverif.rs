@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// ProVerif cryptographic protocol verifier backend
@@ -57,6 +57,16 @@ impl ProVerifBackend {
     /// Create a new ProVerif backend with the given configuration
     pub fn new(config: ProverConfig) -> Self {
         ProVerifBackend { config }
+    }
+
+    /// Read a finished run. ProVerif exits 2 on an input error, after the
+    /// results it had already printed.
+    fn verdict_of(&self, output: &std::process::Output) -> Result<bool> {
+        let proved = self.parse_result(&verdict::combined(output))?;
+        if proved {
+            verdict::require_success("ProVerif", output)?;
+        }
+        Ok(proved)
     }
 
     /// Convert proof state to ProVerif .pv format
@@ -196,7 +206,6 @@ impl ProVerifBackend {
     /// Returns `Err` if any result is inconclusive or parsing fails.
     fn parse_result(&self, output: &str) -> Result<bool> {
         let mut found_any_result = false;
-        let all_true = true;
 
         for line in output.lines() {
             let trimmed = line.trim();
@@ -207,19 +216,18 @@ impl ProVerifBackend {
 
             found_any_result = true;
 
-            if trimmed.contains("is false") {
+            if trimmed.contains(" is false.") {
                 // Attack found — property violated
                 return Ok(false);
-            } else if trimmed.contains("cannot be proved") {
+            } else if trimmed.contains(" cannot be proved") {
                 // Inconclusive — ProVerif's abstraction could not decide
                 return Err(anyhow!(
                     "ProVerif inconclusive: property cannot be proved (possible false positive). \
                      Line: {}",
                     trimmed
                 ));
-            } else if trimmed.contains("is true") {
+            } else if trimmed.ends_with(" is true.") {
                 // This query verified successfully
-                // (all_true remains true)
             } else {
                 // Unexpected RESULT format
                 return Err(anyhow!("ProVerif unexpected RESULT format: {}", trimmed));
@@ -248,7 +256,7 @@ impl ProVerifBackend {
             ));
         }
 
-        Ok(all_true)
+        Ok(true)
     }
 
     /// Parse a .pv file to extract declarations, processes, events,
@@ -482,10 +490,7 @@ impl ProverBackend for ProVerifBackend {
                 )
             })?
             .context("Failed to execute proverif")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+            return self.verdict_of(&output);
         }
         let pv_code = if let Some(src) = state
             .metadata
@@ -494,6 +499,7 @@ impl ProverBackend for ProVerifBackend {
         {
             src.to_string()
         } else {
+            verdict::single_goal_states("ProVerif", state)?;
             self.to_pv(state)?
         };
 
@@ -523,13 +529,7 @@ impl ProverBackend for ProVerifBackend {
         })?
         .context("Failed to execute proverif")?;
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // Combine stdout and stderr for parsing (ProVerif outputs results to stdout)
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        self.parse_result(&combined)
+        self.verdict_of(&output)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -839,5 +839,67 @@ RESULT event(endB(x)) ==> event(beginA(x)) is false.\n";
         assert_eq!(sanitise_id("foo.bar"), "foo_bar");
         assert_eq!(sanitise_id("s[]"), "s__");
         assert_eq!(sanitise_id("key-pair"), "key_pair");
+    }
+
+    /// Output of real runs of ProVerif 2.05.
+    #[test]
+    fn verdict_reads_result_lines() {
+        let b = test_backend();
+        for (out, want) in [
+            ("RESULT not attacker(s[]) is true.\n", Some(true)),
+            ("RESULT not attacker(s[]) is false.\n", Some(false)),
+            ("Verification summary:\nNo query in the input file.\n", None),
+            (
+                "File \"err.pv\", line 2, characters 16-17:\nError: identifier zz not defined.\n",
+                None,
+            ),
+            ("Query not attacker(s[]) is true.\n", None),
+        ] {
+            assert_eq!(b.parse_result(out).ok(), want, "{out}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_needs_a_successful_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("proverif");
+        super::super::test_fixture::write_executable(
+            &exe,
+            "#!/bin/sh\necho 'RESULT not attacker(s[]) is true.'\n\
+             if grep -q crash \"$1\"; then exit 2; fi\n",
+        );
+        let b = ProVerifBackend::new(ProverConfig {
+            executable: exe,
+            timeout: 10,
+            ..Default::default()
+        });
+        let good = b.parse_string("query attacker(s).").await.unwrap();
+        let bad = b.parse_string("query attacker(crash).").await.unwrap();
+        assert!(b.verify_proof(&good).await.unwrap());
+        assert!(b.verify_proof(&bad).await.is_err());
+        assert!(b.verify_proof(&ProofState::default()).await.is_err());
+    }
+
+    /// Against the real tool, when one is installed.
+    #[tokio::test]
+    async fn verdict_matches_a_real_proverif() {
+        let b = ProVerifBackend::new(ProverConfig {
+            executable: PathBuf::from("proverif"),
+            timeout: 30,
+            ..Default::default()
+        });
+        if b.version().await.is_err() {
+            eprintln!("SKIP: no ProVerif binary");
+            return;
+        }
+        for (sent, want) in [("c", true), ("s", false)] {
+            let pv = format!(
+                "free c: channel.\nfree s: bitstring [private].\nquery attacker(s).\n\
+                 process out(c, {sent})\n"
+            );
+            let state = b.parse_string(&pv).await.unwrap();
+            assert_eq!(b.verify_proof(&state).await.unwrap(), want, "{pv}");
+        }
     }
 }

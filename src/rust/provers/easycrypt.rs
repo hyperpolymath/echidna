@@ -54,10 +54,9 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// EasyCrypt backend for game-based cryptographic proofs.
@@ -91,35 +90,82 @@ impl EasyCryptBackend {
         ec
     }
 
-    /// Parse EasyCrypt's compile output to a boolean verdict.
+    /// EasyCrypt prints errors and nothing else: a compiled file is silent and
+    /// the exit status is the verdict (`src/ec.ml`). So this finds a failure,
+    /// `Ok(false)`, or no verdict at all; it never finds a proof.
     fn parse_result(output: &str) -> Result<bool> {
         let lower = output.to_ascii_lowercase();
-        let positive = [
-            "proof verified",
-            "script complete",
-            "[ok]",
-            "compilation succeeded",
-            "all goals discharged",
-        ];
         let negative = [
             "proof failure",
             "anomaly:",
             "error:",
+            "[critical]",
             "compilation failed",
             "tactic failure",
             "goals remain",
         ];
-        if positive.iter().any(|m| lower.contains(m)) {
-            return Ok(true);
-        }
         if negative.iter().any(|m| lower.contains(m)) {
             return Ok(false);
         }
         Err(anyhow::anyhow!(
             "EasyCrypt output inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
+            verdict::excerpt(output)
         ))
     }
+
+    /// Compile one EasyCrypt file. `source` is its text: EasyCrypt accepts
+    /// `admit` and `admitted` without a word, so they are refused here, and
+    /// so is a file that states nothing to prove.
+    async fn run_file(&self, path: &std::path::Path, source: &str) -> Result<bool> {
+        let code = without_comments(source);
+        let mut words = code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''));
+        if words.clone().any(|w| w == "admit" || w == "admitted") {
+            anyhow::bail!("EasyCrypt: the proof uses `admit`, so nothing is proved");
+        }
+        if !words.any(|w| {
+            matches!(
+                w,
+                "lemma" | "equiv" | "hoare" | "phoare" | "ehoare" | "realize"
+            )
+        }) {
+            anyhow::bail!("EasyCrypt: the source states nothing to prove");
+        }
+        let output = Command::new(&self.config.executable)
+            .arg("compile")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .context("Failed to run easycrypt")?;
+        let failed = matches!(Self::parse_result(&verdict::combined(&output)), Ok(false));
+        Ok(output.status.success() && !failed)
+    }
+}
+
+/// `source` without its nested `(* ... *)` comments.
+fn without_comments(source: &str) -> String {
+    let mut code = String::with_capacity(source.len());
+    let mut depth = 0usize;
+    let mut rest = source;
+    while let Some(c) = rest.chars().next() {
+        let skip = if rest.starts_with("(*") {
+            depth += 1;
+            code.push(' ');
+            2
+        } else if depth > 0 && rest.starts_with("*)") {
+            depth -= 1;
+            2
+        } else {
+            if depth == 0 {
+                code.push(c);
+            }
+            c.len_utf8()
+        };
+        rest = &rest[skip..];
+    }
+    code
 }
 
 #[async_trait]
@@ -198,35 +244,18 @@ impl ProverBackend for EasyCryptBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let ec = Self::to_ec(state);
-        let mut child = Command::new(&self.config.executable)
-            .arg("compile")
-            .arg("/dev/stdin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn easycrypt")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open easycrypt stdin"))?;
-            stdin
-                .write_all(ec.as_bytes())
-                .await
-                .context("Failed to write to easycrypt stdin")?;
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            let source = super::bounded_read_proof_file(path).await?;
+            return self.run_file(std::path::Path::new(path), &source).await;
         }
-        let output = child
-            .wait_with_output()
+        // Without a source there is no proof either: `to_ec` writes `admit`.
+        let source = verdict::required_source("EasyCrypt", state, "ec_source")?;
+        let dir = tempfile::tempdir().context("EasyCrypt: tempdir")?;
+        let path = dir.path().join("echidna_goal.ec");
+        tokio::fs::write(&path, source.as_bytes())
             .await
-            .context("Failed to wait for easycrypt")?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Self::parse_result(&combined)
+            .context("EasyCrypt: writing input")?;
+        self.run_file(&path, source).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -365,7 +394,8 @@ mod tests {
 
     #[test]
     fn test_easycrypt_parse_result_verified() {
-        assert!(EasyCryptBackend::parse_result("Proof verified successfully").expect("parse"));
+        // EasyCrypt has no success message; the exit status is the verdict.
+        assert!(EasyCryptBackend::parse_result("Proof verified successfully").is_err());
     }
 
     #[test]
@@ -422,5 +452,46 @@ mod tests {
             .collect();
         assert!(names.contains(&"wp"), "expected 'wp' tactic");
         assert!(names.contains(&"rnd"), "expected 'rnd' tactic");
+    }
+
+    /// Behaviour read from `src/ec.ml` in the EasyCrypt source: silent and
+    /// exit 0 on success, exit 1 on an error. EasyCrypt itself was not
+    /// available to run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_is_the_exit_status_of_a_proof_without_admit() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("easycrypt");
+        super::super::test_fixture::write_executable(
+            &exe,
+            "#!/bin/sh\n[ \"$1\" = compile ] || exit 9\n\
+             if grep -q 'false' \"$2\"; then echo '[critical] [line 2] cannot prove goal'; exit 1; fi\n",
+        );
+        let b = EasyCryptBackend::new(ProverConfig {
+            executable: exe,
+            ..Default::default()
+        });
+        for (source, want) in [
+            (
+                "lemma a : true. (* admit *)\nproof. trivial. qed.",
+                Some(true),
+            ),
+            ("lemma a : false.\nproof. trivial. qed.", Some(false)),
+            ("lemma a : 1 = 2.\nproof. admit. qed.", None),
+            ("lemma a : 1 = 2.\nproof.\nadmitted.", None),
+            ("op x : int.", None),
+            ("", None),
+        ] {
+            let state = b.parse_string(source).await.unwrap();
+            assert_eq!(b.verify_proof(&state).await.ok(), want, "{source}");
+        }
+        // A state with goals but no source has no proof to check.
+        let mut state = ProofState::default();
+        state.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("1 = 1".to_string()),
+            hypotheses: vec![],
+        });
+        assert!(b.verify_proof(&state).await.is_err());
     }
 }

@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Tamarin security protocol prover backend
@@ -130,49 +130,67 @@ impl TamarinBackend {
         Ok(spthy)
     }
 
-    /// Parse Tamarin verification output to determine success or failure
+    /// Read the summary Tamarin prints last, one line per lemma:
     ///
-    /// Tamarin reports verification results per-lemma:
-    /// - "verified" indicates the lemma holds
-    /// - "falsified" indicates a counterexample (attack) was found
-    /// - "analysis incomplete" indicates the prover could not decide
+    /// ```text
+    /// summary of summaries:
+    /// ...
+    ///   secrecy (all-traces): verified (4 steps)
+    /// ```
+    ///
+    /// Everything before it is the theory echoed back, comments and names
+    /// included, and says nothing about the outcome.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        // Check for any falsified lemma — indicates an attack was found
-        if output.contains("falsified") {
+        let Some((_, summary)) = output.rsplit_once("summary of summaries:") else {
+            return Err(anyhow!(
+                "Tamarin inconclusive or error: {}",
+                verdict::excerpt(output)
+            ));
+        };
+        let status = |line: &str| -> Option<String> {
+            let (_, status) = line.trim().rsplit_once(": ")?;
+            Some(status.trim().to_string())
+        };
+        let statuses: Vec<String> = summary.lines().filter_map(status).collect();
+        if statuses.iter().any(|s| s.starts_with("falsified")) {
             return Ok(false);
         }
-
-        // Check for successful verification of all lemmas
-        if output.contains("verified") {
-            // Ensure no lemma was left incomplete alongside verified ones
-            if output.contains("analysis incomplete") {
-                return Err(anyhow!(
-                    "Tamarin analysis incomplete: some lemmas could not be decided"
-                ));
-            }
-            return Ok(true);
-        }
-
-        // Check for analysis timeout or incompleteness
-        if output.contains("analysis incomplete") {
+        if statuses
+            .iter()
+            .any(|s| s.starts_with("analysis incomplete"))
+        {
             return Err(anyhow!(
                 "Tamarin analysis incomplete: could not decide all lemmas"
             ));
         }
-
-        // Check for parse errors
-        if output.contains("parse error") || output.contains("wellformedness check failed") {
+        // Tamarin itself warns that "the analysis results might be wrong".
+        if output.contains("wellformedness check") {
             return Err(anyhow!(
-                "Tamarin parse/wellformedness error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                "Tamarin wellformedness checks failed: {}",
+                verdict::excerpt(summary)
             ));
         }
-
-        // Inconclusive — no clear result markers found
+        let verified = summary.lines().any(|line| {
+            [" (all-traces): verified (", " (exists-trace): verified ("]
+                .iter()
+                .any(|marker| line.contains(marker))
+        });
+        if verified {
+            return Ok(true);
+        }
         Err(anyhow!(
-            "Tamarin inconclusive or error: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
+            "Tamarin verified no lemma: {}",
+            verdict::excerpt(summary)
         ))
+    }
+
+    /// Read a finished run, which must also have exited successfully.
+    fn verdict_of(&self, output: &std::process::Output) -> Result<bool> {
+        let proved = self.parse_result(&verdict::combined(output))?;
+        if proved {
+            verdict::require_success("Tamarin", output)?;
+        }
+        Ok(proved)
     }
 
     /// Parse a .spthy file to extract rules, lemmas, restrictions,
@@ -398,10 +416,7 @@ impl ProverBackend for TamarinBackend {
                 )
             })?
             .context("Failed to execute tamarin-prover")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+            return self.verdict_of(&output);
         }
         let spthy_code = if let Some(src) = state
             .metadata
@@ -410,6 +425,7 @@ impl ProverBackend for TamarinBackend {
         {
             src.to_string()
         } else {
+            verdict::single_goal_states("Tamarin", state)?;
             self.to_spthy(state)?
         };
 
@@ -440,13 +456,7 @@ impl ProverBackend for TamarinBackend {
         })?
         .context("Failed to execute tamarin-prover")?;
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // Combine stdout and stderr for parsing
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        self.parse_result(&combined)
+        self.verdict_of(&output)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -635,5 +645,46 @@ end
 
         let incomplete_output = "summary of summaries:\n  secrecy: analysis incomplete\n";
         assert!(backend.parse_result(incomplete_output).is_err());
+    }
+
+    /// Summary layout from `Main/Mode/Batch.hs` in the Tamarin source, and
+    /// lemma lines from its manual. Tamarin itself was not available to run.
+    #[test]
+    fn verdict_reads_only_the_final_summary() {
+        let b = TamarinBackend::new(ProverConfig::default());
+        let run = |lemmas: &str| {
+            format!(
+                "theory T begin\n/* this theory is verified */\nlemma a: \"F\"\nend\n\
+                 ==============\nsummary of summaries:\n\nanalyzed: t.spthy\n\n{lemmas}\n"
+            )
+        };
+        let ok = "  a (all-traces): verified (4 steps)\n";
+        for (out, want) in [
+            (run(ok), Some(true)),
+            (
+                run(&format!("{ok}  b (exists-trace): verified (2 steps)")),
+                Some(true),
+            ),
+            (
+                run(&format!(
+                    "{ok}  b (all-traces): falsified - found trace (8 steps)"
+                )),
+                Some(false),
+            ),
+            (
+                run(&format!(
+                    "{ok}  b (all-traces): analysis incomplete (1 steps)"
+                )),
+                None,
+            ),
+            (
+                run(&format!("  WARNING: 1 wellformedness check failed!\n{ok}")),
+                None,
+            ),
+            // No lemma: the only "verified" is a comment in the theory.
+            (run(""), None),
+        ] {
+            assert_eq!(b.parse_result(&out).ok(), want, "{out}");
+        }
     }
 }

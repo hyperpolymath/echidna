@@ -52,10 +52,9 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// CryptoVerif backend for automated computational crypto proofs.
@@ -86,32 +85,57 @@ impl CryptoVerifBackend {
         ocv
     }
 
-    /// Parse CryptoVerif's stdout to a boolean verdict.
+    /// Read the `RESULT` lines, one per query. `All queries proved.` is
+    /// printed even when the input has no query, with a `RESULT` line about
+    /// the input game and itself, so neither of those is a proof.
     fn parse_result(output: &str) -> Result<bool> {
-        let lower = output.to_ascii_lowercase();
-        let positive = [
-            "result proved",
-            "all queries proved",
-            "successfully proved",
-            "[ok] proof complete",
-        ];
-        let negative = [
-            "could not prove",
-            "cannot prove",
-            "result not proved",
-            "result rand_failure",
-            "[error]",
-        ];
-        if positive.iter().any(|m| lower.contains(m)) {
-            return Ok(true);
-        }
-        if negative.iter().any(|m| lower.contains(m)) {
+        let results: Vec<&str> = output
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("RESULT "))
+            .collect();
+        if results.iter().any(|r| r.starts_with("Could not prove ")) {
             return Ok(false);
+        }
+        let proved = results.iter().any(|r| {
+            r.strip_prefix("Proved ").is_some_and(|query| {
+                query != "indistinguishability between the input game and the final game"
+            })
+        });
+        if proved && verdict::has_line(output, "All queries proved.") {
+            return Ok(true);
         }
         Err(anyhow::anyhow!(
             "CryptoVerif output inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
+            verdict::excerpt(output)
         ))
+    }
+
+    /// Run CryptoVerif on one file and read its verdict. The file extension
+    /// (`.ocv` or `.cv`) selects the input language.
+    async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
+        let output = Command::new(&self.config.executable)
+            .args(&self.config.args)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .context("Failed to run cryptoverif")?;
+        let proved = Self::parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("CryptoVerif", &output)?;
+        }
+        Ok(proved)
+    }
+
+    async fn run_source(&self, ocv: &str) -> Result<bool> {
+        let dir = tempfile::tempdir().context("CryptoVerif: tempdir")?;
+        let path = dir.path().join("input.ocv");
+        tokio::fs::write(&path, ocv.as_bytes())
+            .await
+            .context("CryptoVerif: writing input")?;
+        self.run_file(&path).await
     }
 }
 
@@ -184,35 +208,19 @@ impl ProverBackend for CryptoVerifBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let ocv = Self::to_ocv(state);
-        let mut child = Command::new(&self.config.executable)
-            .arg("-in")
-            .arg("/dev/stdin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn cryptoverif")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open cryptoverif stdin"))?;
-            stdin
-                .write_all(ocv.as_bytes())
-                .await
-                .context("Failed to write to cryptoverif stdin")?;
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            return self.run_file(std::path::Path::new(path)).await;
         }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for cryptoverif")?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Self::parse_result(&combined)
+        if state.metadata.contains_key("ocv_source") {
+            let source = verdict::required_source("CryptoVerif", state, "ocv_source")?;
+            return self.run_source(source).await;
+        }
+        for goal in verdict::single_goal_states("CryptoVerif", state)? {
+            if !self.run_source(&Self::to_ocv(&goal)).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -267,7 +275,10 @@ mod tests {
 
     #[test]
     fn test_cryptoverif_parse_result_proved() {
-        assert!(CryptoVerifBackend::parse_result("RESULT Proved authentication").expect("parse"));
+        assert!(CryptoVerifBackend::parse_result(
+            "RESULT Proved authentication\nAll queries proved.\n"
+        )
+        .expect("parse"));
     }
 
     #[test]
@@ -291,5 +302,59 @@ mod tests {
         let state = backend.parse_string(ocv).await.expect("parse_string");
         assert_eq!(state.context.axioms.len(), 1);
         assert_eq!(state.goals.len(), 1);
+    }
+
+    /// Output of real runs of CryptoVerif 2.12.
+    #[test]
+    fn verdict_reads_result_lines() {
+        for (out, want) in [
+            ("RESULT Proved event(e) ==> false\nAll queries proved.\n", Some(true)),
+            ("RESULT Could not prove event(e) ==> false.\n", Some(false)),
+            (
+                "RESULT Proved event(a) ==> false\nRESULT Could not prove event(e) ==> false.\n",
+                Some(false),
+            ),
+            // An input without a query.
+            (
+                "RESULT Proved indistinguishability between the input game and the final game\n\
+                 All queries proved.\n",
+                None,
+            ),
+            ("All queries proved.\n", None),
+            (
+                "Error: Command-line option -in expects argument either \"channels\" or \"oracles\".\n",
+                None,
+            ),
+        ] {
+            assert_eq!(CryptoVerifBackend::parse_result(out).ok(), want, "{out}");
+        }
+    }
+
+    /// Against the real tool, when one is installed. CryptoVerif looks for
+    /// its library beside the binary, or where `CRYPTOVERIF_LIB` says.
+    #[tokio::test]
+    async fn verdict_matches_a_real_cryptoverif() {
+        let args = std::env::var("CRYPTOVERIF_LIB")
+            .map(|lib| vec!["-lib".to_string(), lib])
+            .unwrap_or_default();
+        let b = CryptoVerifBackend::new(ProverConfig {
+            executable: PathBuf::from("cryptoverif"),
+            args,
+            ..Default::default()
+        });
+        if Command::new("cryptoverif")
+            .arg("-help")
+            .output()
+            .await
+            .is_err()
+        {
+            eprintln!("SKIP: no CryptoVerif binary");
+            return;
+        }
+        for (body, want) in [("return()", true), ("event e; return()", false)] {
+            let ocv = format!("event e.\nquery event(e) ==> false.\nprocess O() := {body}\n");
+            let state = b.parse_string(&ocv).await.unwrap();
+            assert_eq!(b.verify_proof(&state).await.unwrap(), want, "{ocv}");
+        }
     }
 }
