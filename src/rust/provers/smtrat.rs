@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
-use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
+use crate::core::{ProofState, Tactic, TacticResult};
 
 /// SMT-RAT nonlinear arithmetic SMT solver backend
 pub struct SmtRatBackend {
@@ -63,19 +63,7 @@ impl ProverBackend for SmtRatBackend {
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let mut state = ProofState {
-            goals: vec![Goal {
-                id: "smtrat-file".to_string(),
-                target: Term::Const(content.to_string()),
-                hypotheses: vec![],
-            }],
-            ..ProofState::default()
-        };
-        state.metadata.insert(
-            "smtrat_source".to_string(),
-            serde_json::Value::String(content.to_string()),
-        );
-        Ok(state)
+        Ok(tptp_output::file_state("smtrat", content))
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -86,25 +74,15 @@ impl ProverBackend for SmtRatBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = verdict::required_source("SMT-RAT", state, "smtrat_source")?;
-
-        let file = tempfile::Builder::new()
-            .prefix("echidna_smtrat_")
-            .suffix(".smt2")
-            .tempfile()
-            .context("SMT-RAT: creating the problem file")?;
-        tokio::fs::write(file.path(), source)
-            .await
-            .context("SMT-RAT: writing the problem file")?;
-        let output = tptp_output::run(
+        tptp_output::check_source(
             "SMT-RAT",
-            Command::new(&self.config.executable).arg(file.path()),
-            "",
+            &mut Command::new(&self.config.executable),
+            source,
+            ".smt2",
             self.config.timeout + 5,
+            |out| verdict::smtlib_verdict("SMT-RAT", source, out),
         )
-        .await?;
-        tptp_output::settle("SMT-RAT", &output, |out| {
-            verdict::smtlib_verdict("SMT-RAT", source, out)
-        })
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -192,14 +170,6 @@ mod tests {
     #[test]
     fn verdict_every_answer_counts() {
         let backend = SmtRatBackend::new(ProverConfig::default());
-        for (output, want) in [
-            ("unsat\nsat", Some(false)),
-            ("unknown", Some(false)),
-            // What OpenSMT 2.7.0 prints for `(assert (not zz))(assert false)`.
-            ("(error \"Unknown symbol `zz '\")\n\nunsat", None),
-            ("", None),
-        ] {
-            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
-        }
+        verdict::assert_verdicts(|out| backend.parse_result(out), verdict::SMTLIB_CASES);
     }
 }

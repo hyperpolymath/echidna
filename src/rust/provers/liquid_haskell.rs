@@ -19,7 +19,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 pub struct LiquidHaskellBackend {
@@ -104,21 +103,13 @@ impl LiquidHaskellBackend {
 
     /// Run Liquid Haskell on one file and read its verdict.
     async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 30),
-            Command::new(&self.config.executable)
-                .arg(path)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
+        verdict::check_file(
+            "Liquid Haskell",
+            Command::new(&self.config.executable).arg(path),
+            self.config.timeout + 30,
+            |out| self.parse_result(out),
         )
         .await
-        .context("Liquid Haskell timed out")??;
-        let proved = self.parse_result(&verdict::combined(&output))?;
-        if proved {
-            verdict::require_success("Liquid Haskell", &output)?;
-        }
-        Ok(proved)
     }
 }
 
@@ -296,21 +287,10 @@ mod tests {
 
     #[test]
     fn verdict_states_every_goal_or_refuses() {
-        let goal = |target| Goal {
-            id: "g".to_string(),
-            target,
-            hypotheses: vec![],
-        };
-        let mut s = ProofState {
-            goals: vec![
-                goal(Term::Const("True".into())),
-                goal(Term::Const("False".into())),
-            ],
-            ..Default::default()
-        };
+        let mut s = verdict::state_of(&["True", "False"]);
         let hs = b().to_input_format(&s).unwrap();
         assert!(hs.contains("goal0 = True") && hs.contains("goal1 = False"));
-        s.goals = vec![goal(Term::Hole("h".into()))];
+        s.goals[0].target = Term::Hole("h".into());
         assert!(b().to_input_format(&s).is_err());
     }
 }

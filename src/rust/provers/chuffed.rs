@@ -90,20 +90,13 @@ impl ProverBackend for ChuffedBackend {
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let (path, _guard) = verdict::source_file("Chuffed", state, "chuffed_source", ".fzn")?;
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            Command::new(&self.config.executable)
-                .arg(path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
+        verdict::check_file(
+            "Chuffed",
+            Command::new(&self.config.executable).arg(path),
+            self.config.timeout + 5,
+            |out| self.parse_result(out),
         )
         .await
-        .context("Chuffed timed out")?
-        .context("Failed to run Chuffed")?;
-        let answer = self.parse_result(&String::from_utf8_lossy(&output.stdout));
-        verdict::confirmed("Chuffed", &output, answer)
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)

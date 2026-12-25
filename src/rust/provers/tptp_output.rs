@@ -7,7 +7,7 @@
 //! provers including Leo-III, Satallax, Lash, agsyHOL, Vampire, E-Prover, etc.
 
 use super::verdict;
-use crate::core::ProofState;
+use crate::core::{Goal, ProofState, Term};
 use anyhow::{bail, Context, Result};
 use std::process::{Output, Stdio};
 use tokio::io::AsyncWriteExt;
@@ -204,6 +204,45 @@ pub(crate) async fn prove_each(
         }
     }
     Ok(!problems.is_empty())
+}
+
+/// State for a backend that checks a whole file: the source under `key`, and
+/// one goal standing for the file.
+pub(crate) fn file_state(name: &str, content: &str) -> ProofState {
+    let mut state = ProofState {
+        goals: vec![Goal {
+            id: format!("{name}-file"),
+            target: Term::Const(content.to_string()),
+            hypotheses: vec![],
+        }],
+        ..ProofState::default()
+    };
+    state
+        .metadata
+        .insert(format!("{name}_source"), content.to_string().into());
+    state
+}
+
+/// Run a prover on `source`, written to a temporary file whose path is
+/// appended to `command`.
+pub(crate) async fn check_source(
+    prover: &str,
+    command: &mut Command,
+    source: &str,
+    suffix: &str,
+    timeout_secs: u64,
+    parse: impl Fn(&str) -> Result<bool>,
+) -> Result<bool> {
+    let file = tempfile::Builder::new()
+        .prefix("echidna_")
+        .suffix(suffix)
+        .tempfile()
+        .with_context(|| format!("{prover}: creating the problem file"))?;
+    tokio::fs::write(file.path(), source)
+        .await
+        .with_context(|| format!("{prover}: writing the problem file"))?;
+    let output = run(prover, command.arg(file.path()), "", timeout_secs).await?;
+    settle(prover, &output, parse)
 }
 
 #[cfg(test)]

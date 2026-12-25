@@ -12,14 +12,13 @@
 
 #![allow(dead_code)]
 
-use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
 use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
-use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
+use crate::core::{ProofState, Tactic, TacticResult};
 
 /// Prover9 ATP backend
 pub struct Prover9Backend {
@@ -115,19 +114,7 @@ impl ProverBackend for Prover9Backend {
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let mut state = ProofState {
-            goals: vec![Goal {
-                id: "prover9-file".to_string(),
-                target: Term::Const(content.to_string()),
-                hypotheses: vec![],
-            }],
-            ..ProofState::default()
-        };
-        state.metadata.insert(
-            "prover9_source".to_string(),
-            serde_json::Value::String(content.to_string()),
-        );
-        Ok(state)
+        Ok(tptp_output::file_state("prover9", content))
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -139,24 +126,15 @@ impl ProverBackend for Prover9Backend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = verdict::required_source("Prover9", state, "prover9_source")?;
         one_goal(source)?;
-        let file = tempfile::Builder::new()
-            .prefix("echidna_prover9_")
-            .suffix(".p9")
-            .tempfile()
-            .context("Prover9: creating the problem file")?;
-        tokio::fs::write(file.path(), source)
-            .await
-            .context("Prover9: writing the problem file")?;
-        let output = tptp_output::run(
+        tptp_output::check_source(
             "Prover9",
-            Command::new(&self.config.executable)
-                .arg("-f")
-                .arg(file.path()),
-            "",
+            Command::new(&self.config.executable).arg("-f"),
+            source,
+            ".p9",
             self.config.timeout + 5,
+            |out| self.parse_result(out),
         )
-        .await?;
-        tptp_output::settle("Prover9", &output, |out| self.parse_result(out))
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

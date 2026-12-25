@@ -18,11 +18,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{verdict, ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
 
 /// CSI confluence/termination solver backend
@@ -48,18 +46,8 @@ impl CSIBackend {
         Ok(trs)
     }
 
-    /// The answer is the first non-blank output line, `YES` or `NO`, as the
-    /// termination and confluence competitions fix it. The proof text after it
-    /// is free prose and may well contain either word.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        match output.lines().map(str::trim).find(|l| !l.is_empty()) {
-            Some("YES") => Ok(true),
-            Some("NO") => Ok(false),
-            _ => Err(anyhow::anyhow!(
-                "CSI inconclusive or error: {}",
-                verdict::excerpt(output)
-            )),
-        }
+        verdict::yes_no_verdict("CSI", output)
     }
 }
 
@@ -136,31 +124,14 @@ impl ProverBackend for CSIBackend {
             ));
         }
         let trs = verdict::required_source("CSI", state, "csi_source")?;
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn csi")?;
-
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open csi stdin"))?;
-            stdin
-                .write_all(trs.as_bytes())
-                .await
-                .context("Failed to write to csi stdin")?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for csi")?;
-
-        let answer = self.parse_result(&String::from_utf8_lossy(&output.stdout));
-        verdict::confirmed("CSI", &output, answer)
+        let output = tptp_output::run(
+            "CSI",
+            &mut Command::new(&self.config.executable),
+            trs,
+            self.config.timeout + 5,
+        )
+        .await?;
+        tptp_output::settle("CSI", &output, |out| self.parse_result(out))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -230,23 +201,10 @@ mod tests {
         assert!(!result);
     }
 
-    /// The answer line is the competition format (documented, not a real run);
-    /// the prose below it names the property either way.
     #[test]
     fn verdict_is_the_first_line() {
         let b = CSIBackend::new(ProverConfig::default());
-        for (proved, output) in [
-            (Some(true), "\nYES\nProof:\n NONE of the rules overlap\n"),
-            (
-                Some(false),
-                "NO\nProof:\n not shown Confluent, YES would need a new order\n",
-            ),
-            (None, "MAYBE\nConfluent for ground terms: YES\n"),
-            (None, "ERROR: NOTHING PARSED, EYES open\n"),
-            (None, ""),
-        ] {
-            assert_eq!(b.parse_result(output).ok(), proved, "{output}");
-        }
+        verdict::assert_verdicts(|out| b.parse_result(out), verdict::YES_NO_CASES);
     }
 
     /// An empty system is trivially confluent, so a state without a source or

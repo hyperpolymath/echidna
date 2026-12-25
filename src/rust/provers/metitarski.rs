@@ -136,8 +136,6 @@ impl ProverBackend for MetiTarskiBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // The original source is preferred: `to_tptp` rebuilds the problem from
-        // a line-based reading that loses anything it did not recognise.
         let problems = tptp_output::problems("MetiTarski", state, "metitarski_source", |goal| {
             self.to_tptp(goal)
         })?;

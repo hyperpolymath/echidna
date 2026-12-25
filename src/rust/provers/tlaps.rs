@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 pub struct TLAPSBackend {
@@ -54,27 +53,17 @@ impl TLAPSBackend {
         if let Some(statement) = statement_without_proof(source) {
             anyhow::bail!("TLAPS: no proof is given for `{statement}`");
         }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            Command::new(&self.config.executable)
-                .arg(path)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
+        verdict::check_file(
+            "TLAPS",
+            Command::new(&self.config.executable).arg(path),
+            self.config.timeout + 5,
+            |out| self.parse_result(out),
         )
         .await
-        .context("TLAPS timed out")??;
-        let proved = self.parse_result(&verdict::combined(&output))?;
-        if proved {
-            verdict::require_success("TLAPS", &output)?;
-        }
-        Ok(proved)
     }
 }
-/// The first theorem of a TLA+ module that has no proof, or one that omits a
-/// step, if there is any.
-fn statement_without_proof(source: &str) -> Option<String> {
-    // Drop `(* ... *)` and `\\* ...` comments.
+/// `source` without its `(* ... *)` and `\*` comments.
+fn tla_code(source: &str) -> String {
     let mut code = String::new();
     let mut depth = 0usize;
     for line in source.lines() {
@@ -97,6 +86,13 @@ fn statement_without_proof(source: &str) -> Option<String> {
         }
         code.push(' ');
     }
+    code
+}
+
+/// The first theorem of a TLA+ module that has no proof, or one that omits a
+/// step, if there is any.
+fn statement_without_proof(source: &str) -> Option<String> {
+    let code = tla_code(source);
     // The statement or step still waiting for its proof, with its level (0 for
     // a theorem). A deeper step, `BY` or `OBVIOUS` starts that proof.
     let mut open: Option<(u32, String)> = None;

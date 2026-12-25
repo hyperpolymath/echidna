@@ -11,7 +11,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
@@ -104,21 +103,13 @@ impl FStarBackend {
 
     /// Run F* on one module file and read its verdict.
     async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            Command::new(&self.config.executable)
-                .arg(path)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
+        verdict::check_file(
+            "F*",
+            Command::new(&self.config.executable).arg(path),
+            self.config.timeout + 5,
+            |out| self.parse_result(out),
         )
         .await
-        .context("F* timed out")??;
-        let proved = self.parse_result(&verdict::combined(&output))?;
-        if proved {
-            verdict::require_success("F*", &output)?;
-        }
-        Ok(proved)
     }
 }
 
@@ -342,14 +333,7 @@ mod tests {
     #[test]
     fn verdict_goals_are_stated_as_obligations() {
         let b = FStarBackend::new(ProverConfig::default());
-        let mut s = ProofState::default();
-        for g in ["True", "False"] {
-            s.goals.push(Goal {
-                id: g.to_string(),
-                target: Term::Const(g.to_string()),
-                hypotheses: vec![],
-            });
-        }
+        let s = verdict::state_of(&["True", "False"]);
         let out = b.to_input_format(&s).unwrap();
         assert!(out.contains("let goal_0 : squash (True) = ()"));
         assert!(out.contains("let goal_1 : squash (False) = ()"));

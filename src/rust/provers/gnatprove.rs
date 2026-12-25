@@ -402,21 +402,10 @@ mod tests {
     #[test]
     fn verdict_states_every_goal_or_refuses() {
         let b = GNATproveBackend::new(ProverConfig::default());
-        let goal = |target| Goal {
-            id: "g".to_string(),
-            target,
-            hypotheses: vec![],
-        };
-        let mut s = ProofState {
-            goals: vec![
-                goal(Term::Const("True".into())),
-                goal(Term::Const("False".into())),
-            ],
-            ..Default::default()
-        };
+        let mut s = verdict::state_of(&["True", "False"]);
         let (spec, _) = b.to_input_format(&s).unwrap();
         assert!(spec.contains("Post => True") && spec.contains("Post => False"));
-        s.goals = vec![goal(Term::Hole("h".into()))];
+        s.goals[0].target = Term::Hole("h".into());
         assert!(b.to_input_format(&s).is_err());
     }
 }

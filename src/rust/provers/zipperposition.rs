@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
-use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
+use crate::core::{ProofState, Tactic, TacticResult};
 
 /// Zipperposition ATP backend
 pub struct ZipperpositionBackend {
@@ -63,19 +63,7 @@ impl ProverBackend for ZipperpositionBackend {
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let mut state = ProofState {
-            goals: vec![Goal {
-                id: "zipperposition-file".to_string(),
-                target: Term::Const(content.to_string()),
-                hypotheses: vec![],
-            }],
-            ..ProofState::default()
-        };
-        state.metadata.insert(
-            "zipperposition_source".to_string(),
-            serde_json::Value::String(content.to_string()),
-        );
-        Ok(state)
+        Ok(tptp_output::file_state("zipperposition", content))
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -87,25 +75,17 @@ impl ProverBackend for ZipperpositionBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = verdict::required_source("Zipperposition", state, "zipperposition_source")?;
         tptp_output::one_conjecture("Zipperposition", source)?;
-        let file = tempfile::Builder::new()
-            .prefix("echidna_zipperposition_")
-            .suffix(".p")
-            .tempfile()
-            .context("Zipperposition: creating the problem file")?;
-        tokio::fs::write(file.path(), source)
-            .await
-            .context("Zipperposition: writing the problem file")?;
-        let output = tptp_output::run(
+        tptp_output::check_source(
             "Zipperposition",
             Command::new(&self.config.executable)
                 .arg("--input")
-                .arg("tptp")
-                .arg(file.path()),
-            "",
+                .arg("tptp"),
+            source,
+            ".p",
             self.config.timeout + 5,
+            |out| self.parse_result(out),
         )
-        .await?;
-        tptp_output::settle("Zipperposition", &output, |out| self.parse_result(out))
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

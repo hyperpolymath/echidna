@@ -23,7 +23,8 @@ use crate::core::ProofState;
 use anyhow::{bail, Context, Result};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::Output;
+use std::process::{Output, Stdio};
+use tokio::process::Command;
 
 /// Whether some line of `output`, trimmed, is exactly `verdict`.
 pub(crate) fn has_line(output: &str, verdict: &str) -> bool {
@@ -224,6 +225,123 @@ pub(crate) fn flatzinc_verdict(solver: &str, output: &str) -> Result<bool> {
         bail!("{solver} inconclusive: {}", excerpt(output))
     }
 }
+
+/// Run a prover on one file and read its verdict from both output streams.
+pub(crate) async fn check_file(
+    prover: &str,
+    command: &mut Command,
+    timeout_secs: u64,
+    parse: impl Fn(&str) -> Result<bool>,
+) -> Result<bool> {
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        command.stdin(Stdio::null()).kill_on_drop(true).output(),
+    )
+    .await
+    .with_context(|| format!("{prover} timed out"))?
+    .with_context(|| format!("Failed to run {prover}"))?;
+    confirmed(prover, &output, parse(&combined(&output)))
+}
+
+/// Answer of a tool that decides one property of its input: the first
+/// non-blank output line, `YES` or `NO`, as the termination and confluence
+/// competitions fix it. The proof text after it is free prose and may well
+/// contain either word.
+pub(crate) fn yes_no_verdict(prover: &str, output: &str) -> Result<bool> {
+    match output.lines().map(str::trim).find(|l| !l.is_empty()) {
+        Some("YES") => Ok(true),
+        Some("NO") => Ok(false),
+        _ => bail!("{prover} inconclusive or error: {}", excerpt(output)),
+    }
+}
+
+/// Answer of an OWL reasoner to an entailment query. Only a whole
+/// `Entailment: true` or `Entailment: false` line counts. An inconsistent
+/// ontology entails everything, so it is an error, not a proof; a consistent
+/// one says nothing about the goal.
+pub(crate) fn entailment_verdict(prover: &str, output: &str) -> Result<bool> {
+    let answer = |wanted: &str| {
+        output
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case(wanted))
+    };
+    if answer("entailment: false") {
+        Ok(false)
+    } else if answer("entailment: true") {
+        Ok(true)
+    } else {
+        bail!("{prover} output inconclusive: {}", excerpt(output))
+    }
+}
+
+/// Check a `parse_result` against outputs and the verdicts they must give;
+/// `None` means an error.
+#[cfg(test)]
+pub(crate) fn assert_verdicts(
+    parse: impl Fn(&str) -> Result<bool>,
+    cases: &[(&str, Option<bool>)],
+) {
+    for (output, want) in cases {
+        assert_eq!(parse(output).ok(), *want, "{output}");
+    }
+}
+
+/// A state with one goal per text and no source.
+#[cfg(test)]
+pub(crate) fn state_of(goals: &[&str]) -> ProofState {
+    ProofState {
+        goals: goals
+            .iter()
+            .map(|text| crate::core::Goal {
+                id: text.to_string(),
+                target: crate::core::Term::Const(text.to_string()),
+                hypotheses: vec![],
+            })
+            .collect(),
+        ..ProofState::default()
+    }
+}
+
+/// SMT-LIB answers every such backend must read the same way. The error line
+/// is what OpenSMT 2.7.0 prints for `(assert (not zz))(assert false)`.
+#[cfg(test)]
+pub(crate) const SMTLIB_CASES: &[(&str, Option<bool>)] = &[
+    ("unsat", Some(true)),
+    ("unsat\nsat", Some(false)),
+    ("unknown", Some(false)),
+    ("(error \"Unknown symbol `zz '\")\n\nunsat", None),
+    ("", None),
+];
+
+/// Entailment answers every reasoner backend must read the same way. The last
+/// is a real `Konclude consistency` line, about the premises only.
+#[cfg(test)]
+pub(crate) const ENTAILMENT_CASES: &[(&str, Option<bool>)] = &[
+    ("Entailment: true\n", Some(true)),
+    ("Entailment: false\n", Some(false)),
+    ("Entailment: true for 0 of 3 axioms\n", None),
+    ("it is not yet known whether the goal is entailed\n", None),
+    (
+        "{info} 07:20:10:234 >> Ontology 'is entailed' is consistent.\n",
+        None,
+    ),
+];
+
+/// Competition-format answers. Documented, not from a real run.
+#[cfg(test)]
+pub(crate) const YES_NO_CASES: &[(&str, Option<bool>)] = &[
+    ("\nYES\nProof:\n NONE of the rules overlap\n", Some(true)),
+    (
+        "NO\nProof:\n Terminating or Confluent, YES would need a new order\n",
+        Some(false),
+    ),
+    (
+        "MAYBE\nConfluent and Terminating for ground terms: YES\n",
+        None,
+    ),
+    ("ERROR: NOTHING PARSED, EYES open\n", None),
+    ("", None),
+];
 
 #[cfg(test)]
 mod tests {

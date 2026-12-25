@@ -20,7 +20,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 pub struct StainlessBackend {
@@ -112,21 +111,13 @@ impl StainlessBackend {
 
     /// Run Stainless on one file and read its verdict.
     async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 30),
-            Command::new(&self.config.executable)
-                .arg(path)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
+        verdict::check_file(
+            "Stainless",
+            Command::new(&self.config.executable).arg(path),
+            self.config.timeout + 30,
+            |out| self.parse_result(out),
         )
         .await
-        .context("Stainless timed out")??;
-        let proved = self.parse_result(&verdict::combined(&output))?;
-        if proved {
-            verdict::require_success("Stainless", &output)?;
-        }
-        Ok(proved)
     }
 }
 
@@ -330,22 +321,11 @@ mod tests {
 
     #[test]
     fn verdict_states_every_goal_or_refuses() {
-        let goal = |target| Goal {
-            id: "g".to_string(),
-            target,
-            hypotheses: vec![],
-        };
-        let mut s = ProofState {
-            goals: vec![
-                goal(Term::Const("true".into())),
-                goal(Term::Const("false".into())),
-            ],
-            ..Default::default()
-        };
+        let mut s = verdict::state_of(&["true", "false"]);
         let scala = b().to_input_format(&s).unwrap();
         assert!(scala.contains("goal0: Boolean = { true }"));
         assert!(scala.contains("goal1: Boolean = { false }"));
-        s.goals = vec![goal(Term::Hole("h".into()))];
+        s.goals[0].target = Term::Hole("h".into());
         assert!(b().to_input_format(&s).is_err());
     }
 }

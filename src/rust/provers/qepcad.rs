@@ -67,11 +67,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{verdict, ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// The line QEPCAD prints above its answer.
@@ -182,28 +180,14 @@ impl QepcadBackend {
                 "QEPCAD-B: the session text contains the answer marker"
             ));
         }
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn qepcad")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open qepcad stdin"))?;
-            stdin
-                .write_all(script.as_bytes())
-                .await
-                .context("Failed to write to qepcad stdin")?;
-        }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for qepcad")?;
-        let answer = self.parse_result(&String::from_utf8_lossy(&output.stdout));
-        verdict::confirmed("QEPCAD-B", &output, answer)
+        let output = tptp_output::run(
+            "QEPCAD-B",
+            &mut Command::new(&self.config.executable),
+            script,
+            self.config.timeout + 5,
+        )
+        .await?;
+        tptp_output::settle("QEPCAD-B", &output, |out| self.parse_result(out))
     }
 }
 

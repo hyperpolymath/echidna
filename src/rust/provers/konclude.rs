@@ -82,26 +82,8 @@ impl KoncludeBackend {
         ofn
     }
 
-    /// Read an entailment answer. Only a whole `Entailment: true` or
-    /// `Entailment: false` line counts. An inconsistent ontology entails
-    /// everything, so it is reported as an error, not as a proof; a consistent
-    /// one says nothing about the goal.
     fn parse_result(output: &str) -> Result<bool> {
-        let answer = |wanted: &str| {
-            output
-                .lines()
-                .any(|line| line.trim().eq_ignore_ascii_case(wanted))
-        };
-        if answer("entailment: false") {
-            Ok(false)
-        } else if answer("entailment: true") {
-            Ok(true)
-        } else {
-            Err(anyhow::anyhow!(
-                "Konclude output inconclusive: {}",
-                super::verdict::excerpt(output)
-            ))
-        }
+        super::verdict::entailment_verdict("Konclude", output)
     }
 }
 
@@ -270,23 +252,10 @@ mod tests {
 
     #[test]
     fn verdict_is_a_whole_entailment_line() {
-        for (proved, output) in [
-            (Some(true), "Entailment: true\n"),
-            (Some(false), "Entailment: false\n"),
-            (None, "Entailment: true for 0 of 3 axioms\n"),
-            (None, "it is not yet known whether the goal is entailed\n"),
-            // A real `Konclude consistency` line; about the premises only.
-            (
-                None,
-                "{info} 07:20:10:234 >> Ontology 'is entailed' is consistent.\n",
-            ),
-        ] {
-            assert_eq!(
-                KoncludeBackend::parse_result(output).ok(),
-                proved,
-                "{output}"
-            );
-        }
+        crate::provers::verdict::assert_verdicts(
+            KoncludeBackend::parse_result,
+            crate::provers::verdict::ENTAILMENT_CASES,
+        );
     }
 
     /// The reasoner is never given the goal, so there is no verdict.

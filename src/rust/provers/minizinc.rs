@@ -3,10 +3,9 @@
 #![allow(dead_code)]
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 pub struct MiniZincBackend {
     config: ProverConfig,
@@ -86,22 +85,16 @@ impl ProverBackend for MiniZincBackend {
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let (path, _guard) = verdict::source_file("MiniZinc", state, "minizinc_source", ".mzn")?;
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
+        verdict::check_file(
+            "MiniZinc",
             Command::new(&self.config.executable)
                 .arg("--solver")
                 .arg("gecode")
-                .arg(path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
+                .arg(path),
+            self.config.timeout + 5,
+            |out| self.parse_result(out),
         )
         .await
-        .context("MiniZinc timed out")?
-        .context("Failed to run MiniZinc")?;
-        let answer = self.parse_result(&String::from_utf8_lossy(&output.stdout));
-        verdict::confirmed("MiniZinc", &output, answer)
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)

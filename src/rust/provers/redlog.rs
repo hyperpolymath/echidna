@@ -64,7 +64,7 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{verdict, ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Redlog backend (REDUCE-CAS frontend for real algebra).
@@ -144,28 +144,14 @@ impl RedlogBackend {
     /// Decide a state that holds exactly one goal.
     async fn verify_goal(&self, state: &ProofState) -> Result<bool> {
         let script = self.to_redlog(state)?;
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn redcsl/redpsl")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open redcsl stdin"))?;
-            stdin
-                .write_all(script.as_bytes())
-                .await
-                .context("Failed to write Redlog script")?;
-        }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for redcsl/redpsl")?;
-        let answer = self.parse_result(&String::from_utf8_lossy(&output.stdout));
-        verdict::confirmed("Redlog", &output, answer)
+        let output = tptp_output::run(
+            "Redlog",
+            &mut Command::new(&self.config.executable),
+            &script,
+            self.config.timeout + 5,
+        )
+        .await?;
+        tptp_output::settle("Redlog", &output, |out| self.parse_result(out))
     }
 }
 

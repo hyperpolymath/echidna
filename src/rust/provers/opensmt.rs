@@ -18,7 +18,7 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
-use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
+use crate::core::{ProofState, Tactic, TacticResult};
 
 /// OpenSMT SMT solver backend
 pub struct OpenSmtBackend {
@@ -85,19 +85,7 @@ impl ProverBackend for OpenSmtBackend {
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let mut state = ProofState {
-            goals: vec![Goal {
-                id: "opensmt-file".to_string(),
-                target: Term::Const(content.to_string()),
-                hypotheses: vec![],
-            }],
-            ..ProofState::default()
-        };
-        state.metadata.insert(
-            "opensmt_source".to_string(),
-            serde_json::Value::String(content.to_string()),
-        );
-        Ok(state)
+        Ok(tptp_output::file_state("opensmt", content))
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -108,25 +96,15 @@ impl ProverBackend for OpenSmtBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = verdict::required_source("OpenSMT", state, "opensmt_source")?;
-
-        let file = tempfile::Builder::new()
-            .prefix("echidna_opensmt_")
-            .suffix(".smt2")
-            .tempfile()
-            .context("OpenSMT: creating the problem file")?;
-        tokio::fs::write(file.path(), source)
-            .await
-            .context("OpenSMT: writing the problem file")?;
-        let output = tptp_output::run(
+        tptp_output::check_source(
             "OpenSMT",
-            Command::new(&self.config.executable).arg(file.path()),
-            "",
+            &mut Command::new(&self.config.executable),
+            source,
+            ".smt2",
             self.config.timeout + 5,
+            |out| verdict::smtlib_verdict("OpenSMT", source, out),
         )
-        .await?;
-        tptp_output::settle("OpenSMT", &output, |out| {
-            verdict::smtlib_verdict("OpenSMT", source, out)
-        })
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -224,15 +202,7 @@ mod tests {
     #[test]
     fn verdict_every_answer_counts() {
         let backend = OpenSmtBackend::new(ProverConfig::default());
-        for (output, want) in [
-            ("unsat\nsat", Some(false)),
-            ("unknown", Some(false)),
-            // What OpenSMT 2.7.0 prints for `(assert (not zz))(assert false)`.
-            ("(error \"Unknown symbol `zz '\")\n\nunsat", None),
-            ("", None),
-        ] {
-            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
-        }
+        verdict::assert_verdicts(|out| backend.parse_result(out), verdict::SMTLIB_CASES);
     }
 
     /// Runs the real prover. `None` means the problem must be refused.
