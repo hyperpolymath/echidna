@@ -799,7 +799,7 @@ impl ProverDispatcher {
         };
         let content = content.as_str();
         let parsed = match parse_result {
-            Ok(s) if parsed_nothing(&s) && !content.trim().is_empty() => Err((
+            Ok(s) if parsed_nothing(&s) => Err((
                 ProverOutcome::InvalidInput {
                     reason: EMPTY_PARSE_REASON.to_string(),
                     location: None,

@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex};
 use tokio::fs;
 
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
+use crate::provers::outcome::{classify_anyhow_error, ProverOutcome};
+use crate::provers::smt_verdict::{conjoin, script_verdict, ScriptVerdict};
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
 
 /// CVC5 backend configuration
@@ -66,6 +68,72 @@ struct CVC5Process {
 }
 
 impl CVC5Backend {
+    /// Run the submitted script, or a query built from the state's goals when
+    /// there is none, and read its verdict.
+    async fn run_state(&self, state: &ProofState) -> Result<ScriptVerdict> {
+        // Prefer the original SMT-LIB source when parse_file / parse_string
+        // stashed it.  Skipping the Term IR round-trip is the only way to
+        // keep non-trivial CVC5 inputs intact.
+        let commands =
+            if let Some(source) = state.metadata.get("cvc5_source").and_then(|v| v.as_str()) {
+                source.to_string()
+            } else {
+                let mut s = String::new();
+                s.push_str("(set-logic ALL)\n");
+                for var in &state.context.variables {
+                    let ty = self.term_to_smtlib(&var.ty)?;
+                    s.push_str(&format!("(declare-const {} {})\n", var.name, ty));
+                }
+                let goals = state
+                    .goals
+                    .iter()
+                    .map(|g| self.term_to_smtlib(&g.target))
+                    .collect::<Result<Vec<_>>>()?;
+                if let Some(goals) = conjoin(&goals) {
+                    s.push_str(&format!("(assert (not {goals}))\n"));
+                }
+                s.push_str("(check-sat)\n");
+                s
+            };
+
+        let temp_file = std::env::temp_dir().join(format!(
+            "echidna_cvc5_verify_{}.smt2",
+            crate::ids::temp_token()
+        ));
+        fs::write(&temp_file, &commands)
+            .await
+            .context("Failed to write CVC5 temp file")?;
+
+        // Killed when dropped, so a run abandoned at the time limit does not
+        // keep a core busy.
+        let limit = self.config.base.timeout;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(limit),
+            tokio::process::Command::new(&self.config.base.executable)
+                .arg("--lang=smt2")
+                .arg(&temp_file)
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+
+        let _ = fs::remove_file(&temp_file).await;
+        let output = output
+            .map_err(|_| anyhow!("CVC5 execution timeout after {limit} seconds"))?
+            .context("Failed to run CVC5")?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let combined = format!("{}{}", stdout, stderr);
+            return Err(anyhow!("CVC5 failed: {}", combined.trim()));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(script_verdict(&commands, &stdout))
+    }
+
     pub fn new(config: ProverConfig) -> Self {
         CVC5Backend {
             config: CVC5Config {
@@ -614,59 +682,24 @@ impl ProverBackend for CVC5Backend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // Prefer the original SMT-LIB source when parse_file / parse_string
-        // stashed it.  Skipping the Term IR round-trip is the only way to
-        // keep non-trivial CVC5 inputs intact.
-        let commands =
-            if let Some(source) = state.metadata.get("cvc5_source").and_then(|v| v.as_str()) {
-                source.to_string()
-            } else {
-                if state.goals.is_empty() {
-                    return Ok(true);
-                }
-                let mut s = String::new();
-                s.push_str("(set-logic ALL)\n");
-                for var in &state.context.variables {
-                    let ty = self.term_to_smtlib(&var.ty)?;
-                    s.push_str(&format!("(declare-const {} {})\n", var.name, ty));
-                }
-                for goal in &state.goals {
-                    let smtlib = self.term_to_smtlib(&goal.target)?;
-                    s.push_str(&format!("(assert (not {}))\n", smtlib));
-                }
-                s.push_str("(check-sat)\n");
-                s
-            };
-
-        let temp_file = std::env::temp_dir().join(format!(
-            "echidna_cvc5_verify_{}.smt2",
-            crate::ids::temp_token()
-        ));
-        fs::write(&temp_file, commands)
-            .await
-            .context("Failed to write CVC5 temp file")?;
-
-        let output = Command::new(&self.config.base.executable)
-            .arg("--lang=smt2")
-            .arg(&temp_file)
-            .output()
-            .context("Failed to run CVC5")?;
-
-        let _ = fs::remove_file(&temp_file).await;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let combined = format!("{}{}", stdout, stderr);
-            return Err(anyhow!("CVC5 failed: {}", combined.trim()));
+        if state.goals.is_empty() && !state.metadata.contains_key("cvc5_source") {
+            return Ok(true);
         }
+        Ok(self.run_state(state).await? == ScriptVerdict::Discharged)
+    }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if stdout.contains("unsat") {
-            Ok(true)
-        } else {
-            Ok(false)
+    async fn check(&self, state: &ProofState) -> Result<ProverOutcome> {
+        let start = std::time::Instant::now();
+        let elapsed_ms = || start.elapsed().as_millis() as u64;
+        if state.goals.is_empty() && !state.metadata.contains_key("cvc5_source") {
+            return Ok(ProverOutcome::Proved {
+                elapsed_ms: elapsed_ms(),
+            });
         }
+        Ok(match self.run_state(state).await {
+            Ok(verdict) => verdict.into_outcome("CVC5", elapsed_ms()),
+            Err(e) => classify_anyhow_error(&e, self.config.base.timeout),
+        })
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -686,13 +719,24 @@ impl ProverBackend for CVC5Backend {
             output.push_str(&format!("(define-fun {} () {} {})\n", def.name, ty, body));
         }
         output.push('\n');
-        for goal in &state.goals {
-            let smtlib = self.term_to_smtlib(&goal.target)?;
-            output.push_str(&format!("; Goal: {}\n", goal.id));
-            output.push_str(&format!("(assert {})\n", smtlib));
+        // As in the Z3 backend: a parsed script's goals are its assertions,
+        // any other goal is a claim and is exported negated.
+        let goals = state
+            .goals
+            .iter()
+            .map(|g| self.term_to_smtlib(&g.target))
+            .collect::<Result<Vec<_>>>()?;
+        if state.metadata.contains_key("cvc5_source") {
+            for (goal, smtlib) in state.goals.iter().zip(&goals) {
+                output.push_str(&format!("; Goal: {}\n", goal.id));
+                output.push_str(&format!("(assert {})\n", smtlib));
+            }
+        } else if let Some(goals) = conjoin(&goals) {
+            output.push_str("; Negation of the goals: unsat means they hold\n");
+            output.push_str(&format!("(assert (not {goals}))\n"));
         }
         output.push_str("\n(check-sat)\n");
-        if self.config.produce_models {
+        if self.config.produce_models && state.metadata.contains_key("cvc5_source") {
             output.push_str("(get-model)\n");
         }
         output.push_str("(exit)\n");
