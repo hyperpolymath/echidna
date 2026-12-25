@@ -121,7 +121,7 @@ impl CVC5Backend {
         let _ = fs::remove_file(&temp_file).await;
         let output = output
             .map_err(|_| anyhow!("CVC5 execution timeout after {limit} seconds"))?
-            .context("Failed to run CVC5")?;
+            .context("Failed to spawn CVC5")?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
