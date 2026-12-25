@@ -13,6 +13,7 @@
 //! - Large formalized mathematics library
 //! - Backward-style proof construction
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -1427,6 +1428,7 @@ impl Hol4Backend {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .context("Failed to start HOL4")?;
 
@@ -2167,7 +2169,7 @@ impl ProverBackend for Hol4Backend {
 
         let output = Command::new(&hol4_path)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get HOL4 version")?;
 
@@ -2327,19 +2329,8 @@ impl ProverBackend for Hol4Backend {
             Some(path) => std::path::absolute(path)?.parent().map(PathBuf::from),
             None => None,
         };
-        let mut child = cmd
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Failed to invoke HOL4")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let commands = check_commands(&input, origin.as_deref(), &token);
-            // A prover that exits early closes the pipe; its output says why.
-            let _ = stdin.write_all(commands.as_bytes()).await;
-        }
-        let output = child.wait_with_output().await?;
+        let commands = check_commands(&input, origin.as_deref(), &token);
+        let output = super::process::run("HOL4", &mut cmd, &commands, self.config.timeout).await?;
         verdict::require_success("HOL4", &output)?;
         script_verdict(&String::from_utf8_lossy(&output.stdout), &token)
     }

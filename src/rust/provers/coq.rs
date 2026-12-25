@@ -8,6 +8,7 @@
 //! Integrates with Coq via SerAPI (sertop) for programmatic interaction.
 //! Supports parsing .v files, executing tactics, and proof verification.
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -229,7 +230,10 @@ impl CoqBackend {
             cmd.arg(arg);
         }
 
-        let process = cmd.spawn().context("Failed to start sertop process")?;
+        let process = cmd
+            .kill_on_drop(true)
+            .spawn()
+            .context("Failed to start sertop process")?;
 
         Ok(CoqSession {
             process,
@@ -872,7 +876,7 @@ impl ProverBackend for CoqBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(self.coqc())
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get Coq version")?;
 
@@ -1013,7 +1017,7 @@ impl ProverBackend for CoqBackend {
             let output = Command::new(self.coqc())
                 .args(&self.config.args)
                 .arg(path)
-                .output()
+                .output_within(self.config.timeout)
                 .await
                 .context("Failed to run coqc")?;
             return Ok(output.status.success());
@@ -1035,7 +1039,7 @@ impl ProverBackend for CoqBackend {
             let output = Command::new(self.coqc())
                 .args(&self.config.args)
                 .arg(&temp_file)
-                .output()
+                .output_within(self.config.timeout)
                 .await
                 .context("Failed to run coqc")?;
             let _ = tokio::fs::remove_file(&temp_file).await;
@@ -1066,7 +1070,7 @@ impl ProverBackend for CoqBackend {
         let output = Command::new(self.coqc())
             .args(&self.config.args)
             .arg(&temp_file)
-            .output()
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run coqc")?;
         let _ = tokio::fs::remove_file(&temp_file).await;

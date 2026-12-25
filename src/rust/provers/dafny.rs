@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Dafny auto-active verification backend
 #![allow(dead_code)]
+use super::process::{version_limit, OutputWithin};
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
@@ -81,6 +82,7 @@ impl DafnyBackend {
                 .arg(path)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .output(),
         )
         .await
@@ -175,74 +177,6 @@ pub(super) fn verifier_summary(tool: &str, output: &str) -> Result<bool> {
     }
 }
 
-/// Dafny `source` without its comments, as far as that is certain. A quote in
-/// what looks like a comment may mean that it is a string instead, so from
-/// there on the text is kept: that can refuse a file, never hide code.
-fn without_comments(source: &str) -> String {
-    let mut code = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(start) = rest.find("//").into_iter().chain(rest.find("/*")).min() {
-        code.push_str(&rest[..start]);
-        rest = &rest[start..];
-        let end = if rest.starts_with("//") {
-            Some(rest.find('\n').unwrap_or(rest.len()))
-        } else {
-            block_comment_end(rest)
-        };
-        match end {
-            Some(end) if !rest[..end].contains('"') => rest = &rest[end..],
-            _ => break,
-        }
-        code.push(' ');
-    }
-    code + rest
-}
-
-/// Where the block comment that `text` starts with ends. They nest.
-fn block_comment_end(text: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut at = 0;
-    while let Some(next) = text[at..]
-        .find("/*")
-        .into_iter()
-        .chain(text[at..].find("*/"))
-        .min()
-    {
-        at += next;
-        if text[at..].starts_with("/*") {
-            depth += 1;
-        } else {
-            depth -= 1;
-        }
-        at += 2;
-        if depth == 0 {
-            return Some(at);
-        }
-    }
-    None
-}
-
-/// The first construct in Dafny `source` that makes the verifier take a claim
-/// on trust: `assume`, `expect` (checked only when the program runs) or an
-/// `{:axiom}` attribute. Dafny 4.11 proves `ensures false` with any of them,
-/// prints "0 errors" and exits 0, and the axiom tracker has no Dafny rules.
-fn dafny_assumption(source: &str) -> Option<&'static str> {
-    let code = without_comments(source);
-    let words: Vec<&str> = code
-        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '\'' | '?')))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let attribute = code.split(':').skip(1).any(|rest| {
-        rest.trim_start()
-            .strip_prefix("axiom")
-            .is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
-    });
-    if attribute {
-        return Some("{:axiom}");
-    }
-    ["assume", "expect"].into_iter().find(|k| words.contains(k))
-}
-
 #[async_trait]
 impl ProverBackend for DafnyBackend {
     fn kind(&self) -> ProverKind {
@@ -251,7 +185,7 @@ impl ProverBackend for DafnyBackend {
     async fn version(&self) -> Result<String> {
         let o = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await?;
         Ok(String::from_utf8_lossy(&o.stdout)
             .lines()
@@ -312,8 +246,7 @@ impl ProverBackend for DafnyBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         if state.metadata.contains_key("dafny_source") {
             let source = verdict::required_source("Dafny", state, "dafny_source")?;
-            if let Some(construct) = dafny_assumption(source) {
-                tracing::warn!(construct, "Dafny source assumes a claim; not a proof");
+            if verdict::assumes_a_claim(ProverKind::Dafny, source) {
                 return Ok(false);
             }
         }
@@ -584,7 +517,7 @@ mod tests {
         for (source, proved) in [
             ("lemma L() ensures false { assume {:axiom} false; }", false),
             ("lemma {:axiom} L() ensures false", false),
-            ("lemma { : axiom} L() ensures false", false),
+            ("lemma {:\naxiom} L() ensures false", false),
             ("method M() ensures false { expect false; }", false),
             ("const s := \"// \"; method M() { assume false; }", false),
             (

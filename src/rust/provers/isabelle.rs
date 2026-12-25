@@ -15,6 +15,7 @@
 //! - Support for apply-style and Isar proofs
 //! - Term conversion between HOL and universal representation
 
+use super::process::{version_limit, OutputWithin};
 use crate::core::{Context, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term, Theorem};
 use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
@@ -373,7 +374,10 @@ impl PideServer {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().context("Failed to start Isabelle server")?;
+        let mut child = cmd
+            .kill_on_drop(true)
+            .spawn()
+            .context("Failed to start Isabelle server")?;
         if let Some(stdout) = child.stdout.take() {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
@@ -485,7 +489,7 @@ impl ProverBackend for IsabelleBackend {
     async fn version(&self) -> Result<String> {
         let output = tokio::process::Command::new(&self.config.executable)
             .arg("version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get Isabelle version")?;
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -722,7 +726,10 @@ impl ProverBackend for IsabelleBackend {
             .arg("document=false")
             .arg("-o")
             .arg("browser_info=false");
-        let output = cmd.output().await.context("Failed to run Isabelle build")?;
+        let output = cmd
+            .output_within(self.config.timeout)
+            .await
+            .context("Failed to run Isabelle build")?;
 
         let success = output.status.success();
         if !success {

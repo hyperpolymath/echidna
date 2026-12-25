@@ -52,6 +52,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -140,7 +141,7 @@ impl ProverBackend for MetTeL2Backend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("-version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run mettel2 -version")?;
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -204,7 +205,7 @@ impl ProverBackend for MetTeL2Backend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let logic = self.logic_name(state);
         for goal in &verdict::single_goal_states("MetTeL2", state)? {
-            let output = tptp_output::run(
+            let output = super::process::run(
                 "MetTeL2",
                 Command::new(&self.config.executable)
                     .arg("-logic")

@@ -33,11 +33,10 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
@@ -427,7 +426,7 @@ impl ProverBackend for KeyBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to execute KeY — is it installed and on PATH?")?;
 
@@ -584,26 +583,15 @@ impl ProverBackend for KeyBackend {
                             ));
                         }
                         let input = self.to_key_format(state)?;
-                        let mut child = Command::new(&self.config.executable)
-                            .args(["--auto", "--script"])
-                            .arg(&tactic_str)
-                            .stdin(Stdio::piped())
-                            .stdout(Stdio::piped())
-                            .stderr(Stdio::piped())
-                            .spawn()
-                            .context("Failed to spawn KeY for tactic application")?;
-
-                        if let Some(mut stdin) = child.stdin.take() {
-                            stdin.write_all(input.as_bytes()).await?;
-                            drop(stdin);
-                        }
-
-                        let output = tokio::time::timeout(
-                            tokio::time::Duration::from_secs(self.config.timeout + 5),
-                            child.wait_with_output(),
+                        let output = super::process::run(
+                            "KeY",
+                            Command::new(&self.config.executable)
+                                .args(["--auto", "--script"])
+                                .arg(&tactic_str),
+                            &input,
+                            self.config.timeout + 5,
                         )
-                        .await
-                        .context("KeY tactic application timed out")??;
+                        .await?;
 
                         let combined = format!(
                             "{}\n{}",

@@ -9,6 +9,7 @@
 //! Vendor: www.mercurylang.org / github.com/Mercury-Language/mercury
 
 #![allow(dead_code)]
+use super::process::{version_limit, OutputWithin};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
@@ -39,7 +40,11 @@ impl ProverBackend for MercuryBackend {
         ProverKind::Mercury
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("--version").output().await {
+        match Command::new(self.binary())
+            .arg("--version")
+            .output_within(version_limit(self.config.timeout))
+            .await
+        {
             Ok(o) if o.status.success() => {
                 Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
             },
@@ -93,7 +98,7 @@ impl ProverBackend for MercuryBackend {
         for a in &self.config.args {
             cmd.arg(a);
         }
-        match cmd.output().await {
+        match cmd.output_within(self.config.timeout).await {
             Ok(o) if o.status.success() => Ok(true),
             Ok(_) => Ok(false),
             Err(e) => Err(anyhow!("Mercury: binary not runnable: {}", e)),

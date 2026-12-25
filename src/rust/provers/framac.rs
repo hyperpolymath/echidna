@@ -21,6 +21,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -467,6 +468,7 @@ impl FramaCBackend {
                 .arg(path)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .output(),
         )
         .await
@@ -510,7 +512,7 @@ impl ProverBackend for FramaCBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("-version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run frama-c -version")?;
 
@@ -672,6 +674,12 @@ impl ProverBackend for FramaCBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        if state.metadata.contains_key("framac_source") {
+            let source = verdict::required_source("Frama-C", state, "framac_source")?;
+            if verdict::assumes_a_claim(ProverKind::FramaC, source) {
+                return Ok(false);
+            }
+        }
         // Read WP prover from metadata (may have been changed via tactic)
         let wp_prover = state
             .metadata

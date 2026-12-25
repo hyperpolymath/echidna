@@ -12,6 +12,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -20,7 +21,6 @@ use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
-use crate::verification::axiom_tracker::{AxiomTracker, DangerLevel};
 
 /// Cubical Agda proof assistant backend
 pub struct CubicalAgdaBackend {
@@ -56,7 +56,7 @@ impl ProverBackend for CubicalAgdaBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get Cubical Agda version")?;
 
@@ -94,14 +94,7 @@ impl ProverBackend for CubicalAgdaBackend {
             tracing::warn!(construct, "Cubical Agda source is not checked in full");
             return Ok(false);
         }
-        // The axiom tracker has no rules for this prover kind, so what it rates
-        // `Warning` or worse for Agda (`postulate`) is refused here.
-        if let Some(usage) = AxiomTracker::new()
-            .scan(ProverKind::Agda, source)
-            .into_iter()
-            .find(|u| u.danger_level >= DangerLevel::Warning)
-        {
-            tracing::warn!(construct = %usage.construct, "Cubical Agda source assumes a claim");
+        if super::verdict::assumes_a_claim(ProverKind::CubicalAgda, source) {
             return Ok(false);
         }
         // Agda wants the file name to match the top-level module name.
@@ -122,7 +115,7 @@ impl ProverBackend for CubicalAgdaBackend {
             .arg(&file)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run Cubical Agda")?;
         Ok(output.status.success() && self.parse_result(&super::verdict::combined(&output))?)

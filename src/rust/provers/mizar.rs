@@ -16,6 +16,7 @@
 //! - Multi-phase verification (accommodation, analyzer)
 //! - Extensive library of formalized mathematics
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -98,7 +99,7 @@ impl MizarBackend {
             .env("MIZFILES", &self.mml_path)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run mizf")?;
 
@@ -137,7 +138,7 @@ impl MizarBackend {
             .env("MIZFILES", &self.mml_path)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run verifier")?;
 
@@ -412,7 +413,7 @@ impl ProverBackend for MizarBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get Mizar version")?;
 

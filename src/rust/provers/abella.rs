@@ -25,6 +25,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -80,7 +81,10 @@ impl ProverBackend for AbellaBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
+        let output = Command::new(self.binary())
+            .arg("--version")
+            .output_within(version_limit(self.config.timeout))
+            .await;
         match output {
             Ok(out) if out.status.success() => {
                 Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -148,7 +152,7 @@ impl ProverBackend for AbellaBackend {
             cmd.arg(arg);
         }
 
-        match cmd.output().await {
+        match cmd.output_within(self.config.timeout).await {
             Ok(out) if out.status.success() => Ok(proof_completed(&super::verdict::combined(&out))),
             Ok(out) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);

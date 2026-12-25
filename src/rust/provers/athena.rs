@@ -7,6 +7,7 @@
 //! Vendor: github.com/AthenaFL/athena
 
 #![allow(dead_code)]
+use super::process::{version_limit, OutputWithin};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
@@ -61,7 +62,11 @@ impl ProverBackend for AthenaBackend {
         ProverKind::Athena
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("--version").output().await {
+        match Command::new(self.binary())
+            .arg("--version")
+            .output_within(version_limit(self.config.timeout))
+            .await
+        {
             Ok(o) if o.status.success() => {
                 Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
             },
@@ -120,7 +125,7 @@ impl ProverBackend for AthenaBackend {
         for a in &self.config.args {
             cmd.arg(a);
         }
-        match cmd.output().await {
+        match cmd.output_within(self.config.timeout).await {
             Ok(o) => Ok(o.status.success() && proves_a_theorem(&super::verdict::combined(&o))),
             Err(e) => Err(anyhow!("Athena: binary not runnable: {}", e)),
         }

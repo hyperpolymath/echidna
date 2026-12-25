@@ -27,6 +27,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -72,7 +73,10 @@ impl ProverBackend for Lean3Backend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
+        let output = Command::new(self.binary())
+            .arg("--version")
+            .output_within(version_limit(self.config.timeout))
+            .await;
         match output {
             Ok(out) if out.status.success() => {
                 Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -144,7 +148,7 @@ impl ProverBackend for Lean3Backend {
             cmd.arg(arg);
         }
 
-        match cmd.output().await {
+        match cmd.output_within(self.config.timeout).await {
             // Lean 3 exits 0 on a `sorry` and only warns about it.
             Ok(out) if out.status.success() => Ok(!reports_sorry(&super::verdict::combined(&out))),
             Ok(out) => {

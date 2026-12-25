@@ -97,6 +97,7 @@ pub mod ortools;
 pub mod princess;
 pub mod prism;
 pub mod prob;
+pub(crate) mod process;
 pub mod prover9;
 pub mod proverif;
 pub mod pvs;

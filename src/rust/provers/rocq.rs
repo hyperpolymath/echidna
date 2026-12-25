@@ -12,6 +12,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -63,7 +64,7 @@ impl ProverBackend for RocqBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get Rocq version")?;
 
@@ -115,7 +116,7 @@ impl ProverBackend for RocqBackend {
             .arg(&input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run Rocq")?;
         self.parse_result(output.status.success(), &super::verdict::combined(&output))
@@ -212,7 +213,7 @@ impl ProverBackend for RocqBackend {
             .arg(temp_path)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .output_within(self.config.timeout)
             .await;
 
         match output {

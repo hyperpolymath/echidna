@@ -14,6 +14,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -48,7 +49,10 @@ impl ProverBackend for BoogieBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("/version").output().await;
+        let output = Command::new(self.binary())
+            .arg("/version")
+            .output_within(version_limit(self.config.timeout))
+            .await;
         match output {
             Ok(out) if out.status.success() => {
                 Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -91,6 +95,9 @@ impl ProverBackend for BoogieBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = verdict::required_source("Boogie", state, "boogie_source")?;
+        if verdict::assumes_a_claim(ProverKind::Boogie, source) {
+            return Ok(false);
+        }
         let tmp_dir = tempfile::Builder::new()
             .prefix("echidna-boogie-")
             .tempdir()
@@ -107,7 +114,7 @@ impl ProverBackend for BoogieBackend {
             cmd.arg(arg);
         }
         let output = cmd
-            .output()
+            .output_within(self.config.timeout)
             .await
             .map_err(|e| anyhow!("Boogie: binary not runnable: {}", e))?;
         // Boogie exits 0 after a failed verification and after a parse

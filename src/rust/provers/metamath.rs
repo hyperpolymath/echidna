@@ -130,7 +130,6 @@ impl MetamathBackend {
 
     /// Run `verify proof *` over the database at `path`.
     async fn verify_database(&self, path: &std::path::Path) -> Result<bool> {
-        use tokio::io::AsyncWriteExt;
         use tokio::process::Command;
 
         let name = path.display().to_string();
@@ -139,18 +138,13 @@ impl MetamathBackend {
                 "Metamath: the path {name:?} cannot be quoted in a command"
             ));
         }
-        let mut child = Command::new(&self.config.executable)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .context("Failed to spawn metamath")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let script = format!("read \"{name}\"\nverify proof *\nexit\n");
-            // A prover that exits early closes the pipe; its output says why.
-            let _ = stdin.write_all(script.as_bytes()).await;
-        }
-        let output = child.wait_with_output().await?;
+        let output = super::process::run(
+            "Metamath",
+            &mut Command::new(&self.config.executable),
+            &format!("read \"{name}\"\nverify proof *\nexit\n"),
+            self.config.timeout,
+        )
+        .await?;
         verdict::require_success("Metamath", &output)?;
         self.parse_result(&verdict::combined(&output))
     }

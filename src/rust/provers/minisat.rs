@@ -15,6 +15,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -140,7 +141,7 @@ impl ProverBackend for MiniSatBackend {
         // MiniSat prints version when invoked with --help or no arguments
         let output = Command::new(&self.config.executable)
             .arg("--help")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run minisat --help")?;
 
@@ -278,6 +279,7 @@ impl ProverBackend for MiniSatBackend {
                 .arg(&output_file)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .output(),
         )
         .await

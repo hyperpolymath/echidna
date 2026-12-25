@@ -12,11 +12,10 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -118,7 +117,7 @@ impl ProverBackend for KissatBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run kissat --version")?;
 
@@ -245,28 +244,13 @@ impl ProverBackend for KissatBackend {
 
         // Kissat reads from stdin when given - as filename, or from a file
         // We pipe via stdin for simplicity
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Kissat process")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(dimacs.as_bytes())
-                .await
-                .context("Failed to write DIMACS to Kissat stdin")?;
-            stdin.flush().await?;
-            drop(stdin);
-        }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            child.wait_with_output(),
+        let output = super::process::run(
+            "Kissat",
+            &mut Command::new(&self.config.executable),
+            &dimacs,
+            self.config.timeout,
         )
-        .await
-        .map_err(|_| anyhow!("Kissat timed out after {} seconds", self.config.timeout))??;
+        .await?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         super::dimacs::verdict("Kissat", &stdout, &output, Self::parse_sat_result)

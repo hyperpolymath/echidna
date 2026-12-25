@@ -13,6 +13,7 @@
 //! - Type Correctness Conditions (TCCs) generation
 //! - Decision procedures integration (Yices, Z3)
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -1825,6 +1826,7 @@ impl PVSBackend {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .context("Failed to start PVS")?;
 
@@ -2751,7 +2753,7 @@ impl ProverBackend for PVSBackend {
 
         let output = Command::new(&pvs_path)
             .arg("-version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get PVS version")?;
 
@@ -2934,7 +2936,7 @@ impl ProverBackend for PVSBackend {
             .arg(summaries.path())
             .arg(path)
             .stdin(std::process::Stdio::null())
-            .output()
+            .output_within(self.config.timeout)
             .await
             .with_context(|| format!("Failed to invoke PVS ({})", proveit.display()))?;
         // 142 is `proveit`'s status for "some formulas are not proved".

@@ -9,6 +9,7 @@
 //! elaborator reflection, and quantitative type theory (linear types).
 //! This module provides full integration with Idris 2's proof system.
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use nom::{
@@ -501,7 +502,7 @@ impl ProverBackend for Idris2Backend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get Idris 2 version")?;
 
@@ -775,7 +776,7 @@ impl ProverBackend for Idris2Backend {
             let output = cmd
                 .arg("--check")
                 .arg(p.file_name().map(std::path::Path::new).unwrap_or(p))
-                .output()
+                .output_within(self.config.timeout)
                 .await?;
             return Ok(output.status.success());
         }
@@ -789,7 +790,7 @@ impl ProverBackend for Idris2Backend {
                 .arg("--check")
                 .arg(&temp_file)
                 .current_dir(&temp_dir)
-                .output()
+                .output_within(self.config.timeout)
                 .await?;
             let _ = tokio::fs::remove_dir_all(&temp_dir).await;
             return Ok(output.status.success());

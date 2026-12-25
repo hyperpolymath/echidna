@@ -6,11 +6,11 @@
 //! Parses SZS (Standard Zero Substitution) status lines produced by TPTP-compliant
 //! provers including Leo-III, Satallax, Lash, agsyHOL, Vampire, E-Prover, etc.
 
+use super::process::run;
 use super::{verdict, ProverConfig};
 use crate::core::{Goal, ProofState, Term};
 use anyhow::{bail, Context, Result};
-use std::process::{Output, Stdio};
-use tokio::io::AsyncWriteExt;
+use std::process::Output;
 use tokio::process::Command;
 
 /// The SZS statuses a prover reported, in order.
@@ -140,37 +140,6 @@ pub(crate) fn problems(
         one_conjecture(prover, problem)?;
     }
     Ok(problems)
-}
-
-/// Run a prover to completion with `input` on its standard input, giving up
-/// after `timeout_secs`.
-pub(crate) async fn run(
-    prover: &str,
-    command: &mut Command,
-    input: &str,
-    timeout_secs: u64,
-) -> Result<Output> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("Failed to spawn {prover}"))?;
-    let stdin = child.stdin.take();
-    let feed = async {
-        if let Some(mut stdin) = stdin {
-            // A prover may answer without reading its whole input; its output
-            // then decides, not the broken pipe.
-            let _ = stdin.write_all(input.as_bytes()).await;
-        }
-    };
-    let (_, output) = tokio::time::timeout(tokio::time::Duration::from_secs(timeout_secs), async {
-        tokio::join!(feed, child.wait_with_output())
-    })
-    .await
-    .with_context(|| format!("{prover} timed out"))?;
-    output.with_context(|| format!("Failed to wait for {prover}"))
 }
 
 /// The verdict `parse` reads from a run's standard output. A proof counts only

@@ -11,6 +11,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -44,7 +45,10 @@ impl ProverBackend for Acl2sBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary()).arg("--version").output().await;
+        let output = Command::new(self.binary())
+            .arg("--version")
+            .output_within(version_limit(self.config.timeout))
+            .await;
         match output {
             Ok(out) if out.status.success() => {
                 Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -91,7 +95,7 @@ impl ProverBackend for Acl2sBackend {
         let source = super::verdict::required_source("ACL2s", state, "acl2s_source")?;
         let mut cmd = Command::new(self.binary());
         cmd.args(&self.config.args);
-        super::acl2::run_acl2_events("ACL2s", cmd, source).await
+        super::acl2::run_acl2_events("ACL2s", cmd, source, self.config.timeout).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

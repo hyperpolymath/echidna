@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! TLAPS (TLA+ Proof System) backend for distributed system verification
 #![allow(dead_code)]
+use super::process::{version_limit, OutputWithin};
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
@@ -141,7 +142,7 @@ impl ProverBackend for TLAPSBackend {
     async fn version(&self) -> Result<String> {
         let o = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await?;
         Ok(String::from_utf8_lossy(&o.stdout)
             .lines()

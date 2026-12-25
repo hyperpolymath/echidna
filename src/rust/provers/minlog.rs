@@ -3,11 +3,9 @@
 #![allow(dead_code)]
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 pub struct MinlogBackend {
     config: ProverConfig,
@@ -144,23 +142,8 @@ impl ProverBackend for MinlogBackend {
         {
             command.current_dir(dir);
         }
-        let mut child = command
-            .kill_on_drop(true)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Minlog")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(source.as_bytes()).await?;
-            drop(stdin);
-        }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
-        )
-        .await
-        .context("Minlog timed out")??;
+        let output =
+            super::process::run("Minlog", &mut command, source, self.config.timeout + 5).await?;
         super::verdict::require_success("Minlog", &output)?;
         self.parse_result(&format!(
             "{}\n{}",

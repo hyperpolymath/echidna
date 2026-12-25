@@ -8,6 +8,7 @@
 //! Agda is a Tier 1 prover in ECHIDNA with dependent type theory support.
 //! This module provides full integration with Agda's dependently-typed proof system.
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use nom::{
@@ -290,7 +291,7 @@ impl ProverBackend for AgdaBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get Agda version")?;
 
@@ -419,7 +420,7 @@ impl ProverBackend for AgdaBackend {
             let output = cmd
                 .args(self.verify_flags())
                 .arg(p.file_name().map(std::path::Path::new).unwrap_or(p))
-                .output()
+                .output_within(self.config.timeout)
                 .await?;
             return Ok(output.status.success());
         }
@@ -440,7 +441,7 @@ impl ProverBackend for AgdaBackend {
                 .current_dir(dir.path())
                 .args(self.verify_flags())
                 .arg(&file)
-                .output()
+                .output_within(self.config.timeout)
                 .await?;
             return Ok(output.status.success());
         }

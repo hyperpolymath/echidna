@@ -25,6 +25,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -423,7 +424,7 @@ impl ProverBackend for ProVerifBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--help")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run proverif --help (ProVerif has no --version flag)")?;
 
@@ -480,6 +481,7 @@ impl ProverBackend for ProVerifBackend {
                     .arg(path)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
+                    .kill_on_drop(true)
                     .output(),
             )
             .await
@@ -518,6 +520,7 @@ impl ProverBackend for ProVerifBackend {
                 .arg(&tmp_file)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
+                .kill_on_drop(true)
                 .output(),
         )
         .await

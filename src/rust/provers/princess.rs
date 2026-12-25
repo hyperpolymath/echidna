@@ -14,6 +14,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -80,7 +81,7 @@ impl ProverBackend for PrincessBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("-help")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run princess -help")?;
 
@@ -161,7 +162,7 @@ impl ProverBackend for PrincessBackend {
             tokio::fs::write(file.path(), problem)
                 .await
                 .context("Princess: writing the problem file")?;
-            let output = tptp_output::run(
+            let output = super::process::run(
                 "Princess",
                 Command::new(&self.config.executable)
                     .arg("-inputFormat=tptp")

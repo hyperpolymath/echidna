@@ -64,6 +64,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -180,7 +181,7 @@ impl QepcadBackend {
                 "QEPCAD-B: the session text contains the answer marker"
             ));
         }
-        let output = tptp_output::run(
+        let output = super::process::run(
             "QEPCAD-B",
             &mut Command::new(&self.config.executable),
             script,
@@ -200,7 +201,7 @@ impl ProverBackend for QepcadBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("-version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run qepcad -version")?;
         let stdout = String::from_utf8_lossy(&output.stdout);

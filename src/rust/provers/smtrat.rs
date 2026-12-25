@@ -12,6 +12,7 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -51,7 +52,7 @@ impl ProverBackend for SmtRatBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get SMT-RAT version")?;
 

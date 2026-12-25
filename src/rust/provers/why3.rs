@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Why3 multi-prover orchestration backend
 #![allow(dead_code)]
+use super::process::{version_limit, OutputWithin};
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::Result;
@@ -62,7 +63,7 @@ impl ProverBackend for Why3Backend {
     async fn version(&self) -> Result<String> {
         let o = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await?;
         Ok(String::from_utf8_lossy(&o.stdout)
             .lines()
@@ -113,6 +114,12 @@ impl ProverBackend for Why3Backend {
         Err(anyhow::anyhow!("Why3: use built-in transformations"))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        if state.metadata.contains_key("why3_source") {
+            let source = verdict::required_source("Why3", state, "why3_source")?;
+            if verdict::assumes_a_claim(ProverKind::Why3, source) {
+                return Ok(false);
+            }
+        }
         // A state built without a source is stated through the exporter.
         let mut state = state.clone();
         if !state.metadata.contains_key("why3_source") {

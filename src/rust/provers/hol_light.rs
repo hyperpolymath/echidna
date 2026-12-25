@@ -86,6 +86,7 @@ impl HolLightBackend {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .context("Failed to start OCaml for HOL Light")?;
 
@@ -158,24 +159,18 @@ impl HolLightBackend {
         let token = crate::ids::temp_token();
         fs::write(&input, checked_script(script, &token)).await?;
 
-        let mut child = Command::new(self.ocaml())
-            .current_dir(&hol_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Failed to start OCaml for HOL Light")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let commands = format!(
-                "#use \"{}\";;\nuse_file_raise_failure := true;;\n#use \"{}\";;\n",
-                hol_ml.display(),
-                input.display()
-            );
-            // A prover that exits early closes the pipe; its output says why.
-            let _ = stdin.write_all(commands.as_bytes()).await;
-        }
-        let output = child.wait_with_output().await?;
+        let commands = format!(
+            "#use \"{}\";;\nuse_file_raise_failure := true;;\n#use \"{}\";;\n",
+            hol_ml.display(),
+            input.display()
+        );
+        let output = super::process::run(
+            "HOL Light",
+            Command::new(self.ocaml()).current_dir(&hol_dir),
+            &commands,
+            self.config.timeout,
+        )
+        .await?;
         verdict::require_success("HOL Light", &output)?;
         script_verdict(&String::from_utf8_lossy(&output.stdout), &token)
     }

@@ -14,6 +14,7 @@
 //! Output reports SAFE / UNSAFE / ERROR per file.
 
 #![allow(dead_code)]
+use super::process::{version_limit, OutputWithin};
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
@@ -121,7 +122,7 @@ impl ProverBackend for LiquidHaskellBackend {
     async fn version(&self) -> Result<String> {
         let o = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await?;
         Ok(String::from_utf8_lossy(&o.stdout)
             .lines()
@@ -161,6 +162,12 @@ impl ProverBackend for LiquidHaskellBackend {
         ))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        if state.metadata.contains_key("haskell_source") {
+            let source = verdict::required_source("Liquid Haskell", state, "haskell_source")?;
+            if verdict::assumes_a_claim(ProverKind::LiquidHaskell, source) {
+                return Ok(false);
+            }
+        }
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             return self.run_file(std::path::Path::new(path)).await;
         }
