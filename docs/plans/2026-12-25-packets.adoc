@@ -77,8 +77,16 @@ PRs #596 and #597 both edit `dispatch.rs`, `cvc5.rs`, `dreal.rs`, `z3.rs` and
 * Spelling changes only: hyphens to underscores; `⊨*` to `SatAll`; `⊩` to `Entails`; `Dec C` to the sum of `C` and `C → Empty`. Module parameters became explicit arguments.
 * Rows that could move: the Lean leg of CMP-1 to CMP-5. No row was moved.
 * Still missing before any row moves: (1) the §2.2 correspondence review marked `RECONCILED` by someone other than the author; (2) a check on the pinned Lean `v4.13.0` (not installed here; not tested); (3) the file in the lakefile and run by CI, with a hosted run id; (4) a §8.5.1 receipt; (5) the Rocq leg (P02).
-* Next: the same for `Receipt.agda` (ten rows) and `ParallelSoundness.agda` (nine rows): not started.
+* Next: `ParallelSoundness.agda` (nine rows): not started.
 * Suits: Sonnet for items 2 to 4; item 1 is Jonathan's or a second reviewer's.
+
+=== P04b Lean leg for `Receipt.agda`: written, evidence still owed
+* On this branch: `proofs/lean/Receipt.lean` restates RCP-1 to RCP-10 over the same two-world model, proof-relevantly.
+* Run: `lean proofs/lean/Receipt.lean` with Lean 4.37.1: accepted, `#print axioms` reports no axioms for all ten. Control: "no receipt in the sharpened frame at any world" (false: one exists at `here`) is rejected.
+* Changes from the Agda, none weakening: implicit arguments under a binder (`∀ {w′}`, `∀ {frame φ w}`) are explicit; `Vec` and `All` are defined locally; `false_sample_rejected` is written with the recursor and marked `noncomputable`, because Lean's pattern-match compiler otherwise brought in `propext`, which the Agda does not use.
+* Rows that could move: the Lean leg of RCP-1 to RCP-10. No row was moved.
+* Still missing: the same five items as P04a.
+* Not started: `ParallelSoundness.agda` (PAR-1 to PAR-9), either prover; every Rocq leg.
 
 === P05 Exact hypervolume and non-dominated sorting in the Pareto module
 * Goal: `src/rust/verification/pareto.rs` has `compute`, `dominates`, `weighted_rank` and no hypervolume or rank layers (checked).
