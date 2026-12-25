@@ -22,7 +22,7 @@ proofs-coq:
         # library too; anything assumed outside it was added by this corpus.
         ctx="$(coqchk -silent -o -R "$(dirname "$f")" "" -norec "$(basename "$f" .v)" 2>&1 | tr -s ' \n' ' ')"
         axioms="$(sed -nE 's/.*\* Axioms: (.*) \* Constants\/Inductives relying on type-in-type: <none> .*fixpoints: <none> .*assumed: <none>.*/\1/p' <<<"$ctx")"
-        if [ -z "$axioms" ] || tr ' ' '\n' <<<"$axioms" | grep -qvE '^(<none>|Coq\..*)$'; then
+        if [ -z "$axioms" ] || tr ' ' '\n' <<<"$axioms" | grep -qvE '^(<none>|(Coq|Stdlib|Corelib)\..*)$'; then
             printf 'coqchk refused %s: %s\n' "$f" "$ctx" >&2
             exit 1
         fi
