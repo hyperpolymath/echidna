@@ -8,6 +8,71 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — an open Coq goal reported as proved, 2026-12-25
+
+* A proof state built in code or in the REPL, with a goal such as `+False+`,
+came back as proved: the Coq export left the goals out, and `+coqc+` accepts
+the empty file that remained. An open goal, or a state with no theorem, is now
+never proved, and the export states the goal, closed with `+Admitted+`.
+Concurrent runs also no longer share one temporary file.
+* The Z3 parser copied every earlier assertion at each `+(check-sat)+`: 4,000
+lines became 2,001,000 goals. Each assertion is now one goal.
+* The Dafny corpus reader finds a declaration that follows one with no body.
+* The PVS parser reads `+MEASURE m BY <<+`, operator parameters and
+`+x, y: T+` bindings.
+
+==== Changed — tests that could not fail, 2026-12-25
+
+* Tests that only printed, or accepted any answer, now assert the verdict.
+Eight ignored tests that need no prover binary run again.
+* `+ECHIDNA_REQUIRE_PROVERS=z3,cvc5+` makes a missing prover a failure in the
+tests that otherwise skip themselves.
+
+==== Fixed — `+/api/verify_raw+` had no time limit, 2026-12-25
+
+* A solver that never answered held the request for ever, and kept running
+after the client had gone. It now gets the dispatcher's time limit, and it and
+the processes it started are killed at the limit or when the request is
+dropped. The route answers `+valid: false+` and says so in `+message+`;
+`+/api/verify+`, which uses the route for SMT queries, answers `+TIMEOUT+`.
+
+==== Fixed — false SMT proofs through dispatch and the command line, 2026-12-25
+
+* `+echidna verify+` with a pinned Z3 reported "✓ Proof is valid", Trust
+Level 2, for `+(assert (> (+ x 1) x))+` with `+(assert (= x 7))+`, which Z3
+answers `+sat+`: only the first assertion was checked. An empty file was also
+valid. With CVC5, any output containing `+unsat+` counted, including
+`+(echo "unsat")+`, a model value, or an earlier query.
+* All SMT scripts now go through one reader, `+provers/smt_verdict.rs+`,
+moved from the server's raw route and tightened: as many answers as queries,
+all of them `+unsat+`, from a script with no command that can print an answer
+of its own.
+* *Changed meaning for Z3.* A script is a refutation: assert the negation of
+the claim, and `+unsat+` proves it. CVC5, the server and the live fixtures
+already read scripts this way; Z3 through dispatch read each assertion as a
+goal, so the same file could be proved by one solver and refused by the other.
+`+(assert (= x x))+` is therefore no longer a proof; `+(assert (not (= x x)))+`
+now is.
+* Several goals in one state are proved together, not one of them, in Z3, CVC5
+and dReal. Goals exported to SMT-LIB are exported negated.
+* CVC5 honours the time limit, and Z3, CVC5 and dReal processes are killed
+when a run is abandoned.
+* E Prover: the `+#+` status lines of E 3.0 are read; only `+%+` was.
+
+==== Fixed — proof suites that accepted unproved statements, 2026-12-25
+
+* `+just prove-spark+`, `+proofs-coq+`, `+proofs-lean+`, `+proofs-verif-lean+`,
+`+proofs-idris+`, `+proofs-verif-idris+`, `+proofs-mizar+` and
+`+verify-spark-crosscheck+` each exited 0 with a planted unproved statement or
+with nothing checked. Each now refuses it.
+* The Idris 2 proof validator (`+src/idris+`) reported `+Refl+` as a valid proof
+of `+0 = S(0)+`. It now checks the term against the goal.
+* `+src/ada/spark+` did not compile, so its SPARK contracts had never been
+checked, and `+--features spark+` could not link. Both work.
+* Repaired: Isabelle group theory and Mizar corpora (#280), four ACL2 files,
+`+src/zig+`, the Julia corpus loader and the Julia syntax test.
+* Results, and what was not run: `+docs/reports/proof-suites-2026-12-25.adoc+`.
+
 ==== Fixed — a comment before `+Admitted+`, and Isabelle `+quick_and_dirty+`, 2026-12-24
 
 * The axiom scan skipped every line that *started* with a comment opener.

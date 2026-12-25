@@ -116,6 +116,10 @@ typed-wasm = { path = "crates/typed_wasm", version = "0.1.0" }
 # `use crate::core::*` / `use crate::types::*` paths keep working.
 echidna-core = { path = "crates/echidna-core", version = "0.2.0" }
 
+# Safe process-group signals: a timed-out solver is stopped with its children.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["signal"] }
+
 [features]
 default = []
 chapel = []       # Enable Chapel parallel proof search (requires Zig FFI library)
@@ -162,3 +166,10 @@ exclude = [
     # The governance workflow builds this external checker in a nested checkout.
     ".standards-js/tools/js-runtimes",
 ]
+
+# The integrity gate hashes echidna's own binary with SHAKE3-512. Unoptimised,
+# that takes about 30 s per call for a debug binary of 290 MB, and the CLI
+# tests make several calls. Only the hash is optimised, so the rest of a debug
+# build stays debuggable.
+[profile.dev.package.tiny-keccak]
+opt-level = 3

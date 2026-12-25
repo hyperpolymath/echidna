@@ -631,6 +631,11 @@ impl ProverDispatcher {
         .await
     }
 
+    /// The time limit one solver run gets.
+    pub fn time_limit(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.config.timeout)
+    }
+
     /// The prover configuration the dispatcher uses when the caller gives
     /// none: defaults, with the dispatch timeout.
     fn base_config(&self) -> ProverConfig {
@@ -799,7 +804,7 @@ impl ProverDispatcher {
         };
         let content = content.as_str();
         let parsed = match parse_result {
-            Ok(s) if parsed_nothing(&s) && !content.trim().is_empty() => Err((
+            Ok(s) if parsed_nothing(&s) => Err((
                 ProverOutcome::InvalidInput {
                     reason: EMPTY_PARSE_REASON.to_string(),
                     location: None,
@@ -1040,6 +1045,17 @@ impl ProverDispatcher {
             )
             .await?;
 
+        // Cross-checking wants independent provers. A repeated prover, or the
+        // primary again, confirms nothing: it would count one solver twice and
+        // lift the trust level on its own word.
+        let mut distinct: Vec<ProverKind> = Vec::new();
+        for &p in additional_provers {
+            if p != primary_prover && !distinct.contains(&p) {
+                distinct.push(p);
+            }
+        }
+        let additional_provers = distinct.as_slice();
+
         if additional_provers.is_empty() {
             return Ok(primary_result);
         }
@@ -1091,9 +1107,27 @@ impl ProverDispatcher {
         )];
         let mut provers_used = vec![format!("{:?}", primary_prover)];
 
+        // A proof confirms only when the binary that gave it matched its pin,
+        // before and after the run. An unverified solver still takes part in
+        // arbitration, where it can only withhold a verdict; it cannot raise
+        // trust.
+        let mut confirming_count =
+            u32::from(primary_result.outcome.is_proved() && solver_integrity_ok);
+
         for &additional in available_cross_checkers.iter() {
-            match self.verify_proof(additional, content).await {
-                Ok(result) => {
+            let integrity = self.check_integrity(additional).await;
+            let run = self
+                .dispatch_checked_inner(
+                    additional,
+                    ProofSource::Content(content),
+                    None,
+                    integrity,
+                    self.base_config(),
+                )
+                .await;
+            match run {
+                Ok((result, integrity_ok)) => {
+                    confirming_count += u32::from(result.outcome.is_proved() && integrity_ok);
                     provers_used.push(format!("{:?}", additional));
                     attempts.push(ProverAttempt::new(
                         additional,
@@ -1112,8 +1146,6 @@ impl ProverDispatcher {
         let arbiter =
             ResultArbiter::new(self.config.arbitration_policy, self.config.timeout * 1000);
         let arbitration = arbiter.arbitrate(&attempts);
-
-        let confirming_count = attempts.iter().filter(|a| a.outcome.is_proved()).count() as u32;
 
         let elapsed = start.elapsed().as_millis() as u64;
 
@@ -1282,6 +1314,14 @@ impl ProverDispatcher {
                 let fallback_kind = Self::select_prover(content, None);
                 return self.verify_proof(fallback_kind, content).await;
             };
+
+            // Chapel counts a run that exits 0 as a win, and Z3 and CVC5 exit 0
+            // on `sat`. Its win picks the prover; the prover's own backend
+            // decides whether it is a proof.
+            let confirmed = self.verify_proof(winning_kind, content).await?;
+            if !confirmed.outcome.is_proved() {
+                return Ok(confirmed);
+            }
 
             let axiom_usages = if self.config.track_axioms {
                 Some(AxiomTracker::new().scan(winning_kind, content))
@@ -2322,6 +2362,22 @@ mod tests {
                 "{result:?}"
             );
             std::fs::remove_file(pinned.with_file_name("ran"))?;
+
+            // Exit code 0 is not a proof: a pinned z3 that answers `sat`.
+            let sat = fake(&root.join("sat"), "ran")?;
+            let script = std::fs::read_to_string(&sat)?.replace("echo unsat", "echo sat");
+            std::fs::write(&sat, script)?;
+            let mut answers_sat = manifest(IntegrityChecker::compute_shake3_512(&sat)?);
+            if let Some(entry) = answers_sat.solvers.get_mut("z3") {
+                entry.path = sat.display().to_string();
+            }
+            let result = ProverDispatcher::new()
+                .with_integrity_checker(IntegrityChecker::new(answers_sat))
+                .verify_proof_parallel(content)
+                .await?;
+            assert!(sat.with_file_name("ran").exists(), "{result:?}");
+            assert!(!result.verified, "{result:?}");
+            assert_eq!(result.outcome.status_str(), "NO_PROOF_FOUND", "{result:?}");
 
             // Tampered after pinning: Chapel leaves it out, and the
             // sequential fallback does not count either.

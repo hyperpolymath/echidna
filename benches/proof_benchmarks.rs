@@ -188,7 +188,7 @@ fn bench_trust_computation(c: &mut Criterion) {
     let mut group = c.benchmark_group("trust_computation");
     for (name, factors) in &scenarios {
         group.bench_function(*name, |b| {
-            b.iter(|| black_box(compute_trust_level(factors)))
+            b.iter(|| black_box(compute_trust_level(black_box(factors))))
         });
     }
     group.finish();
@@ -223,7 +223,7 @@ fn bench_axiom_scanning(c: &mut Criterion) {
     for (name, prover, content) in &test_contents {
         group.bench_function(*name, |b| {
             let tracker = AxiomTracker::new();
-            b.iter(|| black_box(tracker.scan(*prover, content)))
+            b.iter(|| black_box(tracker.scan(*prover, black_box(content))))
         });
     }
     group.finish();

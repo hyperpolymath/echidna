@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+// SPDX-FileCopyrightText: 2026 Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>
+= Zigzag receipt: echidna, 2026-12-25
+:toc:
+
+Receipt for the first zigzag run on echidna, in the schema of
+`3-practice/ZIGZAG-TESTING.adoc` §5.1 (standards). It carries **no grade**:
+§5.3 leaves that to the catalogue that owns it.
+
+The run is evidence for the routes, aspects and invariants named here, by
+sampling. It is not a proof, and it says nothing about any prover or route it
+does not name.
+
+== Departure from the policy: Rust, not Idris 2 and Elixir
+
+§3 prefers Idris 2 for the model and Elixir for the executor. This run uses
+neither. Echidna is a Rust program whose language policy does not list Elixir,
+so the executor is Rust with the `proptest` the repository already uses. The
+reference model is a Rust one inside the harness. **There is no Idris 2 model**;
+see <<correspondence>>.
+
+== 1. Revisions
+
+[cols="1,3"]
+|===
+| System and harness | `d51c12f380c89370aefd83b969ec3a5f1945ca27` (branch `claude/zigzag-harness`, which contains `claude/smt-verdicts`, #597, at `fdb388ad362b6dc3c6b0e3e05b4aeddaf1cb4778`; harness `tests/zigzag_test.rs`)
+| Unfixed system | `8d8e3afc78888541f3229d0b3162430f0828d7e5` (`main`), used for the "fails before the fix" column in <<defects>>
+| Model commit | none; the reference model is part of the harness
+| Policy read | standards `f568b4c64d5d05c669cec8b48f25e7d5f538db4a`
+| Method home read | zigzag-testing `dd0acd2c058c2b0d9b02b4c91dbe050f67678f69`
+| Tools | rustc 1.99.0 (repository pin), debug build; proptest 1.11.0; mawk 1.3.4; Linux x86_64, 4 cores
+| Real solvers, used only where named | Z3 4.8.12, cvc5 1.1.2 (Ubuntu packages)
+|===
+
+No checker image was used, so there is no digest.
+
+An earlier run of the same seeds, at `5909c5dbd1c6b97a820078ebc0c29d007bc76463`
+and before #597 was merged in, was also clean. This receipt replaces it.
+
+== 2. Aspect inventory
+
+Eleven aspects, read off the code. The owner is the module that must keep the
+invariant.
+
+[cols="1,2,4"]
+|===
+| Aspect | Owner | Invariant
+
+| Dispatch | `dispatch.rs`, `provers/` | The outcome is what the solver's answer means; `verified` holds exactly when it is proved and trusted enough
+| Integrity | `integrity/` | The gate passes exactly the binaries that match their pin
+| Trust | `verification/confidence.rs`, `echidna_core::trust` | The level follows from the evidence; a confirmation is a distinct prover with a verified binary
+| Axiom | `verification/axiom_tracker.rs` | A hazard in the source caps trust at Level 1 and is reported
+| Arbitration | `verification/result_arbiter.rs` | Conclusive disagreement is never a verdict; every attempt is in exactly one camp; nothing is proven that no prover proved
+| Health | `diagnostics/health.rs` | Counters equal the harness's own count of dispatches; three failures in a row take a prover out
+| Ranking | `gnn/guided_search.rs` | Orders only the premises given, scores in range; without a model, equals a fresh symbolic ranking
+| HttpApi | `server/` | HTTP verdicts equal the pipeline's; bad input is a 4xx; the server survives
+| Persistence | `corpus/` | What is saved is what loads, hazards included; a truncated file is refused
+| Concurrency | `dispatch.rs`, `server/` | Parallel requests lose no update and never swap answers
+| Process | `provers/`, `executor/` | Time limits hold; no solver outlives its request
+|===
+
+After every step the harness asserts Integrity, Health (dispatcher and server),
+HttpApi (alive), Persistence and Process again on real state. Dispatch, Trust,
+Axiom, Arbitration, Ranking and Concurrency leave no state of their own, so
+their clauses run on each result as it is produced.
+
+== 3. Route generation
+
+* Generator: `route(seed)` in `tests/zigzag_test.rs` (proptest, ChaCha, the
+  seed in the first eight bytes), at the harness commit above.
+* Seeds: 1 to 130. Route length: 30 to 60 steps.
+* 18 step kinds over four solvers (Z3, CVC5, dReal, Idris 2), three binary
+  states (pinned, tampered, missing) and seven behaviours.
+* Each route runs in its own child process, with its own `PATH` and `TMPDIR`,
+  an `echidna server` process, a pin manifest, and a corpus on disk.
+
+Replay, all routes or one:
+
+[source,bash]
+----
+ZIGZAG_SEED=1 ZIGZAG_ROUTES=130 ZIGZAG_JOBS=8 ZIGZAG_REPORT=/tmp/walk.json \
+  cargo test --test zigzag_test -- zigzag_random
+ZIGZAG_SEED=28 ZIGZAG_ROUTES=1 cargo test --test zigzag_test -- zigzag_random
+----
+
+Without these variables the test runs seeds 1 to 12, the regressions and the
+controls, in about five seconds. A failing route is shrunk and printed.
+
+== 4. Coverage
+
+Machine report: link:2026-12-25-echidna-walk.json[] (every count below).
+
+* **Result: 5,809 steps on 130 routes, no violation.** 93 more steps did not
+  apply in the state they met and are not counted.
+* Aspects: 11 of 11.
+* Step kinds: 18 of 18. Ordered pairs of step kinds: 321 of 324. Untested:
+  `Tamper -> CorpusTruncate`, `Remove -> KillServer`,
+  `CorpusTruncate -> RestartDispatcher`.
+* Aspect pairs, one step after the other: 55 of 55.
+* Aspect pairs inside **one** step, the stronger sense: 32 of 55.
+  Untested in this sense:
+** Arbitration with Axiom, Concurrency, HttpApi, Persistence, Ranking
+** Axiom with Concurrency, HttpApi, Persistence, Ranking
+** Persistence with Concurrency, Dispatch, Health, HttpApi, Integrity, Process, Trust
+** Ranking with Concurrency, Dispatch, Health, HttpApi, Integrity, Process, Trust
+
+== 5. Fault injection
+
+Counts are solvers a step asked for while in that state; one solver can be both
+tampered and lying.
+
+[cols="1,1,3,3"]
+|===
+| Fault | Met | Induced by | Asserted afterwards
+
+| Missing binary | 308 | file deleted | `SYSTEM_ERROR`, never verified; passes again once restored
+| Tampered binary | 361 | bytes appended | Level 1, not verified, and no raise in another prover's trust
+| Swapped while running | 79 | solver replaces its own file | same run is Level 1; gate then fails
+| Hangs | 84 | sleeps past a 2 s limit | `TIMEOUT` in time, process gone
+| Crashes | 174 | exit 139 | not proved; counted by health
+| Lies `unsat` always | 260 | pinned, dishonest | an honest prover that disagrees blocks the verdict
+| Lies, inverted | 180 | pinned, dishonest | same
+| Babbles | 125 | exit 0, an error mentioning "unsat" | never a proof
+| Model server failing, unloaded, lying | within 332 ranking steps | stand-in server | fallback equals a fresh ranking; no invented premise; scores in range
+| Server killed | 131 | process kill | restarts, health empty, answers again
+| Corpus truncated | 74 | last nine bytes cut | load refused; saving again repairs it
+| Malformed HTTP | 270 | four kinds | 4xx, server alive
+|===
+
+A single pinned solver that lies is believed at Level 2. That is what one
+unconfirmed prover means here, not a defect.
+
+== 6. Negative controls
+
+Each aspect was broken once on purpose, in the harness's view of the system or
+in real state. **All 11 were caught, each blamed on the aspect that was
+broken.** `zigzag_negative_controls_are_all_caught` fails if any is missed.
+
+[cols="1,3,1"]
+|===
+| Aspect | Break | Caught (seed, step)
+
+| Dispatch | `verified` ignores the minimum trust | 1, 12
+| Integrity | the gate passes every binary | 1, 5
+| Trust | level raised to 3 | 1, 0
+| Axiom | the hazard report is dropped | 1, 14
+| Arbitration | disagreement and review flag cleared | 1, 17
+| Health | one dispatch counted twice | 1, 0
+| Ranking | an invented premise ranked first | 1, 16
+| HttpApi | `success` inverted | 1, 18
+| Persistence | hazard flag edited in the file on disk | 2, 0
+| Concurrency | one parallel job silently lost | 1, 7
+| Process | a solver left running | 1, 0
+|===
+
+The defects below are controls of a stronger kind: real faults in the source,
+all caught.
+
+[#defects]
+== 7. Defects found
+
+=== Fixed here, and kept as regressions
+
+`tests/fixtures/zigzag/regressions.json` holds one shrunk route per row. All 15
+fail on the unfixed system, each blaming the aspect named, and pass on the
+fixed one.
+
+[cols="4,1,1"]
+|===
+| Defect | Aspect | First seed
+
+| **Z3 proved a set of goals on the first goal's word.** `{p or not p, q}` came back `PROVED`. Real Z3 on the unfixed system also reports `verified` | Dispatch | 5
+| **`/api/verify_raw` gave one client the answer to another client's problem**: every request in a process wrote the same temporary file | Concurrency | 2
+| A prover listed twice, or the primary listed again, confirmed itself and reached Level 3 | Trust | 5
+| A solver whose binary failed its pin still raised trust to Level 3 as a cross-checker | Trust | 6
+| CVC5: an error line containing "unsat" was a proof | Dispatch | 12
+| dReal: the same | Dispatch | 9
+| CVC5: the time limit was never applied, and the wait blocked a runtime thread | Process | 28
+| Z3: a timed-out solver kept running | Process | 15
+| dReal: the same | Process | 15
+| Corpus: every hazard flag (`sorry`, `believe_me`, ...) was lost on the octad JSONL round trip | Persistence | 2
+| Corpus: adapter-specific hazards (ACL2 `skip-proofs`, Dafny `assume`) were lost on the same trip | Persistence | 2
+| Ranking: an embedding was reused for a different statement under the same name | Ranking | 7
+| Ranking: a model-server score outside [0, 1] was used as given and outranked everything | Ranking | 7
+| CVC5: a missing binary was reported as a prover error, not a system error | Dispatch | 2
+| **Z3 read a script as its goals while CVC5 and dReal read it as a refutation**, so one text could be verified by one and refused by the other, and no cross-check of the two could agree on a proof | Dispatch | 1
+|===
+
+The last row was seen while modelling the backends, and first recorded as open;
+its seed is nominal. The repair is #597's: a script is a refutation everywhere,
+and `unsat` proves the claim. **That reading is an owner decision, put to the
+owner in #597.** The Z3, CVC5 and dReal fixes in this system are #597's too,
+except the missing-binary row. It found several of these defects independently.
+
+Seeds are those of the unshrunk route during development. Defects were fixed
+one after another, because the first violation ends a route, so on the unfixed
+system the same seed can stop earlier, at another defect.
+
+=== Open
+
+. **Many backends apply no time limit.** 52 backend files contain no timeout
+  call (a text count, not checked one by one; it includes the in-process
+  TypedWasm). Run for Idris 2 only: with `--timeout 1`, a solver that slept 7 s and exited 0 was reported
+  as proved after 7 s. One deadline in the dispatcher would cover them all.
+. **`/api/verify_raw` has no time limit.** Run: a solver that slept 7 s held the
+  request for 7 s.
+. Idris 2 cannot open a bare relative file name (`V.idr` fails, `./V.idr`
+  works): the empty parent directory is used as the working directory. Seen
+  outside the walk.
+. By reading only, not run: Alt-Ergo and SeaHorn also search their output for
+  "unsat" as a substring; eight backend files name a fixed file under `/tmp` and four more join a
+  fixed name to the temporary directory, the pattern behind the `verify_raw`
+  defect.
+. Behaviour worth a ruling, not called wrong: Idris 2 reports a crash as
+  `NO_PROOF_FOUND`; an honest `unknown` counts as a refutation in arbitration;
+  the raw HTTP routes do not feed prover health.
+
+[#correspondence]
+== 8. Correspondence
+
+* **No Idris 2 model exists, so there is no model-to-executor evidence of the
+  kind §5.1 asks for. This is the main gap in this receipt.**
+* What stands in for it: the harness computes the expected outcome, trust level
+  and health counters itself, from its own truth-table evaluation, and compares
+  them with echidna's on every applicable step.
+* Its health rules restate those in `record_prover_result`. A mistake shared by both
+  would not be seen.
+* The scripted decider agreed with real Z3 4.8.12 on 400 of 400 random
+  propositional problems (99 unsatisfiable). That check was run once by hand and
+  is not in the test.
+* The other behaviours are stand-ins. No real prover ran in the walk.
+
+== 9. Observation boundary
+
+No secrets are in scope. The observer is an HTTP client or a reader of the
+report.
+
+* The JSON report holds seeds, counts and violations; a violation quotes the
+  generated problem and temporary paths. Nothing in it comes from a user.
+* An HTTP client may learn the verdict on its own problem, the prover names and
+  the health counters. It must not learn about another client's problem. The
+  `verify_raw` defect broke exactly that, and the walk now checks it.
+* Residue channels, named and not measured: up to 1,024 characters of solver
+  stdout and stderr in `/api/verify_raw`; response time; and
+  `/api/diagnostics/health`, which shows any client how often others' proofs fail.
+
+== 10. Unknowns
+
+* Everything above is sampled. Nothing is exhaustive.
+* 23 aspect pairs are untested within one step, and three step orders (§4).
+* Four of echidna's many backends are modelled. The rest are untested here.
+* `INCONSISTENT_PREMISES` is no longer reachable from a submitted script, so the
+  arbiter's suspect-premises rule is not exercised by any route.
+* Not modelled: certificates (so Levels 4 and 5 are never reached), sandboxed
+  execution, sessions with a loaded proof, tactic application, Chapel, VeriSimDB,
+  the LLM advisor, the agent, gRPC, GraphQL, and Bayesian priors other than 0.5.
+* HTTP requests to a hanging solver are left out, because the server's limit is
+  300 s, or none on the raw route. Hangs and self-replacement are also left out
+  of the parallel steps, whose order is not fixed.
+* `verify_raw` interference depends on timing: a route finds it with high
+  probability, not certainty. On the unfixed system the regression failed each
+  of the three times it was run.
+* The 2 s solver limit could be missed by an honest scripted solver on a badly
+  overloaded machine. It was not seen here, including in three runs of the
+  default test with eight busy loops on the four cores.
+* Corpus files are written in place. A crash during the write is modelled only
+  as a file cut inside its last record; one cut exactly between octad lines
+  would load as a shorter corpus with no error.

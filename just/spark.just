@@ -8,10 +8,12 @@ build-spark-ada:
     gprbuild -P src/ada/spark/echidna_spark.gpr -j0
     @echo "SPARK library built at lib/spark/libechidna_spark.a"
 
-# Step 2: run GNATprove to formally verify the SPARK contracts
+# Step 2: run GNATprove to formally verify the SPARK contracts.
+# gnatprove exits 0 with unproved checks unless --checks-as-errors=on is given.
 prove-spark:
     gnatprove -P src/ada/spark/echidna_spark.gpr --level=2 \
-        --prover=z3,cvc5,altergo --timeout=30 --report=fail -j0
+        --prover=z3,cvc5,altergo --timeout=30 --report=fail \
+        --checks-as-errors=on -j0
     @echo "GNATprove: all SPARK contracts discharged"
 
 # Step 3: compile Zig bridge (links against libechidna_spark.a)

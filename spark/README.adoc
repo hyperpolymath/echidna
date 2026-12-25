@@ -27,7 +27,7 @@ gprbuild  --version
 [source,bash]
 ----
 cd spark/<module_name>
-gnatprove --mode=prove --level=1 -P <module_name>.gpr
+gnatprove --mode=prove --level=1 --checks-as-errors=on -P <module_name>.gpr
 ----
 
 Expected output for a clean proof:

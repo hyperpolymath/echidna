@@ -7,7 +7,7 @@
 use echidna::core::{Context, Goal, Hypothesis, ProofState, Term};
 use echidna::provers::{ProverConfig, ProverKind};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub mod assertions;
 pub mod generators;
@@ -186,7 +186,9 @@ pub fn proof_examples_dir(kind: ProverKind) -> PathBuf {
         _ => "unknown",
     };
 
-    PathBuf::from("/home/user/echidna/proofs").join(subdir)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("proofs")
+        .join(subdir)
 }
 
 /// Find all proof files for a prover
@@ -304,10 +306,23 @@ pub fn complex_term() -> Term {
     }
 }
 
-/// Check if a prover executable is available
+/// Whether a prover's executable is on PATH. A test that finds it missing
+/// skips itself, which looks like a pass, so a run that is meant to have a
+/// prover names its executable in `ECHIDNA_REQUIRE_PROVERS` (comma-separated,
+/// for example `z3,cvc5`): a named prover that is missing then fails.
 pub fn is_prover_available(kind: ProverKind) -> bool {
-    let config = test_prover_config(kind);
-    which::which(&config.executable).is_ok()
+    let executable = test_prover_config(kind).executable;
+    let found = which::which(&executable).is_ok();
+    let required = std::env::var("ECHIDNA_REQUIRE_PROVERS").unwrap_or_default();
+    assert!(
+        found
+            || !required
+                .split(',')
+                .any(|p| executable == Path::new(p.trim())),
+        "NOT RUN: {} is required by ECHIDNA_REQUIRE_PROVERS and is not on PATH",
+        executable.display()
+    );
+    found
 }
 
 /// Skip test if prover is not available

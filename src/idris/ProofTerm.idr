@@ -109,7 +109,7 @@ data Context : Type where
   Extend : Context -> String -> ProofTerm -> Context
 
 -- Look up variable type in context
-export
+public export
 lookup : Context -> String -> Maybe ProofTerm
 lookup Empty _ = Nothing
 lookup (Extend ctx name ty) target =
@@ -117,13 +117,14 @@ lookup (Extend ctx name ty) target =
     then Just ty
     else lookup ctx target
 
--- Example proof terms
-export
+-- Example goal, and a term that does NOT prove it: Refl cannot establish
+-- commutativity (Validator.rejectsExample checks the refusal).
+public export
 exampleGoal : ProofTerm
 exampleGoal = Forall "n" TyNat (Forall "m" TyNat
   (Eq (App (App (Var "plus") (Var "n")) (Var "m"))
       (App (App (Var "plus") (Var "m")) (Var "n"))))
 
-export
+public export
 exampleProof : ProofTerm
 exampleProof = Intro "n" (Intro "m" Refl)
