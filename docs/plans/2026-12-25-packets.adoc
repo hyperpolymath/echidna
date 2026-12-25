@@ -14,7 +14,7 @@ without reading the rest. Base: `main` at `8d8e3af`.
 |Work |Where |Absorbs
 
 |SMT verdicts: only `unsat` to every query is a proof (z3, cvc5, dreal, eprover, dispatch, server/verify)
-|PR #597, branch `claude/backend-verdicts`
+|PR #597, branch `claude/smt-verdicts`
 |part of TEST-NEEDS "/api/verify false positive"
 
 |Zigzag random-walk tests and the defects they found
@@ -45,30 +45,30 @@ PRs #596 and #597 both edit `dispatch.rs`, `cvc5.rs`, `dreal.rs`, `z3.rs` and
 * Goal: land #594, #595, #597, #596 without losing either side's change.
 * Files: the five Rust files named above.
 * Change: none to code. Write the proposed order for Jonathan: #594 and #595 first (no shared files), then #597, then rebase #596 onto it and keep #597's `smt_verdict.rs` as the one place that decides a verdict.
-* Command: `git fetch origin claude/backend-verdicts claude/zigzag-harness && git merge-tree --write-tree origin/claude/backend-verdicts origin/claude/zigzag-harness`
+* Command: `git fetch origin claude/smt-verdicts claude/zigzag-harness && git merge-tree --write-tree origin/claude/smt-verdicts origin/claude/zigzag-harness`
 * Done when: the command's conflicting files are listed, each with which side wins and why.
 * Do not touch: the branches themselves.
 * Depends on: nothing. Suits: Sonnet.
 
-=== P02 Rocq recheck of the Agda trust theorems (first module)
-* Goal: `docs/PROOF-STATUS.adoc` has 24 rows with Rocq `open` and Lean `open` (checked). `proofs/coq` has no file for any of them (checked). Start with `proofs/agda/TrustLattice.agda`.
-* Files: new `proofs/coq/TrustLattice.v`; the matching rows of `docs/PROOF-STATUS.adoc`.
-* Change: restate each exported theorem of the Agda module in Rocq and prove it. Same statement, no `Admitted`, no `Axiom`.
-* Command: `coqc proofs/coq/TrustLattice.v`, then `Print Assumptions` on each theorem.
-* Done when: it compiles, `Print Assumptions` says "Closed under the global context", and a deliberately wrong copy of one theorem is rejected.
-* Do not touch: the Agda source; the status vocabulary.
-* Depends on: nothing. Absorbs: #558 (Rocq leg, this repo's share). Suits: Opus.
+=== P02 Rocq recheck leg, `Composition.agda` (five theorems)
+* Goal: `docs/PROOF-STATUS.adoc` lists 24 theory theorems with Rocq `open` and Lean `open` (checked): ten in `meta-checker/src/Echidna/Receipt.agda`, five in `Composition.agda`, nine in `ParallelSoundness.agda`. Start with the smallest set: CMP-1 to CMP-5 (`cut`, `explosion`, `compose-realised`, `detector-cannot-miss`, `detector-must-flag`).
+* Files: one new Rocq file beside the existing recheck material (look under `verification/proofs/` and `meta-checker/` for the agreed place first); the CMP rows of `docs/PROOF-STATUS.adoc`.
+* Change: restate each of the five theorems in Rocq and prove it. Same statement, no `Admitted`, no `Axiom`.
+* Command: `coqc <file>`, then `Print Assumptions` on each theorem.
+* Done when: it compiles, `Print Assumptions` says "Closed under the global context", and a deliberately wrong copy of one theorem is rejected. A row moves off `open` only when the ledger's own rule is met: the kernel accepted it *and* its §2.2 correspondence is `RECONCILED`. A compiled file alone is not a witness.
+* Do not touch: the Agda source; the status vocabulary; claim ids.
+* Depends on: decision 4 below. Absorbs: #558 (this repo's share). Suits: Opus.
 
-=== P03 Lean recheck of the same module
-* As P02 with new `proofs/lean/TrustLattice.lean`, added to `lakefile.lean`.
-* Command: `lake build` for that one module; `#print axioms` on each theorem.
-* Done when: no `sorryAx` in any axiom list, and a wrong copy is rejected.
-* Depends on: P02 for the agreed statements. Absorbs: #558 (Lean leg). Suits: Opus.
+=== P03 Lean recheck leg, `Composition.agda`
+* As P02 in Lean. Note `proofs/lean/lean-toolchain` pins `v4.13.0` (checked); use that version.
+* Command: `lean <file>`; `#print axioms` on each theorem.
+* Done when: no axiom list contains `sorryAx`, and a wrong copy is rejected. Same ledger rule as P02.
+* Depends on: P02 for the agreed statements. Absorbs: #558. Suits: Opus.
 
-=== P04 Rocq and Lean rechecks, remaining modules
-* One packet per module, same recipe as P02 and P03: `AxiomMonotonicity`, `CertificateChain`, `DispatchOrdering`, `IdentityLaws`, `PortfolioConsistency`, `ProofComposition`, `SoundnessPreservation`.
-* Done when: each row in `docs/PROOF-STATUS.adoc` moves from `open` only with a compiled file behind it.
-* Depends on: P02, P03 as the pattern. Suits: Opus; `ProofComposition` and `SoundnessPreservation` may need deep reasoning.
+=== P04 Recheck legs for `Receipt.agda` (RCP-1 to RCP-10) and `ParallelSoundness.agda` (PAR-1 to PAR-9)
+* One packet per module and per prover, same recipe as P02 and P03.
+* Depends on: P02, P03 as the pattern. Suits: Opus; `ParallelSoundness` (the race protocol) needs deep reasoning.
+* Note: the files in `proofs/agda/` are fixtures, not ledger theorems (the ledger says so). A Lean recheck of one fixture, `proofs/lean/TrustLattice.lean`, is on this branch as a worked pattern. It moves no ledger row.
 
 === P05 Exact hypervolume and non-dominated sorting in the Pareto module
 * Goal: `src/rust/verification/pareto.rs` has `compute`, `dominates`, `weighted_rank` and no hypervolume or rank layers (checked).
