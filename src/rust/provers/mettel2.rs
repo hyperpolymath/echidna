@@ -55,11 +55,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// MetTeL2 backend (tableau generator for modal logics).
@@ -103,28 +101,32 @@ impl MetTeL2Backend {
 
     /// Parse MetTeL2 stdout to determine proof success.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let lower = output.to_ascii_lowercase();
-        if lower.contains("provable.") && !lower.contains("not provable") {
-            return Ok(true);
-        }
-        if lower.contains("not provable.") {
+        self.parse_answers(output, None)
+    }
+
+    /// Verdict of a run over `formulas` formulas, or over any number when that
+    /// is not known. The premises and the goal are separate formulas, so the
+    /// goal is proved only when every formula got its own `Provable.` line.
+    fn parse_answers(&self, output: &str, formulas: Option<usize>) -> Result<bool> {
+        let count = |answer: &str| {
+            output
+                .lines()
+                .filter(|line| line.trim().eq_ignore_ascii_case(answer))
+                .count()
+        };
+        if count("not provable.") > 0 {
             return Ok(false);
         }
-        if lower.contains("unknown.") {
-            return Err(anyhow::anyhow!(
-                "MetTeL2 tableau open (Unknown): {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ));
-        }
-        if lower.contains("error") || lower.contains("exception") {
-            return Err(anyhow::anyhow!(
-                "MetTeL2 error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ));
+        let provable = count("provable.");
+        let settled = provable > 0
+            && count("unknown.") == 0
+            && formulas.is_none_or(|expected| provable == expected);
+        if settled {
+            return Ok(true);
         }
         Err(anyhow::anyhow!(
             "MetTeL2 output inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
+            verdict::excerpt(output)
         ))
     }
 }
@@ -200,36 +202,26 @@ impl ProverBackend for MetTeL2Backend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let input = self.to_mettel(state)?;
         let logic = self.logic_name(state);
-        let mut child = Command::new(&self.config.executable)
-            .arg("-logic")
-            .arg(&logic)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn mettel2")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open mettel2 stdin"))?;
-            stdin
-                .write_all(input.as_bytes())
-                .await
-                .context("Failed to write to mettel2 stdin")?;
+        for goal in &verdict::single_goal_states("MetTeL2", state)? {
+            let output = tptp_output::run(
+                "MetTeL2",
+                Command::new(&self.config.executable)
+                    .arg("-logic")
+                    .arg(&logic),
+                &self.to_mettel(goal)?,
+                self.config.timeout + 5,
+            )
+            .await?;
+            let formulas = goal.context.axioms.len() + 1;
+            let proved = tptp_output::settle("MetTeL2", &output, |out| {
+                self.parse_answers(out, Some(formulas))
+            })?;
+            if !proved {
+                return Ok(false);
+            }
         }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for mettel2")?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        self.parse_result(&combined)
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -351,5 +343,36 @@ mod tests {
             .expect("parse_string failed");
         assert_eq!(state.context.axioms.len(), 2);
         assert_eq!(state.goals.len(), 1);
+    }
+
+    #[test]
+    fn verdict_whole_line() {
+        let backend = MetTeL2Backend::new(ProverConfig::default());
+        for (output, want) in [
+            // The answers this module documents; not checked against a real run.
+            ("Provable.", Some(true)),
+            ("Unprovable.", None),
+            ("Not provable.\nProvable.", Some(false)),
+            ("Provable.\nUnknown.", None),
+            ("Is it provable. or not?", None),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
+    }
+
+    #[test]
+    fn verdict_every_formula_needs_an_answer() {
+        let backend = MetTeL2Backend::new(ProverConfig::default());
+        assert!(backend
+            .parse_answers("Provable.\nProvable.", Some(2))
+            .unwrap());
+        assert!(backend.parse_answers("Provable.", Some(2)).is_err());
+    }
+
+    #[tokio::test]
+    async fn verdict_no_goal_is_not_a_proof() {
+        let backend = MetTeL2Backend::new(ProverConfig::default());
+        let error = backend.verify_proof(&ProofState::default()).await;
+        assert!(error.unwrap_err().to_string().contains("no goal"));
     }
 }

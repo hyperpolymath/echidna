@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// SPASS theorem prover backend
@@ -85,19 +85,72 @@ impl SPASSBackend {
 
     /// Parse SPASS output
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("Proof found")
-            || output.contains("proof found")
-            || output.contains("SPASS beiseite: Proof")
-        {
+        if verdict::has_line(output, "SPASS beiseite: Proof found.") {
             Ok(true)
-        } else if output.contains("Completion found") {
+        } else if verdict::has_line(output, "SPASS beiseite: Completion found.")
+            || verdict::has_line(output, "Completion found.")
+        {
             Ok(false)
         } else {
             Err(anyhow::anyhow!(
                 "SPASS inconclusive: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                verdict::excerpt(output)
             ))
         }
+    }
+}
+
+/// Refuse a DFG problem that does not state exactly one conjecture.
+///
+/// SPASS negates every conjecture and looks for a contradiction, so with two
+/// it answers "Proof found" as soon as one of them holds. With none it proves
+/// only that the axioms contradict each other. A clause problem states its
+/// conjecture as a `list_of_clauses(conjectures, ...)`.
+fn one_dfg_conjecture(problem: &str) -> Result<()> {
+    // Comments run from `%` to the end of the line; `{* ... *}` is free text.
+    let mut code = String::with_capacity(problem.len());
+    let mut rest = problem;
+    while let Some(at) = rest.find(['%', '{']) {
+        code.push_str(&rest[..at]);
+        let end = if rest[at..].starts_with('%') {
+            "\n"
+        } else {
+            "*}"
+        };
+        rest = rest[at..]
+            .find(end)
+            .map_or("", |n| &rest[at + n + end.len()..]);
+    }
+    code.push_str(rest);
+    code.retain(|c| !c.is_whitespace());
+
+    let conjectures: usize = code
+        .split("list_of_formulae(conjectures).")
+        .skip(1)
+        .map(|list| {
+            let list = list.split("end_of_list.").next().unwrap_or(list);
+            format!(".{list}").matches(".formula(").count()
+        })
+        .sum();
+    let clauses = code
+        .split("list_of_clauses(conjectures,")
+        .skip(1)
+        .any(|list| {
+            let list = list.split("end_of_list.").next().unwrap_or(list);
+            list.contains(".clause(")
+        });
+    if code.contains("list_of_special_formulae(conjectures") {
+        bail!("SPASS: special conjecture lists are not supported, so nothing was checked");
+    }
+    match (conjectures, clauses) {
+        (1, false) | (0, true) => Ok(()),
+        (0, false) => Err(anyhow::anyhow!(
+            "SPASS: the problem states no conjecture, so there is nothing to prove"
+        )),
+        _ => Err(anyhow::anyhow!(
+            "SPASS: the problem has several conjectures; a refutation would prove only one \
+             of them, so state them as one conjunction"
+        )),
     }
 }
 
@@ -206,43 +259,43 @@ impl ProverBackend for SPASSBackend {
         // SPASS rejects input on stdin — the upstream binary parses the
         // stdin stream as additional command-line flags — so we always
         // pass a file path as the final positional argument.
-        let path_to_check: PathBuf =
-            if let Some(p) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-                PathBuf::from(p)
-            } else {
-                let dfg_code = state
-                    .metadata
-                    .get("spass_source")
-                    .and_then(|v| v.as_str())
-                    .map(ToOwned::to_owned)
-                    .map(Ok)
-                    .unwrap_or_else(|| self.to_dfg(state))?;
-                let tmp = std::env::temp_dir()
-                    .join(format!("echidna_spass_{}.dfg", crate::ids::temp_token()));
-                tokio::fs::write(&tmp, dfg_code).await?;
-                tmp
-            };
-
-        // Don't pass -PGiven=0 / -PProblem=0 here: those suppress the
-        // "SPASS beiseite: Proof found." banner that `parse_result`
-        // matches on.
-        // SPASS flag syntax is `-Name=Value` (not `-Name Value`).  Passing
-        // them separated makes SPASS parse the number as a filename and
-        // exit with "Error in opening file N for reading".
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            Command::new(&self.config.executable)
-                .arg(format!("-TimeLimit={}", self.config.timeout))
-                .arg(&path_to_check)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .context("SPASS timed out")??;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        let problems = if state.metadata.contains_key("spass_source") {
+            vec![verdict::required_source("SPASS", state, "spass_source")?.to_string()]
+        } else {
+            verdict::single_goal_states("SPASS", state)?
+                .iter()
+                .map(|goal| self.to_dfg(goal))
+                .collect::<Result<_>>()?
+        };
+        let source_path = state.metadata.get("source_path").and_then(|v| v.as_str());
+        for problem in &problems {
+            one_dfg_conjecture(problem)?;
+            let file = tempfile::Builder::new()
+                .prefix("echidna_spass_")
+                .suffix(".dfg")
+                .tempfile()
+                .context("SPASS: creating the problem file")?;
+            tokio::fs::write(file.path(), problem).await?;
+            // Don't pass -PGiven=0 / -PProblem=0 here: those suppress the
+            // "SPASS beiseite: Proof found." banner that `parse_result`
+            // matches on.
+            // SPASS flag syntax is `-Name=Value` (not `-Name Value`).  Passing
+            // them separated makes SPASS parse the number as a filename and
+            // exit with "Error in opening file N for reading".
+            let output = tptp_output::run(
+                "SPASS",
+                Command::new(&self.config.executable)
+                    .arg(format!("-TimeLimit={}", self.config.timeout))
+                    .arg(source_path.map_or(file.path(), std::path::Path::new)),
+                "",
+                self.config.timeout + 5,
+            )
+            .await?;
+            if !tptp_output::settle("SPASS", &output, |out| self.parse_result(out))? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -366,9 +419,10 @@ mod tests {
         assert!(backend
             .parse_result("SPASS beiseite: Proof found.\n")
             .unwrap());
+        // SPASS 3.9 never prints this line, so it is not a verdict.
         assert!(backend
             .parse_result("Proof found for clause set.\n")
-            .unwrap());
+            .is_err());
     }
 
     #[test]
@@ -422,5 +476,76 @@ mod tests {
         let dfg = backend.export(&state).await.unwrap();
         assert!(dfg.contains("implies(p, q)"));
         assert!(dfg.contains("q"));
+    }
+
+    /// Lines from real runs of SPASS 3.9.
+    #[test]
+    fn verdict_real_output() {
+        let backend = SPASSBackend::new(ProverConfig::default());
+        for (output, want) in [
+            (
+                "SPASS V 3.9 \nSPASS beiseite: Proof found.\nProblem: t.p ",
+                Some(true),
+            ),
+            (
+                "SPASS V 3.9 \nSPASS beiseite: Completion found.\nProblem: r.p ",
+                Some(false),
+            ),
+            // The file name is the user's.
+            (
+                "SPASS beiseite: Completion found.\nProblem: Proof found.dfg ",
+                Some(false),
+            ),
+            ("SPASS beiseite: Ran out of time. SPASS was killed.", None),
+            (
+                " In file bad.dfg at line 1,column 1: got 'bad', expected 'begin_problem'",
+                None,
+            ),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
+    }
+
+    fn dfg(axioms: &str, conjectures: &str) -> String {
+        format!(
+            "begin_problem(x).\nlist_of_descriptions.\n\
+             name({{*Proof found. list_of_formulae(conjectures).*}}). author({{*a*}}).\n\
+             status(unknown). description({{*d*}}).\nend_of_list.\n\
+             list_of_symbols.\npredicates[(p,0),(q,0)].\nend_of_list.\n\
+             list_of_formulae(axioms).\n{axioms}\nend_of_list.\n\
+             list_of_formulae( conjectures ). % formula(q).\n{conjectures}\nend_of_list.\n\
+             end_problem.\n"
+        )
+    }
+
+    #[test]
+    fn verdict_dfg_states_one_conjecture() {
+        assert!(one_dfg_conjecture(&dfg("formula(p).", "formula(p,c).")).is_ok());
+        assert!(one_dfg_conjecture(&dfg("formula(p).", "formula(p). formula(q).")).is_err());
+        assert!(one_dfg_conjecture(&dfg("formula(p).", "")).is_err());
+        assert!(one_dfg_conjecture("").is_err());
+    }
+
+    /// Runs the real prover. `None` means the problem must be refused.
+    #[tokio::test]
+    #[ignore] // Requires SPASS on PATH
+    async fn verdict_live() {
+        let backend = SPASSBackend::new(ProverConfig {
+            executable: PathBuf::from("SPASS"),
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in [
+            (dfg("formula(p).", "formula(p)."), Some(true)),
+            (dfg("formula(p).", "formula(q)."), Some(false)),
+            // SPASS itself answers "Proof found" to the next two.
+            (dfg("formula(p).", "formula(p). formula(q)."), None),
+            (dfg("formula(p). formula(not(p)).", ""), None),
+            (String::from("bad"), None),
+        ] {
+            let state = backend.parse_string(&source).await.unwrap();
+            let got = backend.verify_proof(&state).await;
+            assert_eq!(got.as_ref().ok(), want.as_ref(), "{source}: {got:?}");
+        }
     }
 }

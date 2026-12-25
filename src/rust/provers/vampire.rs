@@ -17,11 +17,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Vampire theorem prover backend
@@ -58,21 +56,9 @@ impl VampireBackend {
 
     /// Parse Vampire output to determine proof success
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("Refutation found")
-            || output.contains("% SZS status Theorem")
-            || output.contains("% Termination reason: Refutation")
-        {
-            Ok(true)
-        } else if output.contains("Satisfiable")
-            || output.contains("% SZS status CounterSatisfiable")
-        {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!(
-                "Vampire inconclusive or error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
-        }
+        // Only the SZS status is a verdict. Free text is not: Vampire, for one,
+        // prints "Termination reason: Refutation not found" when it fails.
+        tptp_output::parse_szs_refutation("Vampire", output)
     }
 }
 
@@ -156,81 +142,30 @@ impl ProverBackend for VampireBackend {
         // Prefer the original TPTP source — `to_tptp(state)` round-trips
         // through the generic Term IR and silently mangles non-trivial
         // inputs.
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg("--mode")
-                    .arg("casc")
-                    .arg("--input_syntax")
-                    .arg("tptp")
+        let problems = tptp_output::problems("Vampire", state, "vampire_source", |goal| {
+            self.to_tptp(goal)
+        })?;
+        let path = state.metadata.get("source_path").and_then(|v| v.as_str());
+        tptp_output::prove_each(
+            "Vampire",
+            &problems,
+            self.config.timeout + 5,
+            || {
+                let mut command = Command::new(&self.config.executable);
+                command
+                    .args(["--mode", "casc", "--input_syntax", "tptp"])
                     .arg("--time_limit")
-                    .arg(format!("{}", self.config.timeout))
-                    .arg("--proof")
-                    .arg("off")
-                    .arg("--statistics")
-                    .arg("brief")
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("Vampire timed out")??;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return self
-                .parse_result(&stdout)
-                .or_else(|_| self.parse_result(&stderr));
-        }
-        let tptp_code = if let Some(src) = state
-            .metadata
-            .get("vampire_source")
-            .and_then(|v| v.as_str())
-        {
-            src.to_string()
-        } else {
-            self.to_tptp(state)?
-        };
-
-        let mut child = Command::new(&self.config.executable)
-            .arg("--mode")
-            .arg("casc")
-            .arg("--input_syntax")
-            .arg("tptp")
-            .arg("--time_limit")
-            .arg(format!("{}", self.config.timeout))
-            .arg("--proof")
-            .arg("off")
-            .arg("--statistics")
-            .arg("brief")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Vampire process")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(tptp_code.as_bytes())
-                .await
-                .context("Failed to write to Vampire stdin")?;
-            stdin.flush().await?;
-            drop(stdin);
-        }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+                    .arg(self.config.timeout.to_string())
+                    .args(["--proof", "off", "--statistics", "brief"]);
+                // Given the file itself, Vampire can resolve relative includes.
+                if let Some(path) = path {
+                    command.arg(path);
+                }
+                command
+            },
+            |output| self.parse_result(output),
         )
         .await
-        .context("Vampire timed out")??;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        self.parse_result(&stdout)
-            .or_else(|_| self.parse_result(&stderr))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -291,6 +226,7 @@ impl ProverBackend for VampireBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::bail;
 
     #[tokio::test]
     async fn test_vampire_tptp_export() {
@@ -339,5 +275,94 @@ mod tests {
             Ok(false) => panic!("Vampire failed to prove P -> P"),
             Err(e) => println!("Vampire not installed or error: {}", e),
         }
+    }
+
+    /// Lines from real runs of Vampire 4.9 in casc mode.
+    #[test]
+    fn verdict_real_output() {
+        let backend = VampireBackend::new(ProverConfig::default());
+        for (output, want) in [
+            (
+                "% Refutation found. Thanks to Tanya!\n% SZS status Theorem for t",
+                Some(true),
+            ),
+            (
+                "% SZS status Unsatisfiable for unsat\n% Termination reason: Refutation",
+                Some(true),
+            ),
+            // The failure line contains the words of the success line.
+            (
+                "% Termination reason: Refutation not found, incomplete strategy",
+                None,
+            ),
+            (
+                "% Termination reason: Refutation not found, incomplete strategy\n\
+                 % SZS status CounterSatisfiable for r\n% Termination reason: Satisfiable",
+                Some(false),
+            ),
+            (
+                "% SZS status ContradictoryAxioms for c\n% Termination reason: Refutation",
+                Some(false),
+            ),
+            (
+                "User error: Vampire only supports a single conjecture in a problem",
+                None,
+            ),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
+    }
+
+    /// The verdict, asking again when Vampire itself crashed: the 4.9 release
+    /// binary sometimes dies with SIGSEGV when its output is a pipe.
+    async fn settled(backend: &VampireBackend, state: &ProofState) -> Result<bool> {
+        for _ in 0..20 {
+            match backend.verify_proof(state).await {
+                Err(error) if error.to_string().contains("signal") => {},
+                verdict => return verdict,
+            }
+        }
+        bail!("Vampire crashed on every attempt")
+    }
+
+    /// Runs the real prover. `None` means the problem must be refused.
+    #[tokio::test]
+    #[ignore] // Requires vampire on PATH
+    async fn verdict_live() {
+        let backend = VampireBackend::new(ProverConfig {
+            executable: PathBuf::from("vampire"),
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in [
+            (
+                "fof(a,axiom,p => q). fof(b,axiom,p).\nfof(c,conjecture,q).",
+                Some(true),
+            ),
+            (
+                "fof(a,axiom,p).\nfof(c,conjecture,p).\nfof(d,conjecture,q).",
+                None,
+            ),
+            ("fof(a,axiom,p). fof(b,axiom,~p).", None),
+            ("fof(a,axiom,p => q).\nfof(c,conjecture,q).", Some(false)),
+        ] {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = settled(&backend, &state).await;
+            assert_eq!(got.as_ref().ok(), want.as_ref(), "{source}: {got:?}");
+        }
+
+        // Without a source, every goal has to be proved, not just the first.
+        let mut state = ProofState::default();
+        state.context.axioms.push("p".to_string());
+        for target in ["p", "q"] {
+            state.goals.push(Goal {
+                id: target.to_string(),
+                target: Term::Const(target.to_string()),
+                hypotheses: vec![],
+            });
+        }
+        assert_ne!(settled(&backend, &state).await.ok(), Some(true));
+        state.goals.pop();
+        assert!(settled(&backend, &state).await.unwrap());
     }
 }

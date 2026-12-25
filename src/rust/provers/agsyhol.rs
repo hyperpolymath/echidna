@@ -8,11 +8,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 pub struct AgsyholBackend {
@@ -39,7 +37,7 @@ impl AgsyholBackend {
     }
 
     fn parse_result(&self, output: &str) -> Result<bool> {
-        super::tptp_output::parse_szs_status(output)
+        tptp_output::parse_szs_status(output)
     }
 }
 
@@ -116,45 +114,23 @@ impl ProverBackend for AgsyholBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tptp_code = if let Some(src) = state
-            .metadata
-            .get("agsyhol_source")
-            .and_then(|v| v.as_str())
-        {
-            src.to_string()
-        } else {
-            self.to_tptp(state)?
-        };
-
-        let mut child = Command::new(&self.config.executable)
-            .arg(format!("--time-out={}", self.config.timeout))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn agsyHOL process")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(tptp_code.as_bytes())
-                .await
-                .context("Failed to write to agsyHOL stdin")?;
-            stdin.flush().await?;
-            drop(stdin);
-        }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        // The original source is preferred: `to_tptp` rebuilds the problem from
+        // a line-based reading that loses anything it did not recognise.
+        let problems = tptp_output::problems("agsyHOL", state, "agsyhol_source", |goal| {
+            self.to_tptp(goal)
+        })?;
+        tptp_output::prove_each(
+            "agsyHOL",
+            &problems,
+            self.config.timeout + 5,
+            || {
+                let mut command = Command::new(&self.config.executable);
+                command.arg(format!("--time-out={}", self.config.timeout));
+                command
+            },
+            |output| self.parse_result(output),
         )
         .await
-        .context("agsyHOL timed out")??;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        self.parse_result(&stdout)
-            .or_else(|_| self.parse_result(&stderr))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

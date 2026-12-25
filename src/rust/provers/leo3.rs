@@ -18,11 +18,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Leo-III theorem prover backend
@@ -54,7 +52,7 @@ impl Leo3Backend {
     }
 
     fn parse_result(&self, output: &str) -> Result<bool> {
-        super::tptp_output::parse_szs_status(output)
+        tptp_output::parse_szs_status(output)
     }
 }
 
@@ -134,45 +132,27 @@ impl ProverBackend for Leo3Backend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tptp_code =
-            if let Some(src) = state.metadata.get("leo3_source").and_then(|v| v.as_str()) {
-                src.to_string()
-            } else {
-                self.to_tptp(state)?
-            };
-
-        let mut child = Command::new(&self.config.executable)
-            .arg("--input")
-            .arg("tptp")
-            .arg("--output")
-            .arg("tptp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Leo-III process")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(tptp_code.as_bytes())
-                .await
-                .context("Failed to write to Leo-III stdin")?;
-            stdin.flush().await?;
-            drop(stdin);
-        }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        // The original source is preferred: `to_tptp` rebuilds the problem from
+        // a line-based reading that loses anything it did not recognise.
+        let problems =
+            tptp_output::problems("Leo-III", state, "leo3_source", |goal| self.to_tptp(goal))?;
+        tptp_output::prove_each(
+            "Leo-III",
+            &problems,
+            self.config.timeout + 5,
+            || {
+                let mut command = Command::new(&self.config.executable);
+                // `-` is standard input; Leo-III 1.7 has no `--input` flag and
+                // took it for the problem file.
+                command
+                    .arg("-")
+                    .arg("-t")
+                    .arg(self.config.timeout.to_string());
+                command
+            },
+            |output| self.parse_result(output),
         )
         .await
-        .context("Leo-III timed out")??;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        self.parse_result(&stdout)
-            .or_else(|_| self.parse_result(&stderr))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -252,5 +232,53 @@ mod tests {
 
         assert!(tptp.contains("thf(axiom_0, axiom, p => q)."));
         assert!(tptp.contains("thf(conjecture, conjecture, q)."));
+    }
+
+    /// Lines from real runs of Leo-III 1.7.18.
+    #[test]
+    fn verdict_real_output() {
+        let backend = Leo3Backend::new(ProverConfig::default());
+        for (output, want) in [
+            (
+                "% SZS status Theorem for - : 604 ms resp. 283 ms w/o parsing",
+                Some(true),
+            ),
+            (
+                "% SZS status GaveUp for hf.p : 789 ms resp. 290 ms w/o parsing",
+                Some(false),
+            ),
+            (
+                "% SZS status InputError for --input : The file does not exist",
+                None,
+            ),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
+    }
+
+    /// Runs the real prover. `None` means the problem must be refused.
+    #[tokio::test]
+    #[ignore] // Requires leo3 on PATH
+    async fn verdict_live() {
+        let backend = Leo3Backend::new(ProverConfig {
+            executable: PathBuf::from("leo3"),
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in [
+            (
+                "thf(p,type,p:$o).\nthf(a,axiom,p).\nthf(c,conjecture,p).",
+                Some(true),
+            ),
+            (
+                "thf(p,type,p:$o).\nthf(q,type,q:$o).\nthf(a,axiom,p).\nthf(c,conjecture,q).",
+                Some(false),
+            ),
+            ("thf(p,type,p:$o).\nthf(a,axiom,p).", None),
+        ] {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await;
+            assert_eq!(got.as_ref().ok(), want.as_ref(), "{source}: {got:?}");
+        }
     }
 }

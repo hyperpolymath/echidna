@@ -18,11 +18,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// MetiTarski theorem prover backend
@@ -56,22 +54,9 @@ impl MetiTarskiBackend {
 
     /// Parse MetiTarski output to determine proof success
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("% SZS status Theorem")
-            || output.contains("Success")
-            || output.contains("proved")
-        {
-            Ok(true)
-        } else if output.contains("% SZS status Satisfiable")
-            || output.contains("Failed")
-            || output.contains("not proved")
-        {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!(
-                "MetiTarski inconclusive or error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
-        }
+        // Only the SZS status is a verdict. Free text is not: Vampire, for one,
+        // prints "Termination reason: Refutation not found" when it fails.
+        tptp_output::parse_szs_refutation("MetiTarski", output)
     }
 }
 
@@ -151,32 +136,19 @@ impl ProverBackend for MetiTarskiBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tptp = self.to_tptp(state)?;
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn metit")?;
-
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open metit stdin"))?;
-            stdin
-                .write_all(tptp.as_bytes())
-                .await
-                .context("Failed to write to metit stdin")?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for metit")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        // The original source is preferred: `to_tptp` rebuilds the problem from
+        // a line-based reading that loses anything it did not recognise.
+        let problems = tptp_output::problems("MetiTarski", state, "metitarski_source", |goal| {
+            self.to_tptp(goal)
+        })?;
+        tptp_output::prove_each(
+            "MetiTarski",
+            &problems,
+            self.config.timeout + 5,
+            || Command::new(&self.config.executable),
+            |output| self.parse_result(output),
+        )
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -249,5 +221,19 @@ mod tests {
         let output = "% SZS status Satisfiable\nmodel not found";
         let result = backend.parse_result(output).expect("parse_result failed");
         assert!(!result);
+    }
+
+    #[test]
+    fn verdict_szs_line_only() {
+        let backend = MetiTarskiBackend::new(ProverConfig::default());
+        for (output, want) in [
+            // MetiTarski follows the TPTP SZS convention; not checked against a real run.
+            ("SZS status Theorem for t.tptp", Some(true)),
+            ("SZS status GaveUp for t.tptp", Some(false)),
+            ("not proved", None),
+            ("cnf(unproved_lemma, axiom, p).", None),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
     }
 }

@@ -49,8 +49,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use super::connection_method;
@@ -137,33 +135,7 @@ impl ProverBackend for MleanCopBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tptp = connection_method::to_tptp(state);
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn mleancop")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open mleancop stdin"))?;
-            stdin
-                .write_all(tptp.as_bytes())
-                .await
-                .context("Failed to write to mleancop stdin")?;
-        }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for mleancop")?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        connection_method::parse_szs_or_native(&combined)
+        connection_method::verify("MleanCoP", &self.config, state).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

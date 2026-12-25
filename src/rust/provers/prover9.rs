@@ -16,11 +16,10 @@ use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
-use crate::core::{ProofState, Tactic, TacticResult};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
+use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Prover9 ATP backend
 pub struct Prover9Backend {
@@ -36,24 +35,51 @@ impl Prover9Backend {
 
     /// Parse Prover9 output to determine success or failure
     ///
-    /// "THEOREM PROVED" → success; "SEARCH FAILED" or "Fatal error" → failure.
+    /// Proved on a line that is exactly "THEOREM PROVED", unless the run also failed.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        for line in output.lines() {
-            let trimmed = line.trim();
-
-            // Success marker
-            if trimmed.contains("THEOREM PROVED") {
-                return Ok(true);
-            }
-
-            // Failure markers
-            if trimmed.contains("SEARCH FAILED") || trimmed.contains("Fatal error") {
-                return Ok(false);
-            }
-        }
-
-        Ok(false)
+        Ok(verdict::has_line(output, "THEOREM PROVED")
+            && !verdict::has_line(output, "SEARCH FAILED")
+            && !output.contains("Fatal error"))
     }
+}
+
+/// Refuse a Prover9 input that does not state exactly one goal.
+///
+/// The Prover9 manual ("Goals and Denials", version 2009-11A) says of several
+/// formulas in `formulas(goals)`: "The answer: disjunction: if any goal is
+/// proved, the proof is reported". With no goal, a proof shows only that the
+/// assumptions contradict each other.
+fn one_goal(input: &str) -> Result<()> {
+    // Drop comments (`%` to the end of the line), quoted strings and spaces.
+    let mut code = String::with_capacity(input.len());
+    let mut chars = input.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '%' => {
+                let _ = chars.by_ref().find(|&d| d == '\n');
+            },
+            '"' => {
+                let _ = chars.by_ref().find(|&d| d == '"');
+                code.push('q');
+            },
+            _ if c.is_whitespace() => {},
+            _ => code.push(c),
+        }
+    }
+    let mut goals = 0;
+    for list in ["formulas(goals).", "clauses(goals)."] {
+        for part in code.split(list).skip(1) {
+            let formulas = part.split("end_of_list.").next().unwrap_or(part);
+            goals += formulas.matches('.').count();
+        }
+    }
+    if goals != 1 {
+        anyhow::bail!(
+            "Prover9: the input states {goals} goals; exactly one is needed, because Prover9 \
+             reports a proof as soon as any one goal holds"
+        );
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -89,14 +115,19 @@ impl ProverBackend for Prover9Backend {
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let temp_path = "/tmp/echidna_prover9.p9";
-        tokio::fs::write(temp_path, content).await?;
-        Ok(ProofState {
-            goals: vec![],
-            context: crate::core::Context::default(),
-            proof_script: vec![],
-            metadata: std::collections::HashMap::new(),
-        })
+        let mut state = ProofState {
+            goals: vec![Goal {
+                id: "prover9-file".to_string(),
+                target: Term::Const(content.to_string()),
+                hypotheses: vec![],
+            }],
+            ..ProofState::default()
+        };
+        state.metadata.insert(
+            "prover9_source".to_string(),
+            serde_json::Value::String(content.to_string()),
+        );
+        Ok(state)
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -106,32 +137,26 @@ impl ProverBackend for Prover9Backend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if state.proof_script.is_empty() {
-            return Ok(false);
-        }
-        let content = state
-            .proof_script
-            .iter()
-            .map(|t| format!("{:?}", t))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let temp_path = "/tmp/echidna_prover9.p9";
-        tokio::fs::write(temp_path, &content).await?;
-
-        let output = Command::new(&self.config.executable)
-            .arg("-f")
-            .arg(temp_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
+        let source = verdict::required_source("Prover9", state, "prover9_source")?;
+        one_goal(source)?;
+        let file = tempfile::Builder::new()
+            .prefix("echidna_prover9_")
+            .suffix(".p9")
+            .tempfile()
+            .context("Prover9: creating the problem file")?;
+        tokio::fs::write(file.path(), source)
             .await
-            .context("Failed to run Prover9")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        self.parse_result(&combined)
+            .context("Prover9: writing the problem file")?;
+        let output = tptp_output::run(
+            "Prover9",
+            Command::new(&self.config.executable)
+                .arg("-f")
+                .arg(file.path()),
+            "",
+            self.config.timeout + 5,
+        )
+        .await?;
+        tptp_output::settle("Prover9", &output, |out| self.parse_result(out))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -214,5 +239,32 @@ mod tests {
         let backend = Prover9Backend::new(config);
         let output = "SEARCH FAILED\n";
         assert!(!backend.parse_result(output).unwrap());
+    }
+
+    #[test]
+    fn verdict_whole_line() {
+        let backend = Prover9Backend::new(ProverConfig::default());
+        for (output, want) in [
+            // The Prover9 manual, 2009-11A.
+            ("THEOREM PROVED\n\nExiting with 1 proof.", Some(true)),
+            ("SEARCH FAILED\n\nExiting with failure.", Some(false)),
+            ("p # label(\"THEOREM PROVED\").", Some(false)),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
+    }
+
+    #[test]
+    fn verdict_needs_exactly_one_goal() {
+        for (goals, ok) in [
+            ("q.", true),
+            ("", false),
+            ("q. r.", false),
+            ("q # label(\"%\"). r.", false),
+            ("q. % r.\n", true),
+        ] {
+            let input = format!("formulas(assumptions).\np.\nend_of_list.\nformulas(goals).\n{goals}\nend_of_list.\n");
+            assert_eq!(one_goal(&input).is_ok(), ok, "{goals}");
+        }
     }
 }

@@ -17,11 +17,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// iProver theorem prover backend
@@ -55,22 +53,9 @@ impl IProverBackend {
 
     /// Parse iProver output to determine proof success
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("% SZS status Theorem")
-            || output.contains("Refutation found")
-            || output.contains("SUCCESS")
-        {
-            Ok(true)
-        } else if output.contains("% SZS status Satisfiable")
-            || output.contains("NOT PROVED")
-            || output.contains("Satisfiable")
-        {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!(
-                "iProver inconclusive or error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
-        }
+        // Only the SZS status is a verdict. Free text is not: Vampire, for one,
+        // prints "Termination reason: Refutation not found" when it fails.
+        tptp_output::parse_szs_refutation("iProver", output)
     }
 }
 
@@ -150,32 +135,19 @@ impl ProverBackend for IProverBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tptp = self.to_tptp(state)?;
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn iprover")?;
-
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open iprover stdin"))?;
-            stdin
-                .write_all(tptp.as_bytes())
-                .await
-                .context("Failed to write to iprover stdin")?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for iprover")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        // The original source is preferred: `to_tptp` rebuilds the problem from
+        // a line-based reading that loses anything it did not recognise.
+        let problems = tptp_output::problems("iProver", state, "iprover_source", |goal| {
+            self.to_tptp(goal)
+        })?;
+        tptp_output::prove_each(
+            "iProver",
+            &problems,
+            self.config.timeout + 5,
+            || Command::new(&self.config.executable),
+            |output| self.parse_result(output),
+        )
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -248,5 +220,19 @@ mod tests {
         let output = "% SZS status Satisfiable\nmodel not found";
         let result = backend.parse_result(output).expect("parse_result failed");
         assert!(!result);
+    }
+
+    #[test]
+    fn verdict_szs_line_only() {
+        let backend = IProverBackend::new(ProverConfig::default());
+        for (output, want) in [
+            // iProver follows the TPTP SZS convention; not checked against a real run.
+            ("% SZS status Theorem for t.p", Some(true)),
+            ("% SZS status CounterSatisfiable for t.p", Some(false)),
+            ("% NOT SUCCESSFUL: NO SUCCESS", None),
+            ("Refutation found: false", None),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
     }
 }

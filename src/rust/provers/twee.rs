@@ -18,11 +18,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Twee equational theorem prover backend
@@ -56,18 +54,24 @@ impl TweeBackend {
 
     /// Parse Twee output to determine proof success
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("THEOREM") || output.contains("YES") || output.contains("Proof found") {
-            Ok(true)
-        } else if output.contains("COUNTER-SATISFIABLE")
-            || output.contains("NO")
-            || output.contains("No proof")
-        {
+        // Twee closes with one line such as
+        // `RESULT: Theorem (the conjecture is true).`
+        let results: Vec<&str> = output
+            .lines()
+            .filter_map(|line| line.strip_prefix("RESULT: "))
+            .filter_map(|result| result.split_whitespace().next())
+            .collect();
+        if !results.is_empty() {
+            return Ok(results
+                .iter()
+                .all(|r| matches!(*r, "Theorem" | "Unsatisfiable")));
+        }
+        if verdict::has_line(output, "COUNTER-SATISFIABLE") {
             Ok(false)
+        } else if verdict::has_line(output, "THEOREM") {
+            Ok(true)
         } else {
-            Err(anyhow::anyhow!(
-                "Twee inconclusive or error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
+            tptp_output::parse_szs_refutation("Twee", output)
         }
     }
 }
@@ -148,32 +152,23 @@ impl ProverBackend for TweeBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tptp = self.to_tptp(state)?;
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn twee")?;
-
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open twee stdin"))?;
-            stdin
-                .write_all(tptp.as_bytes())
-                .await
-                .context("Failed to write to twee stdin")?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for twee")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        // The original source is preferred: `to_tptp` rebuilds the problem from
+        // a line-based reading that loses anything it did not recognise.
+        let problems =
+            tptp_output::problems("Twee", state, "twee_source", |goal| self.to_tptp(goal))?;
+        tptp_output::prove_each(
+            "Twee",
+            &problems,
+            self.config.timeout + 5,
+            || {
+                let mut command = Command::new(&self.config.executable);
+                // Without `-` Twee reads no input at all.
+                command.arg("-");
+                command
+            },
+            |output| self.parse_result(output),
+        )
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -243,5 +238,72 @@ mod tests {
         let output = "COUNTER-SATISFIABLE";
         let result = backend.parse_result(output).expect("parse_result failed");
         assert!(!result);
+    }
+
+    /// Closing lines from real runs of Twee 2.4.2.
+    #[test]
+    fn verdict_real_output() {
+        let backend = TweeBackend::new(ProverConfig::default());
+        for (output, want) in [
+            ("The conjecture is true! Here is a proof.\n\nRESULT: Theorem (the conjecture is true).", Some(true)),
+            (
+                "Ran out of critical pairs. This means the conjecture is not true.\n\n\
+                 RESULT: CounterSatisfiable (the conjecture is false).",
+                Some(false),
+            ),
+            // Two conjectures, one true: Twee proves the first, then gives up.
+            (
+                "The conjecture is true! Here is a proof.\nRESULT: GaveUp (couldn't solve the problem).",
+                Some(false),
+            ),
+            // Names from the problem are echoed.
+            ("  Axiom 1 (THEOREM): f(X) = X.\n  Goal 1 (YES): a = b.", None),
+            ("No input files specified! Try --help.", None),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
+    }
+
+    /// Runs the real prover. `None` means the problem must be refused.
+    #[tokio::test]
+    #[ignore] // Requires twee on PATH
+    async fn verdict_live() {
+        let backend = TweeBackend::new(ProverConfig {
+            executable: PathBuf::from("twee"),
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in [
+            (
+                "fof(a,axiom,![X]:f(X)=X).\nfof(g,conjecture,f(a)=a).",
+                Some(true),
+            ),
+            (
+                "fof(a,axiom,![X]:f(X)=X).\nfof(g,conjecture,a=b).",
+                Some(false),
+            ),
+            (
+                "fof(a,axiom,![X]:f(X)=X).\nfof(g,conjecture,f(a)=a).\nfof(h,conjecture,a=b).",
+                None,
+            ),
+        ] {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await;
+            assert_eq!(got.as_ref().ok(), want.as_ref(), "{source}: {got:?}");
+        }
+
+        // Without a source, every goal has to be proved, not just the first.
+        let mut state = ProofState::default();
+        state.context.axioms.push("![X]: f(X) = X".to_string());
+        for target in ["f(a) = a", "a = b"] {
+            state.goals.push(Goal {
+                id: target.to_string(),
+                target: Term::Const(target.to_string()),
+                hypotheses: vec![],
+            });
+        }
+        assert_ne!(backend.verify_proof(&state).await.ok(), Some(true));
+        state.goals.pop();
+        assert!(backend.verify_proof(&state).await.unwrap());
     }
 }
