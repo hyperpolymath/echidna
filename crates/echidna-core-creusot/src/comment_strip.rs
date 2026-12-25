@@ -57,6 +57,20 @@ pub enum SourceSyntax {
     Hol4,
     /// F*: `(* *)` (first closer ends it) and `//`.
     FStar,
+    /// Dafny: `//`, nested `/* */`, `"…"` with `\` escapes,
+    /// verbatim `@"…"` with `""` escapes, character literals.
+    Dafny,
+    /// Boogie: `//`, nested `/* */`, strings.
+    Boogie,
+    /// Viper: `//`, `/* */` (first closer ends it).
+    Viper,
+    /// Haskell with Liquid Haskell: `--`, `{- -}` (first closer ends it);
+    /// `{-@ … @-}` and `{-# … #-}` are code.
+    LiquidHaskell,
+    /// Why3: nested `(* *)`; `(*)` is an operator.
+    Why3,
+    /// C with ACSL: `//`, `/* */`; `/*@ … */` and `//@` are code.
+    Acsl,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,12 +86,16 @@ struct Protected {
     nested: bool,
 }
 
+#[derive(Clone, Copy)]
 struct Rules {
     dash_line: bool,
     slash_line: bool,
     block: (&'static str, &'static str),
     nested: bool,
-    pragma: Option<(&'static str, &'static str)>,
+    pragmas: &'static [(&'static str, &'static str)],
+    /// Text that starts with a comment opener and is code.
+    not_comments: &'static [&'static str],
+    verbatim_strings: bool,
     string_quotes: &'static [char],
     escape: Escape,
     strings_in_comments: bool,
@@ -118,13 +136,21 @@ fn rules(syntax: SourceSyntax) -> Rules {
         slash_line: false,
         block: ("(*", "*)"),
         nested: true,
-        pragma: None,
+        pragmas: &[],
+        not_comments: &[],
+        verbatim_strings: false,
         string_quotes: &['"'],
         escape: Escape::Backslash,
         strings_in_comments: false,
         char_literals: false,
         lean_raw_strings: false,
         protected: &[],
+    };
+    let slashes = Rules {
+        slash_line: true,
+        block: ("/*", "*/"),
+        nested: false,
+        ..base
     };
     match syntax {
         SourceSyntax::Lean => Rules {
@@ -137,7 +163,7 @@ fn rules(syntax: SourceSyntax) -> Rules {
         SourceSyntax::Agda => Rules {
             dash_line: true,
             block: ("{-", "-}"),
-            pragma: Some(("{-#", "#-}")),
+            pragmas: &[("{-#", "#-}")],
             char_literals: true,
             ..base
         },
@@ -167,6 +193,35 @@ fn rules(syntax: SourceSyntax) -> Rules {
             nested: false,
             char_literals: true,
             ..base
+        },
+        SourceSyntax::Dafny => Rules {
+            nested: true,
+            verbatim_strings: true,
+            char_literals: true,
+            ..slashes
+        },
+        SourceSyntax::Boogie => Rules {
+            nested: true,
+            ..slashes
+        },
+        SourceSyntax::Viper => slashes,
+        SourceSyntax::LiquidHaskell => Rules {
+            dash_line: true,
+            block: ("{-", "-}"),
+            nested: false,
+            pragmas: &[("{-@", "@-}"), ("{-#", "#-}")],
+            char_literals: true,
+            ..base
+        },
+        SourceSyntax::Why3 => Rules {
+            not_comments: &["(*)"],
+            ..base
+        },
+        SourceSyntax::Acsl => Rules {
+            pragmas: &[("/*@", "*/")],
+            not_comments: &["//@"],
+            char_literals: true,
+            ..slashes
         },
     }
 }
@@ -228,16 +283,14 @@ impl Lexer<'_> {
 
     /// A string literal starting at `self.i` with `quote`. Copied as code,
     /// or blanked when `blank` (a string inside a comment).
-    fn string(&mut self, quote: char, blank: bool) {
+    fn string(&mut self, quote: char, escape: Escape, blank: bool) {
         let emit = |lx: &mut Self, n: usize| if blank { lx.blank(n) } else { lx.keep(n) };
         emit(self, 1);
         while let Some(&c) = self.chars.get(self.i) {
-            if self.rules.escape == Escape::Backslash && c == '\\' {
+            if escape == Escape::Backslash && c == '\\' {
                 emit(self, 2);
             } else if c == quote {
-                if self.rules.escape == Escape::Doubled
-                    && self.chars.get(self.i + 1) == Some(&quote)
-                {
+                if escape == Escape::Doubled && self.chars.get(self.i + 1) == Some(&quote) {
                     emit(self, 2);
                 } else {
                     emit(self, 1);
@@ -320,7 +373,7 @@ impl Lexer<'_> {
             if self.rules.strings_in_comments {
                 if let Some(&q) = self.chars.get(self.i) {
                     if self.rules.string_quotes.contains(&q) {
-                        self.string(q, true);
+                        self.string(q, self.rules.escape, true);
                         continue;
                     }
                 }
@@ -363,11 +416,18 @@ impl Lexer<'_> {
     fn run(mut self) -> String {
         let r = self.rules;
         while self.i < self.chars.len() {
-            if let Some((open, close)) = r.pragma {
-                if self.at(open) {
-                    self.copy_until(&[open], &[close], false, open.chars().count());
-                    continue;
-                }
+            if let Some((open, close)) = r.pragmas.iter().find(|(open, _)| self.at(open)) {
+                self.copy_until(&[*open], &[*close], false, open.chars().count());
+                continue;
+            }
+            if let Some(n) = self.at_any(r.not_comments) {
+                self.keep(n);
+                continue;
+            }
+            if r.verbatim_strings && self.at("@\"") {
+                self.keep(1);
+                self.string('"', Escape::Doubled, false);
+                continue;
             }
             if self.at(r.block.0) {
                 self.block_comment();
@@ -400,7 +460,7 @@ impl Lexer<'_> {
             }
             let c = self.chars[self.i];
             if r.string_quotes.contains(&c) {
-                self.string(c, false);
+                self.string(c, r.escape, false);
                 continue;
             }
             self.keep(1);

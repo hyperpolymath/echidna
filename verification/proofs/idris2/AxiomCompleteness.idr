@@ -8,6 +8,10 @@
 -- closed inductive type and proves the detection function covers every
 -- constructor (no false negatives).
 --
+-- Scope: the pattern table in AxiomTracker::new(). The rules for the program
+-- verifiers (Dafny, Boogie, Viper, Liquid Haskell, Why3, Frama-C) are in
+-- crates/echidna-core-creusot/src/assumptions.rs and are not modelled here.
+--
 -- Uses %default total to enforce totality on every definition.
 
 module AxiomCompleteness

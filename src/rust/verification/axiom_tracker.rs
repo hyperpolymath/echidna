@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::provers::ProverKind;
+use echidna_core::trust::assumptions::{find_assumptions, Language};
 use echidna_core::trust::comment_strip::{strip_comments, SourceSyntax};
 
 /// The comment syntax the scan strips for `prover`, for the provers it has
@@ -24,6 +25,44 @@ fn source_syntax(prover: ProverKind) -> Option<SourceSyntax> {
         ProverKind::Idris2 => Some(SourceSyntax::Idris2),
         ProverKind::FStar => Some(SourceSyntax::FStar),
         _ => None,
+    }
+}
+
+/// The program-verifier language of `prover`, whose assumptions the trust kernel
+/// lists in one table (`trust::assumptions`).
+fn verifier_language(prover: ProverKind) -> Option<Language> {
+    match prover {
+        ProverKind::Dafny => Some(Language::Dafny),
+        ProverKind::Boogie => Some(Language::Boogie),
+        ProverKind::Viper => Some(Language::Viper),
+        ProverKind::LiquidHaskell => Some(Language::LiquidHaskell),
+        ProverKind::Why3 => Some(Language::Why3),
+        ProverKind::FramaC => Some(Language::Acsl),
+        _ => None,
+    }
+}
+
+/// The prover whose rules apply to `prover`: a second backend for a language
+/// reads the same source.
+fn same_language(prover: ProverKind) -> ProverKind {
+    match prover {
+        ProverKind::Rocq => ProverKind::Coq,
+        ProverKind::CubicalAgda => ProverKind::Agda,
+        ProverKind::Lean3 => ProverKind::Lean,
+        ProverKind::IsabelleZF => ProverKind::Isabelle,
+        other => other,
+    }
+}
+
+impl From<echidna_core::trust::axiom_tracker::DangerLevel> for DangerLevel {
+    fn from(level: echidna_core::trust::axiom_tracker::DangerLevel) -> Self {
+        use echidna_core::trust::axiom_tracker::DangerLevel as Kernel;
+        match level {
+            Kernel::Safe => DangerLevel::Safe,
+            Kernel::Noted => DangerLevel::Noted,
+            Kernel::Warning => DangerLevel::Warning,
+            Kernel::Reject => DangerLevel::Reject,
+        }
     }
 }
 
@@ -296,13 +335,25 @@ impl AxiomTracker {
 
     /// Scan proof content for dangerous axiom usage
     pub fn scan(&self, prover: ProverKind, content: &str) -> Vec<AxiomUsage> {
-        let mut usages = Vec::new();
+        let mut usages: Vec<AxiomUsage> = verifier_language(prover)
+            .map(|language| find_assumptions(language, content))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| AxiomUsage {
+                prover,
+                construct: a.construct.to_string(),
+                danger_level: a.level.into(),
+                explanation: a.explanation.to_string(),
+                line: Some(a.line),
+            })
+            .collect();
 
-        if let Some(prover_patterns) = self.patterns.get(&prover) {
+        let rules = same_language(prover);
+        if let Some(prover_patterns) = self.patterns.get(&rules) {
             // Blank out comment text only (shared with the kernel copy).
             // This used to skip any line that *started* with a comment
             // opener, so `(* x *) Admitted.` hid a Coq `Admitted`.
-            let code = match source_syntax(prover) {
+            let code = match source_syntax(rules) {
                 Some(syntax) => strip_comments(syntax, content),
                 None => content.to_string(),
             };
@@ -639,5 +690,82 @@ mod tests {
         let tracker = AxiomTracker::new();
         let policy = tracker.analyze(ProverKind::Agda, "{-# OPTIONS --type-in-type #-}\n");
         assert_eq!(policy.worst_danger(), DangerLevel::Reject);
+    }
+
+    /// The program verifiers' rules live in the trust kernel; this checks that
+    /// each prover kind reaches its own.
+    #[test]
+    fn test_program_verifier_assumptions_are_tracked() {
+        let tracker = AxiomTracker::new();
+        for (prover, content, construct, level) in [
+            (
+                ProverKind::Dafny,
+                "lemma L() ensures false { assume {:axiom} false; }",
+                "assume",
+                DangerLevel::Warning,
+            ),
+            (
+                ProverKind::Boogie,
+                "procedure P(); free ensures false;",
+                "free",
+                DangerLevel::Warning,
+            ),
+            (
+                ProverKind::Boogie,
+                "axiom false;",
+                "axiom",
+                DangerLevel::Noted,
+            ),
+            (
+                ProverKind::Viper,
+                "method m() { inhale false }",
+                "inhale",
+                DangerLevel::Warning,
+            ),
+            (
+                ProverKind::LiquidHaskell,
+                "f = unsafeCoerce",
+                "unsafeCoerce",
+                DangerLevel::Reject,
+            ),
+            (
+                ProverKind::Why3,
+                "axiom a : false",
+                "axiom",
+                DangerLevel::Noted,
+            ),
+            (
+                ProverKind::FramaC,
+                "void f() { //@ admit \\false;\n}",
+                "admit",
+                DangerLevel::Warning,
+            ),
+        ] {
+            let usages = tracker.scan(prover, content);
+            let found = usages.iter().find(|u| u.construct == construct);
+            assert_eq!(
+                found.map(|u| u.danger_level),
+                Some(level),
+                "{prover:?}: {usages:?}"
+            );
+        }
+    }
+
+    /// A second backend for a language reads the same source, so it gets the
+    /// same rules.
+    #[test]
+    fn test_backends_sharing_a_language_share_its_rules() {
+        let tracker = AxiomTracker::new();
+        for (prover, content) in [
+            (ProverKind::Rocq, "Theorem t : False. Admitted."),
+            (ProverKind::CubicalAgda, "postulate bad : Empty"),
+            (ProverKind::Lean3, "theorem t : false := sorry"),
+            (ProverKind::IsabelleZF, "lemma l: \"False\" sorry"),
+        ] {
+            let usages = tracker.scan(prover, content);
+            assert_eq!(usages.len(), 1, "{prover:?}: {usages:?}");
+            assert_eq!(usages[0].prover, prover);
+            assert_eq!(usages[0].danger_level, DangerLevel::Warning);
+        }
     }
 }
