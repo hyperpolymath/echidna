@@ -125,6 +125,8 @@ htmlcov/
 /proofs/mizar/*.vcl
 /proofs/mizar/*.wsx
 /proofs/mizar/*.xml
+/proofs/mizar/*
+!/proofs/mizar/*.miz
 
 # Hypatia scan cache
 .hypatia/
