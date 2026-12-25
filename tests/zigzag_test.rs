@@ -524,6 +524,31 @@ fn sh(line: &str) {
     assert!(st.success(), "harness command failed: {line}");
 }
 
+/// Write the scripted solvers, all honest, and the manifest that pins them.
+fn install_solvers(dir: &Path) {
+    std::fs::write(dir.join("decide.awk"), DECIDER).unwrap();
+    std::fs::write(dir.join("pids"), "").unwrap();
+    std::fs::create_dir_all(dir.join("clean")).unwrap();
+    let mut manifest = String::new();
+    for p in ALL {
+        let exe = p.exe();
+        std::fs::write(dir.join(format!("{exe}.mode")), Mode::Honest.tag()).unwrap();
+        let clean = dir.join("clean").join(exe);
+        std::fs::write(&clean, solver_script(dir, p)).unwrap();
+        sh(&format!(
+            "cp '{}' '{d}/bin/{exe}' && chmod 755 '{d}/bin/{exe}'",
+            clean.display(),
+            d = dir.display()
+        ));
+        let hash = IntegrityChecker::compute_shake3_512(&clean).unwrap();
+        manifest.push_str(&format!(
+            "[solvers.{exe}]\nversion = \"scripted\"\nshake3_512 = \"{hash}\"\npath = \"{}/bin/{exe}\"\n\n",
+            dir.display()
+        ));
+    }
+    std::fs::write(dir.join("manifest.toml"), manifest).unwrap();
+}
+
 // ─── reference model ────────────────────────────────────────────────────────
 
 /// Outcome classes by `ProverOutcome::status_str`.
@@ -651,27 +676,7 @@ struct World {
 
 impl World {
     async fn new(dir: PathBuf, sabotage: Option<Aspect>) -> World {
-        std::fs::write(dir.join("decide.awk"), DECIDER).unwrap();
-        std::fs::write(dir.join("pids"), "").unwrap();
-        std::fs::create_dir_all(dir.join("clean")).unwrap();
-        let mut manifest = String::new();
-        for p in ALL {
-            let exe = p.exe();
-            std::fs::write(dir.join(format!("{exe}.mode")), Mode::Honest.tag()).unwrap();
-            let clean = dir.join("clean").join(exe);
-            std::fs::write(&clean, solver_script(&dir, p)).unwrap();
-            sh(&format!(
-                "cp '{}' '{d}/bin/{exe}' && chmod 755 '{d}/bin/{exe}'",
-                clean.display(),
-                d = dir.display()
-            ));
-            let hash = IntegrityChecker::compute_shake3_512(&clean).unwrap();
-            manifest.push_str(&format!(
-                "[solvers.{exe}]\nversion = \"scripted\"\nshake3_512 = \"{hash}\"\npath = \"{}/bin/{exe}\"\n\n",
-                dir.display()
-            ));
-        }
-        std::fs::write(dir.join("manifest.toml"), manifest).unwrap();
+        install_solvers(&dir);
 
         let model = Arc::new(Mutex::new(Model::Good));
         let gnn = spawn_model_server(model.clone()).await;
@@ -1225,7 +1230,10 @@ impl World {
             if conflict {
                 ensure!(
                     Aspect::Arbitration,
-                    a.verified.is_none() && a.needs_review && r.needs_review && !r.verified
+                    a.verified.is_none()
+                        && a.needs_review
+                        && r.needs_review
+                        && !r.verified
                         && !a.disagreeing.is_empty(),
                     "conclusive disagreement {runs:?} was settled: {r:?}"
                 );
@@ -1579,7 +1587,7 @@ async fn spawn_model_server(model: Arc<Mutex<Model>>) -> String {
                     Model::Good => (json!(["base1", "base0"]), json!([0.9, 0.4])),
                     Model::Lying => (
                         json!(["invented", "base2", "base3"]),
-                        json!([1.0, 1e39, -7.5]),
+                        json!([1.0, 42.0, -7.5]),
                     ),
                     _ => return Err(StatusCode::INTERNAL_SERVER_ERROR),
                 };
@@ -1772,10 +1780,7 @@ fn run_route(steps: &[Step], sabotage: Option<Aspect>) -> RouteReport {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "zigzag_worker", "--nocapture"])
         .env("ZIGZAG_WORKER_DIR", &dir)
-        .env(
-            "PATH",
-            format!("{d}/bin:{d}/tools", d = dir.display()),
-        )
+        .env("PATH", format!("{d}/bin:{d}/tools", d = dir.display()))
         .env("TMPDIR", dir.join("tmp"))
         .output()
         .unwrap();
@@ -1909,7 +1914,11 @@ fn zigzag_random_walks_hold_every_invariant() {
     let failures: Vec<Value> = seeds
         .iter()
         .zip(&reports)
-        .filter_map(|(s, r)| r.violation.as_ref().map(|v| json!({"seed": s, "violation": v})))
+        .filter_map(|(s, r)| {
+            r.violation
+                .as_ref()
+                .map(|v| json!({"seed": s, "violation": v}))
+        })
         .collect();
     let report = json!({
         "seeds": seeds,
@@ -1971,12 +1980,84 @@ fn zigzag_negative_controls_are_all_caught() {
     for (a, c) in ASPECTS.iter().zip(caught) {
         match c {
             Some((seed, v)) if v.aspect == *a => {
-                eprintln!("control {a:?}: caught, seed {seed} step {}: {}", v.step, v.detail);
+                eprintln!(
+                    "control {a:?}: caught, seed {seed} step {}: {}",
+                    v.step, v.detail
+                );
             },
             other => missed.push(format!("{a:?}: {other:?}")),
         }
     }
     assert!(missed.is_empty(), "controls not caught: {missed:#?}");
+}
+
+#[derive(Deserialize)]
+struct Regression {
+    name: String,
+    /// Where the walk first met it: the seed of the unshrunk route.
+    seed: u64,
+    aspect: Aspect,
+    route: Vec<Step>,
+}
+
+/// Shrunk counterexamples of defects the walk found, one per defect. Each
+/// failed, blaming `aspect`, on the revision named in the receipt.
+#[test]
+fn zigzag_regressions_stay_fixed() {
+    let cases: Vec<Regression> =
+        serde_json::from_str(include_str!("fixtures/zigzag/regressions.json")).unwrap();
+    assert!(!cases.is_empty());
+    let got = in_parallel(&cases, |c| run_route(&c.route, None).violation);
+    let mut back = Vec::new();
+    for (c, v) in cases.iter().zip(got) {
+        if let Some(v) = v {
+            let blame = if v.aspect == c.aspect {
+                "same"
+            } else {
+                "other"
+            };
+            back.push(format!(
+                "{} (seed {}, {:?}, {blame} aspect): {}",
+                c.name, c.seed, v.aspect, v.detail
+            ));
+        }
+    }
+    assert!(
+        back.is_empty(),
+        "{} of {} are back: {back:#?}",
+        back.len(),
+        cases.len()
+    );
+}
+
+/// OPEN DEFECT, pinned so that a change to it is noticed: Z3 and CVC5 read
+/// the same SMT-LIB text in opposite senses. For `(assert F)`, Z3's `check`
+/// answers "is F valid?" while CVC5 (and dReal) answer "is F
+/// unsatisfiable?". So a Z3 + CVC5 cross-check of one text cannot agree on a
+/// proof: a valid F and an unsatisfiable F both end in disagreement. Which
+/// reading is right is the owner's ruling. When it is made, this test fails
+/// and `expected_outcome` changes with it.
+#[tokio::test]
+async fn open_defect_smt_backends_read_the_same_text_oppositely() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("bin")).unwrap();
+    let (p, not_p) = (Expr::Var(0), Expr::Not(Box::new(Expr::Var(0))));
+    let valid = Problem(vec![Expr::Or(Box::new(p.clone()), Box::new(not_p.clone()))]);
+    let absurd = Problem(vec![Expr::And(Box::new(p), Box::new(not_p))]);
+    install_solvers(tmp.path());
+    let d = dispatcher(tmp.path(), 0);
+    for (f, z3, cvc5) in [(valid, PROVED, NO_PROOF), (absurd, NO_PROOF, PROVED)] {
+        let text = f.text();
+        let a = d.verify_proof(ProverKind::Z3, &text).await.unwrap();
+        let b = d.verify_proof(ProverKind::CVC5, &text).await.unwrap();
+        assert_eq!(a.outcome.status_str(), z3, "{text}");
+        assert_eq!(b.outcome.status_str(), cvc5, "{text}");
+        let both = d
+            .verify_proof_cross_checked(ProverKind::Z3, &text, &[ProverKind::CVC5])
+            .await
+            .unwrap();
+        assert!(!both.verified && both.needs_review, "{both:?}");
+    }
 }
 
 /// Same seed, same route; different seeds, different routes.
