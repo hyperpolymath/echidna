@@ -9,7 +9,7 @@
 //! Vendor: github.com/nunchaku-inria/nunchaku
 
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
@@ -31,6 +31,21 @@ impl NunchakuBackend {
             self.config.executable.clone()
         }
     }
+}
+
+/// Nunchaku looks for a counter-model, so it can refute a goal but never prove
+/// one: its encodings into the backend solvers are not complete. A model
+/// (`SAT: {`, as the Nunchaku README shows) means "not proved"; anything else
+/// settles nothing.
+fn refutation(output: &str) -> Result<bool> {
+    let refuted = output.lines().any(|line| line.trim().starts_with("SAT:"));
+    if refuted {
+        return Ok(false);
+    }
+    Err(anyhow!(
+        "Nunchaku found no counter-model, which is not a proof: {}",
+        verdict::excerpt(output)
+    ))
 }
 
 #[async_trait]
@@ -78,12 +93,7 @@ impl ProverBackend for NunchakuBackend {
     // Same inverted semantics as Nitpick: verify_proof returns true if
     // Nunchaku found a counter-example (the input goal is shown false).
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let src: String = state
-            .metadata
-            .get("nunchaku_source")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_default();
+        let src = verdict::required_source("Nunchaku", state, "nunchaku_source")?;
         let dir = tempfile::Builder::new()
             .prefix("echidna-nunchaku-")
             .tempdir()
@@ -100,14 +110,7 @@ impl ProverBackend for NunchakuBackend {
             cmd.arg(a);
         }
         match cmd.output().await {
-            Ok(o) => {
-                let out = String::from_utf8_lossy(&o.stdout);
-                Ok(
-                    out.contains("SAT")
-                        || out.contains("counterexample")
-                        || out.contains("UNKNOWN"),
-                )
-            },
+            Ok(o) => refutation(&String::from_utf8_lossy(&o.stdout)),
             Err(e) => Err(anyhow!("Nunchaku: binary not runnable: {}", e)),
         }
     }
@@ -166,5 +169,14 @@ mod tests {
             NunchakuBackend::new(ProverConfig::default()).kind(),
             ProverKind::Nunchaku
         );
+    }
+
+    /// `SAT: {` is the answer shown in the Nunchaku README.
+    #[test]
+    fn verdict_a_model_is_never_a_proof() {
+        assert!(!refutation("SAT: {\n  val nil := $list_1.}\n{backend:smbc, time:0.0s}").unwrap());
+        for output in ["UNSAT", "UNKNOWN", ""] {
+            assert!(refutation(output).is_err(), "{output}");
+        }
     }
 }
