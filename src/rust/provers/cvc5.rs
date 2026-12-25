@@ -520,6 +520,23 @@ impl CVC5Backend {
     }
 }
 
+/// Whether CVC5's output discharges the script: it answered at least once and
+/// every answer is `unsat`. An answer is a whole line, so an error that only
+/// mentions "unsat" is an error, not a proof.
+fn discharged(stdout: &str) -> Result<bool> {
+    let lines = || stdout.lines().map(str::trim);
+    if let Some(error) = lines().find(|l| l.starts_with("(error")) {
+        return Err(anyhow!("CVC5 failed: {}", error));
+    }
+    let answers: Vec<&str> = lines()
+        .filter(|l| matches!(*l, "sat" | "unsat" | "unknown"))
+        .collect();
+    if answers.is_empty() {
+        return Err(anyhow!("CVC5 gave no answer: {}", stdout.trim()));
+    }
+    Ok(answers.iter().all(|a| *a == "unsat"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SmtResult {
     Sat,
@@ -638,21 +655,34 @@ impl ProverBackend for CVC5Backend {
                 s
             };
 
-        let temp_file = std::env::temp_dir().join(format!(
-            "echidna_cvc5_verify_{}.smt2",
-            crate::ids::temp_token()
-        ));
-        fs::write(&temp_file, commands)
+        // Removed when dropped, so no early return leaves it behind.
+        let temp_file = tempfile::Builder::new()
+            .prefix("echidna_cvc5_verify_")
+            .suffix(".smt2")
+            .tempfile()
+            .context("Failed to create CVC5 temp file")?;
+        fs::write(temp_file.path(), commands)
             .await
             .context("Failed to write CVC5 temp file")?;
 
-        let output = Command::new(&self.config.base.executable)
+        // The configured limit holds, off the async runtime's threads, and a
+        // solver that overruns it is killed rather than left running.
+        let limit = self.config.base.timeout;
+        let run = tokio::process::Command::new(&self.config.base.executable)
             .arg("--lang=smt2")
-            .arg(&temp_file)
-            .output()
-            .context("Failed to run CVC5")?;
-
-        let _ = fs::remove_file(&temp_file).await;
+            .arg(temp_file.path())
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(std::time::Duration::from_secs(limit), run)
+            .await
+            .map_err(|_| anyhow!("CVC5 execution timeout after {} seconds", limit))?
+            .with_context(|| {
+                format!(
+                    "Failed to spawn CVC5 process: {:?}",
+                    self.config.base.executable
+                )
+            })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -661,12 +691,7 @@ impl ProverBackend for CVC5Backend {
             return Err(anyhow!("CVC5 failed: {}", combined.trim()));
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if stdout.contains("unsat") {
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        discharged(&String::from_utf8_lossy(&output.stdout))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

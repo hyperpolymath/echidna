@@ -363,29 +363,24 @@ fn aspects_for(kind: &DeclKind, hz: &super::AxiomUsage) -> Vec<String> {
     out
 }
 
+/// The hazard flags an octad carries. `from_entry` writes them as
+/// `axiom_hazard_*`; `save_octads_jsonl` replaces that map with the metrics
+/// tensor, whose keys are `hazard_*`. Either spelling counts: a hazard must
+/// never be lost on the way back.
 fn axiom_usage_from_tensor(t: &DeclTensor) -> super::AxiomUsage {
+    let flag = |name: &str| {
+        ["hazard_", "axiom_hazard_"]
+            .iter()
+            .filter_map(|prefix| t.metrics.get(&format!("{prefix}{name}")))
+            .any(|v| *v > 0.5)
+    };
     super::AxiomUsage {
-        postulate: t
-            .metrics
-            .get("axiom_hazard_postulate")
-            .copied()
-            .unwrap_or(0.0)
-            > 0.5,
-        believe_me: t
-            .metrics
-            .get("axiom_hazard_believe_me")
-            .copied()
-            .unwrap_or(0.0)
-            > 0.5,
-        admitted: t
-            .metrics
-            .get("axiom_hazard_admitted")
-            .copied()
-            .unwrap_or(0.0)
-            > 0.5,
-        sorry: t.metrics.get("axiom_hazard_sorry").copied().unwrap_or(0.0) > 0.5,
-        assert_total: false,
-        trustme: false,
+        postulate: flag("postulate"),
+        believe_me: flag("believe_me"),
+        admitted: flag("admitted"),
+        sorry: flag("sorry"),
+        assert_total: flag("assert_total"),
+        trustme: flag("trustme"),
         other: vec![],
     }
 }

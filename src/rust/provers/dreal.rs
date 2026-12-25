@@ -139,7 +139,9 @@ impl DRealBackend {
             .arg(format!("{}", self.precision))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            // A solver that overruns its limit is dropped; it must not live on.
+            .kill_on_drop(true);
 
         // Append any user-supplied arguments (e.g., --polytope, --forall)
         for arg in &self.config.args {
@@ -207,15 +209,20 @@ impl DRealBackend {
             return Ok(DRealResult::DeltaSat(delta));
         }
 
-        if trimmed.contains("unsat") {
+        // Answers are whole lines. An error that mentions "unsat" (an unsat
+        // core, say) is an error, not a proof.
+        let answered = |answer: &str| trimmed.lines().any(|l| l.trim() == answer);
+        let error = trimmed.lines().any(|l| l.trim().starts_with("(error"));
+
+        if !error && answered("unsat") && !answered("sat") {
             return Ok(DRealResult::Unsat);
         }
 
-        if trimmed.contains("unknown") {
+        if !error && answered("unknown") {
             return Ok(DRealResult::Unknown);
         }
 
-        if trimmed.starts_with("(error") {
+        if error {
             let error_msg = trimmed
                 .trim_start_matches("(error")
                 .trim_end_matches(')')

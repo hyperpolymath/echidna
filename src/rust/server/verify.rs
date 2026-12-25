@@ -210,17 +210,25 @@ pub(super) async fn verify_raw_handler(
         }));
     };
 
-    // Write content to a unique temp file with the right extension.
-    let tmpdir = std::env::temp_dir().join(format!("echidna_verify_raw_{}", std::process::id()));
-    if let Err(e) = tokio::fs::create_dir_all(&tmpdir).await {
-        return Ok(Json(VerifyRawResponse {
-            valid: false,
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: String::new(),
-            message: format!("tmpdir create failed: {}", e),
-        }));
-    }
+    // Write content to a temp file with the right extension.
+    // The directory is this request's own: the file name is fixed, so a
+    // shared one would hand one client's proof to another client's solver.
+    let tmp = match tempfile::Builder::new()
+        .prefix("echidna_verify_raw_")
+        .tempdir()
+    {
+        Ok(dir) => dir,
+        Err(e) => {
+            return Ok(Json(VerifyRawResponse {
+                valid: false,
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: String::new(),
+                message: format!("tmpdir create failed: {}", e),
+            }));
+        },
+    };
+    let tmpdir = tmp.path();
     let filename = format!("Input.{}", ext);
     let path = tmpdir.join(&filename);
     if let Err(e) = tokio::fs::write(&path, req.content.as_bytes()).await {
@@ -236,7 +244,7 @@ pub(super) async fn verify_raw_handler(
     // Run the prover. cd to tmpdir for provers that care about module
     // name = filename (agda, coq, idris2, lean).
     let mut cmd = Command::new(&program);
-    cmd.current_dir(&tmpdir);
+    cmd.current_dir(tmpdir);
     for arg in &args {
         cmd.arg(arg);
     }
@@ -244,7 +252,7 @@ pub(super) async fn verify_raw_handler(
 
     let output_result = cmd.output().await;
     // Best-effort cleanup; ignore errors.
-    let _ = tokio::fs::remove_dir_all(&tmpdir).await;
+    drop(tmp);
 
     match output_result {
         Ok(output) => {

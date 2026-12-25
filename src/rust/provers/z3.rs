@@ -44,7 +44,9 @@ impl Z3Backend {
             .arg("-smt2") // SMT-LIB 2.0 format
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            // A solver that overruns its limit is dropped; it must not live on.
+            .kill_on_drop(true);
 
         // Add custom arguments
         for arg in &self.config.args {
@@ -452,9 +454,8 @@ impl ProverBackend for Z3Backend {
             }
         }
 
-        // Main validity check: assert the negation of each goal (only
-        // useful when we have exactly one goal; the inconsistency probe
-        // above already covers the multi-goal case).
+        // Main validity check: assert the negation of the goal, or of the
+        // conjunction when there are several.
         let mut commands = String::new();
         commands.push_str("(set-logic ALL)\n");
         for var in &state.context.variables {
@@ -464,15 +465,17 @@ impl ProverBackend for Z3Backend {
         for ax in &state.context.axioms {
             commands.push_str(&format!("(assert {})\n", ax));
         }
-        let goal_for_negation = if state.goals.len() == 1 {
-            &state.goals[0]
-        } else {
-            // Multi-goal: prove the conjunction by negating it.
-            // We already handled the inconsistency case above; here we
-            // assert the negation of all goals together.
-            &state.goals[0]
+        // Every goal must hold, so refute the negation of their conjunction.
+        // Negating one goal alone would prove the set on that goal's word.
+        let targets: Vec<String> = state
+            .goals
+            .iter()
+            .map(|g| self.term_to_smt(&g.target))
+            .collect();
+        let smt_goal = match targets.as_slice() {
+            [only] => only.clone(),
+            many => format!("(and {})", many.join(" ")),
         };
-        let smt_goal = self.term_to_smt(&goal_for_negation.target);
         commands.push_str(&format!("(assert (not {}))\n", smt_goal));
         commands.push_str("(check-sat)\n");
 
