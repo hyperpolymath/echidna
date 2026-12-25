@@ -413,11 +413,10 @@ fn axiom_usage_from_tensor(t: &DeclTensor) -> super::AxiomUsage {
 /// argument is `impl AsRef<[u8]>` only for ergonomics, not to admit
 /// caller-controlled lengths.
 pub(crate) fn to_hex(bytes: impl AsRef<[u8]>) -> String {
-    use std::fmt::Write;
     let bytes = bytes.as_ref();
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        write!(s, "{:02x}", b).expect("write to String never fails");
+        s.push_str(&format!("{b:02x}"));
     }
     s
 }

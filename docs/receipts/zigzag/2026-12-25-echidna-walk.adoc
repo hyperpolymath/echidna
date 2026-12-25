@@ -34,6 +34,10 @@ see <<correspondence>>.
 
 No checker image was used, so there is no digest.
 
+One source change followed the recorded run: `to_hex` in `corpus/octad.rs` lost
+an `expect()`, with the same output. The default test (seeds 1 to 12,
+regressions, controls) was run again after it; the 130 routes were not.
+
 == 2. Aspect inventory
 
 Eleven aspects, read off the code. The owner is the module that must keep the
