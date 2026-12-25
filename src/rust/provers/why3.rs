@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Why3 multi-prover orchestration backend
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 pub struct Why3Backend {
@@ -18,25 +17,42 @@ impl Why3Backend {
         Why3Backend { config }
     }
     fn to_input_format(&self, state: &ProofState) -> Result<String> {
+        if state.goals.is_empty() {
+            return Err(anyhow::anyhow!("Why3: the proof state has no goal"));
+        }
         let mut s = String::from("module Export\n");
         for (i, ax) in state.context.axioms.iter().enumerate() {
             s.push_str(&format!("  axiom ax_{} : {}\n", i, ax));
         }
-        if let Some(g) = state.goals.first() {
-            s.push_str(&format!("  goal g : {}\n", g.target));
+        // Why3 checks every goal of a module on its own, so all of them can be
+        // stated; `parse_result` then wants each one valid.
+        for (i, g) in state.goals.iter().enumerate() {
+            s.push_str(&format!("  goal g_{} : ", i));
+            for h in &g.hypotheses {
+                s.push_str(&format!("({}) -> ", h.ty));
+            }
+            s.push_str(&format!("({})\n", g.target));
         }
         s.push_str("end\n");
         Ok(s)
     }
+    /// Proved when Why3 printed `Prover result is: Valid` for every goal.
+    /// `why3 prove` prints one `Prover result is:` line per goal; a file with
+    /// no goal prints none, which is an error here.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        if l.contains("valid") || l.contains("proved") {
-            Ok(true)
-        } else if l.contains("unknown") || l.contains("timeout") || l.contains("error") {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!("Why3 inconclusive"))
+        let results: Vec<&str> = output
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("Prover result is: "))
+            .collect();
+        if results.is_empty() {
+            return Err(anyhow::anyhow!(
+                "Why3 inconclusive: {}",
+                verdict::excerpt(output)
+            ));
         }
+        Ok(results
+            .iter()
+            .all(|r| *r == "Valid" || r.starts_with("Valid (")))
     }
 }
 #[async_trait]
@@ -98,55 +114,30 @@ impl ProverBackend for Why3Backend {
         Err(anyhow::anyhow!("Why3: use built-in transformations"))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg("prove")
-                    .arg("-P")
-                    .arg("z3")
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("Why3 timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
+        // A state built without a source is stated through the exporter.
+        let mut state = state.clone();
+        if !state.metadata.contains_key("why3_source") {
+            let export = self.to_input_format(&state)?;
+            state.metadata.insert("why3_source".into(), export.into());
         }
-        let input = if let Some(src) = state.metadata.get("why3_source").and_then(|v| v.as_str()) {
-            src.to_string()
-        } else {
-            self.to_input_format(state)?
-        };
-        let mut child = Command::new(&self.config.executable)
-            .arg("prove")
-            .arg("-P")
-            .arg("z3")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Why3")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
-        }
+        let (path, _guard) = verdict::source_file("Why3", &state, "why3_source", ".mlw")?;
         let output = tokio::time::timeout(
             tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+            Command::new(&self.config.executable)
+                .arg("prove")
+                .arg("-P")
+                .arg("z3")
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output(),
         )
         .await
-        .context("Why3 timed out")??;
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+        .context("Why3 timed out")?
+        .context("Failed to run Why3")?;
+        let answer = self.parse_result(&String::from_utf8_lossy(&output.stdout));
+        verdict::confirmed("Why3", &output, answer)
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)
@@ -231,7 +222,54 @@ mod tests {
             timeout: 10,
             ..Default::default()
         });
-        assert!(b.parse_result("Valid").unwrap());
-        assert!(!b.parse_result("Unknown").unwrap());
+        assert!(b
+            .parse_result("Prover result is: Valid (0.02s, 18 steps).")
+            .unwrap());
+        assert!(!b
+            .parse_result("Prover result is: Unknown (sat) (0.01s, 81 steps).")
+            .unwrap());
+    }
+
+    /// Output of real Why3 1.6.0 runs with Z3.
+    #[test]
+    fn verdict_needs_every_goal_valid() {
+        let b = Why3Backend::new(ProverConfig::default());
+        let goal = |name: &str, result: &str| {
+            format!("File \"t.why\", line 3, characters 12-35:\nGoal {name}.\nProver result is: {result}\n\n")
+        };
+        let valid = goal("g1", "Valid (0.02s, 18 steps).");
+        assert!(b.parse_result(&valid).unwrap());
+        assert!(!b
+            .parse_result(&goal("proved_valid", "Unknown (sat) (0.01s, 81 steps)."))
+            .unwrap());
+        for refuted in [
+            "Invalid (0.01s).",
+            "Timeout (5.00s).",
+            "Unknown (sat) (0.01s).",
+        ] {
+            let both = format!("{valid}{}", goal("g2", refuted));
+            assert!(!b.parse_result(&both).unwrap(), "{refuted}");
+        }
+        // A file with no goal, and a name that looks like a verdict.
+        assert!(b.parse_result("").is_err());
+        assert!(b.parse_result("Goal proved_valid.\n").is_err());
+    }
+
+    /// A state built without a source states every goal, not just the first.
+    #[test]
+    fn verdict_export_states_every_goal() {
+        let b = Why3Backend::new(ProverConfig::default());
+        let mut state = ProofState::default();
+        assert!(b.to_input_format(&state).is_err());
+        for target in ["true", "false"] {
+            state.goals.push(Goal {
+                id: target.to_string(),
+                target: Term::Const(target.to_string()),
+                hypotheses: vec![],
+            });
+        }
+        let module = b.to_input_format(&state).unwrap();
+        assert!(module.contains("goal g_0 : (true)"), "{module}");
+        assert!(module.contains("goal g_1 : (false)"), "{module}");
     }
 }
