@@ -8,6 +8,29 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — false SMT proofs through dispatch and the command line, 2026-12-25
+
+* `+echidna verify+` with a pinned Z3 reported "✓ Proof is valid", Trust
+Level 2, for `+(assert (> (+ x 1) x))+` with `+(assert (= x 7))+`, which Z3
+answers `+sat+`: only the first assertion was checked. An empty file was also
+valid. With CVC5, any output containing `+unsat+` counted, including
+`+(echo "unsat")+`, a model value, or an earlier query.
+* All SMT scripts now go through one reader, `+provers/smt_verdict.rs+`,
+moved from the server's raw route and tightened: as many answers as queries,
+all of them `+unsat+`, from a script with no command that can print an answer
+of its own.
+* *Changed meaning for Z3.* A script is a refutation: assert the negation of
+the claim, and `+unsat+` proves it. CVC5, the server and the live fixtures
+already read scripts this way; Z3 through dispatch read each assertion as a
+goal, so the same file could be proved by one solver and refused by the other.
+`+(assert (= x x))+` is therefore no longer a proof; `+(assert (not (= x x)))+`
+now is.
+* Several goals in one state are proved together, not one of them, in Z3, CVC5
+and dReal. Goals exported to SMT-LIB are exported negated.
+* CVC5 honours the time limit, and Z3, CVC5 and dReal processes are killed
+when a run is abandoned.
+* E Prover: the `+#+` status lines of E 3.0 are read; only `+%+` was.
+
 ==== Fixed — proof suites that accepted unproved statements, 2026-12-25
 
 * `+just prove-spark+`, `+proofs-coq+`, `+proofs-lean+`, `+proofs-verif-lean+`,

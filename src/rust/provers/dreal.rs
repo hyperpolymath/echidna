@@ -29,6 +29,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::{timeout, Duration};
 
+use super::smt_verdict::{conjoin, script_verdict, ScriptVerdict};
 use super::z3::SmtParser;
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult, Term};
@@ -131,6 +132,22 @@ impl DRealBackend {
     /// Spawns a dReal process, pipes the command to stdin, and parses the
     /// output. The `--precision` flag is always passed to control delta.
     async fn execute_command(&self, command: &str) -> Result<DRealResult> {
+        let stdout = self.run_commands(command).await?;
+        self.parse_dreal_result(&stdout)
+    }
+
+    /// Run the submitted script as it was written. dReal answers `delta-sat`
+    /// rather than `sat`, which is not `unsat` and so not a proof.
+    async fn run_script(&self, source: &str) -> Result<bool> {
+        let stdout = self.run_commands(source).await?;
+        match script_verdict(source, &stdout) {
+            ScriptVerdict::SolverError(e) => bail!("dReal verification error: {}", e),
+            verdict => Ok(verdict == ScriptVerdict::Discharged),
+        }
+    }
+
+    /// Feed `command` to a fresh dReal process and return what it printed
+    async fn run_commands(&self, command: &str) -> Result<String> {
         let mut cmd = Command::new(&self.config.executable);
 
         // dReal reads SMT-LIB from stdin when given `-` as argument
@@ -139,7 +156,8 @@ impl DRealBackend {
             .arg(format!("{}", self.precision))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
         // Append any user-supplied arguments (e.g., --polytope, --forall)
         for arg in &self.config.args {
@@ -186,8 +204,7 @@ impl DRealBackend {
             bail!("dReal failed: {}", error_msg.trim());
         }
 
-        let stdout_str = String::from_utf8_lossy(&output.stdout).to_string();
-        self.parse_dreal_result(&stdout_str)
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
 
     /// Parse dReal's output into a structured result
@@ -207,7 +224,7 @@ impl DRealBackend {
             return Ok(DRealResult::DeltaSat(delta));
         }
 
-        if trimmed.contains("unsat") {
+        if trimmed == "unsat" {
             return Ok(DRealResult::Unsat);
         }
 
@@ -283,10 +300,14 @@ impl DRealBackend {
             commands.push_str(&format!("(declare-fun {} () {})\n", var.name, ty_smt));
         }
 
-        // Assert the negation of each goal
-        for goal in &state.goals {
-            let smt_goal = self.term_to_smt(&goal.target);
-            commands.push_str(&format!("(assert (not {}))\n", smt_goal));
+        // Assert the negation of all the goals together
+        let goals: Vec<String> = state
+            .goals
+            .iter()
+            .map(|g| self.term_to_smt(&g.target))
+            .collect();
+        if let Some(goals) = conjoin(&goals) {
+            commands.push_str(&format!("(assert (not {goals}))\n"));
         }
 
         commands.push_str("(check-sat)\n");
@@ -352,24 +373,10 @@ impl ProverBackend for DRealBackend {
         // non-trivial dReal problem.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let source = super::bounded_read_proof_file(path).await?;
-            let result = self.execute_command(&source).await?;
-            return match result {
-                DRealResult::Unsat => Ok(true),
-                DRealResult::DeltaSat(_) => Ok(false),
-                DRealResult::Unknown => Ok(false),
-                DRealResult::Error(e) => bail!("dReal verification error: {}", e),
-                DRealResult::Output(_) => Ok(false),
-            };
+            return self.run_script(&source).await;
         }
         if let Some(source) = state.metadata.get("dreal_source").and_then(|v| v.as_str()) {
-            let result = self.execute_command(source).await?;
-            return match result {
-                DRealResult::Unsat => Ok(true),
-                DRealResult::DeltaSat(_) => Ok(false),
-                DRealResult::Unknown => Ok(false),
-                DRealResult::Error(e) => bail!("dReal verification error: {}", e),
-                DRealResult::Output(_) => Ok(false),
-            };
+            return self.run_script(source).await;
         }
 
         // Trivial cases: no goals or all goals are true
