@@ -8,11 +8,8 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 pub struct SatallaxBackend {
@@ -39,7 +36,7 @@ impl SatallaxBackend {
     }
 
     fn parse_result(&self, output: &str) -> Result<bool> {
-        super::tptp_output::parse_szs_status(output)
+        tptp_output::parse_szs_status(output)
     }
 }
 
@@ -50,19 +47,7 @@ impl ProverBackend for SatallaxBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-v")
-            .output()
-            .await
-            .context("Failed to run satallax -v")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let version = if !stdout.is_empty() {
-            stdout.lines().next().unwrap_or("unknown").to_string()
-        } else {
-            stderr.lines().next().unwrap_or("unknown").to_string()
-        };
-        Ok(version.trim().to_string())
+        super::process::version_line(&self.config, "-v").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -113,46 +98,10 @@ impl ProverBackend for SatallaxBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tptp_code = if let Some(src) = state
-            .metadata
-            .get("satallax_source")
-            .and_then(|v| v.as_str())
-        {
-            src.to_string()
-        } else {
-            self.to_tptp(state)?
-        };
-
-        let mut child = Command::new(&self.config.executable)
-            .arg("-t")
-            .arg(format!("{}", self.config.timeout))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Satallax process")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(tptp_code.as_bytes())
-                .await
-                .context("Failed to write to Satallax stdin")?;
-            stdin.flush().await?;
-            drop(stdin);
-        }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
-        )
-        .await
-        .context("Satallax timed out")??;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        self.parse_result(&stdout)
-            .or_else(|_| self.parse_result(&stderr))
+        let problems = tptp_output::problems("Satallax", state, "satallax_source", |goal| {
+            self.to_tptp(goal)
+        })?;
+        tptp_output::prove_each_satallax("Satallax", &problems, &self.config).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -207,5 +156,35 @@ mod tests {
         let config = ProverConfig::default();
         let backend = SatallaxBackend::new(config);
         assert!(!backend.parse_result("% SZS status Satisfiable\n").unwrap());
+    }
+
+    /// Exit statuses from Satallax 2.7's `satallaxmain.ml`: 20 for a theorem,
+    /// 10 for a countermodel. The problem has to arrive as a file.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_exit_twenty_is_a_theorem() {
+        for (status, exit, want) in [
+            ("Theorem", 20, Some(true)),
+            ("CounterSatisfiable", 10, Some(false)),
+            ("Theorem", 3, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let executable = dir.path().join("satallax");
+            crate::provers::test_fixture::write_executable(
+                &executable,
+                &format!("#!/bin/sh\ngrep -q conjecture \"$3\" || exit 1\necho '% SZS status {status}'\nexit {exit}\n"),
+            );
+            let backend = SatallaxBackend::new(ProverConfig {
+                executable,
+                timeout: 10,
+                ..Default::default()
+            });
+            let state = backend
+                .parse_string("thf(c, conjecture, $true).")
+                .await
+                .unwrap();
+            let got = backend.verify_proof(&state).await;
+            assert_eq!(got.as_ref().ok(), want.as_ref(), "{status} {exit}: {got:?}");
+        }
     }
 }

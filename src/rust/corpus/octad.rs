@@ -329,10 +329,22 @@ impl DeclarationOctad {
             proof: self.semantic.proof.clone(),
             line: self.spatial.source_line,
             dependencies: self.graph.depends_on.clone(),
-            axiom_usage: axiom_usage_from_tensor(&self.tensor),
+            axiom_usage: super::AxiomUsage {
+                other: self
+                    .document
+                    .aspects
+                    .iter()
+                    .filter_map(|a| a.strip_prefix(OTHER_HAZARD))
+                    .map(str::to_string)
+                    .collect(),
+                ..axiom_usage_from_tensor(&self.tensor)
+            },
         }
     }
 }
+
+/// Prefix of the aspect that carries an adapter-specific hazard.
+const OTHER_HAZARD: &str = "hazard:other:";
 
 fn aspects_for(kind: &DeclKind, hz: &super::AxiomUsage) -> Vec<String> {
     let mut out: Vec<String> = match kind {
@@ -360,32 +372,36 @@ fn aspects_for(kind: &DeclKind, hz: &super::AxiomUsage) -> Vec<String> {
     if hz.trustme {
         out.push("hazard:trustme".into());
     }
+    // Adapter-specific hazards (ACL2 `skip-proofs`, Dafny `assume`, ...) have
+    // no flag, so the tag itself must travel. Discipline tags share the list
+    // but are recomputed by `reindex`.
+    out.extend(
+        hz.other
+            .iter()
+            .filter(|tag| !tag.starts_with("discipline:"))
+            .map(|tag| format!("{OTHER_HAZARD}{tag}")),
+    );
     out
 }
 
+/// The hazard flags an octad carries. `from_entry` writes them as
+/// `axiom_hazard_*`; `save_octads_jsonl` replaces that map with the metrics
+/// tensor, whose keys are `hazard_*`. Either spelling counts: a hazard must
+/// never be lost on the way back.
 fn axiom_usage_from_tensor(t: &DeclTensor) -> super::AxiomUsage {
+    let flag = |name: &str| {
+        ["hazard_", "axiom_hazard_"]
+            .iter()
+            .filter_map(|prefix| t.metrics.get(&format!("{prefix}{name}")))
+            .any(|v| *v > 0.5)
+    };
     super::AxiomUsage {
-        postulate: t
-            .metrics
-            .get("axiom_hazard_postulate")
-            .copied()
-            .unwrap_or(0.0)
-            > 0.5,
-        believe_me: t
-            .metrics
-            .get("axiom_hazard_believe_me")
-            .copied()
-            .unwrap_or(0.0)
-            > 0.5,
-        admitted: t
-            .metrics
-            .get("axiom_hazard_admitted")
-            .copied()
-            .unwrap_or(0.0)
-            > 0.5,
-        sorry: t.metrics.get("axiom_hazard_sorry").copied().unwrap_or(0.0) > 0.5,
-        assert_total: false,
-        trustme: false,
+        postulate: flag("postulate"),
+        believe_me: flag("believe_me"),
+        admitted: flag("admitted"),
+        sorry: flag("sorry"),
+        assert_total: flag("assert_total"),
+        trustme: flag("trustme"),
         other: vec![],
     }
 }
@@ -397,11 +413,10 @@ fn axiom_usage_from_tensor(t: &DeclTensor) -> super::AxiomUsage {
 /// argument is `impl AsRef<[u8]>` only for ergonomics, not to admit
 /// caller-controlled lengths.
 pub(crate) fn to_hex(bytes: impl AsRef<[u8]>) -> String {
-    use std::fmt::Write;
     let bytes = bytes.as_ref();
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        write!(s, "{:02x}", b).expect("write to String never fails");
+        s.push_str(&format!("{b:02x}"));
     }
     s
 }

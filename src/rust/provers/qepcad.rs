@@ -67,12 +67,13 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
+
+/// The line QEPCAD prints above its answer.
+const MARKER: &str = "An equivalent quantifier-free formula:";
 
 /// QEPCAD-B backend for real-closed-field quantifier elimination.
 pub struct QepcadBackend {
@@ -115,62 +116,78 @@ impl QepcadBackend {
         s.push_str(&format!("{}\n", num_free));
 
         // Prefix axioms with implication arrows; emit goal at the end.
-        let mut formula = String::new();
-        for axiom in &state.context.axioms {
-            formula.push_str(&format!("({}) ==> ", axiom));
+        let goal = match state.goals.first() {
+            Some(goal) => goal.target.to_string(),
+            None => "TRUE".to_string(),
+        };
+        // QEPCAD reads up to the first full stop, so one inside the text would
+        // make it decide something else than the formula.
+        if goal.contains('.') || state.context.axioms.iter().any(|a| a.contains('.')) {
+            return Err(anyhow::anyhow!(
+                "QEPCAD-B: a formula with a `.` in it cannot be stated"
+            ));
         }
-        if let Some(goal) = state.goals.first() {
-            formula.push_str(&goal.target.to_string());
+        let formula = state
+            .context
+            .axioms
+            .iter()
+            .rev()
+            .fold(goal, |goal, axiom| format!("[ {axiom} ] ==> [ {goal} ]"));
+        // A quantified goal is prenex already and QEPCAD wants its quantifiers
+        // outermost; only the implication needs brackets of its own.
+        if state.context.axioms.is_empty() {
+            s.push_str(&format!("{formula}.\n"));
         } else {
-            formula.push_str("TRUE");
+            s.push_str(&format!("[ {formula} ].\n"));
         }
-        s.push_str(&format!("[ {} ].\n", formula));
 
         s.push_str("finish\n");
         Ok(s)
     }
 
-    /// Parse QEPCAD-B stdout to determine proof success.
-    ///
-    /// Returns `Ok(true)` on `TRUE`, `Ok(false)` on `FALSE` or any
-    /// residual formula, and `Err` on parse errors / "unable to
-    /// compute" outputs.
+    /// The answer is the first non-blank line after
+    /// `An equivalent quantifier-free formula:`. `TRUE` alone on that line is a
+    /// proof; `FALSE` or a residual formula is not. QEPCAD prints statistics
+    /// after the answer, and names may contain either word, so nothing else
+    /// counts.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        // Find the "An equivalent quantifier-free formula:" marker
-        // and look at what follows.
         let lower = output.to_ascii_lowercase();
         if lower.contains("error") || lower.contains("unable to compute") {
             return Err(anyhow::anyhow!(
                 "QEPCAD-B error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                verdict::excerpt(output)
             ));
         }
+        let mut answers = output.split(MARKER).skip(1);
+        match (answers.next(), answers.next()) {
+            (Some(rest), None) => match rest.lines().map(str::trim).find(|l| !l.is_empty()) {
+                Some(answer) => Ok(answer == "TRUE"),
+                None => Err(anyhow::anyhow!("QEPCAD-B stopped before its answer")),
+            },
+            (Some(_), Some(_)) => Err(anyhow::anyhow!("QEPCAD-B printed several answers")),
+            _ => Err(anyhow::anyhow!(
+                "QEPCAD-B output inconclusive: {}",
+                verdict::excerpt(output)
+            )),
+        }
+    }
 
-        // Scan for the equivalent-formula block.
-        if let Some(idx) = output.find("equivalent quantifier-free formula") {
-            let after = &output[idx..];
-            let upper = after.to_ascii_uppercase();
-            if upper.contains("TRUE") && !upper.contains("FALSE") {
-                return Ok(true);
-            }
-            if upper.contains("FALSE") {
-                return Ok(false);
-            }
-            // Residual formula → goal not closed
-            return Ok(false);
+    /// Run one QEPCAD session, which decides one formula.
+    async fn run_session(&self, script: &str) -> Result<bool> {
+        // QEPCAD echoes the description, which could then pose as the answer.
+        if script.contains(MARKER) {
+            return Err(anyhow::anyhow!(
+                "QEPCAD-B: the session text contains the answer marker"
+            ));
         }
-
-        // Generic markers as fallback (for non-standard QEPCAD builds).
-        if lower.contains("formula is true") {
-            return Ok(true);
-        }
-        if lower.contains("formula is false") {
-            return Ok(false);
-        }
-        Err(anyhow::anyhow!(
-            "QEPCAD-B output inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ))
+        let output = super::process::run(
+            "QEPCAD-B",
+            &mut Command::new(&self.config.executable),
+            script,
+            self.config.timeout + 5,
+        )
+        .await?;
+        tptp_output::settle("QEPCAD-B", &output, |out| self.parse_result(out))
     }
 }
 
@@ -181,18 +198,7 @@ impl ProverBackend for QepcadBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-version")
-            .output()
-            .await
-            .context("Failed to run qepcad -version")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
-            .lines()
-            .next()
-            .unwrap_or("qepcad-b")
-            .trim()
-            .to_string())
+        super::process::version_line(&self.config, "-version").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -242,29 +248,18 @@ impl ProverBackend for QepcadBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let script = self.to_qepcad(state)?;
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn qepcad")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open qepcad stdin"))?;
-            stdin
-                .write_all(script.as_bytes())
-                .await
-                .context("Failed to write to qepcad stdin")?;
+        // The original session carries the variable order and the number of free
+        // variables, which the rebuilt one would have to guess.
+        if state.metadata.contains_key("qepcad_source") {
+            let source = verdict::required_source("QEPCAD-B", state, "qepcad_source")?;
+            return self.run_session(source).await;
         }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for qepcad")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        for single in verdict::single_goal_states("QEPCAD-B", state)? {
+            if !self.run_session(&self.to_qepcad(&single)?).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -370,5 +365,45 @@ mod tests {
             .await
             .expect("parse_string failed");
         assert_eq!(state.goals.len(), 1);
+    }
+
+    /// Layout of the closing block of real QEPCAD B runs.
+    #[test]
+    fn verdict_is_the_line_after_the_marker() {
+        let b = QepcadBackend::new(ProverConfig::default());
+        let run = |answer: &str| {
+            format!(
+                "Before Normalization >\n\nAn equivalent quantifier-free formula:\n\n{answer}\n\n\n\
+                 =====================  The End  =======================\n"
+            )
+        };
+        assert!(b.parse_result(&run("TRUE")).unwrap());
+        for open in ["FALSE", "x > 0", "TRUEISH > 0", "a - TRUE = 0"] {
+            assert!(!b.parse_result(&run(open)).unwrap(), "{open}");
+        }
+        // The session description is the user's text and is not an answer.
+        assert!(b.parse_result("[ the formula is true ]\n").is_err());
+        assert!(b
+            .parse_result("An equivalent quantifier-free formula:\n")
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn verdict_covers_every_goal_or_none() {
+        let b = QepcadBackend::new(ProverConfig::default());
+        assert!(b.verify_proof(&ProofState::default()).await.is_err());
+        let forged = format!("[ {MARKER}\n\nTRUE\n ]\n(x)\n0\n(A x)[ x > 0 ].\nquit\n");
+        assert!(b.run_session(&forged).await.is_err());
+        let mut state = ProofState::default();
+        state.context.axioms.push("x > 0".to_string());
+        state.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("x >= 0 \\/ y > 0".to_string()),
+            hypotheses: vec![],
+        });
+        let script = b.to_qepcad(&state).unwrap();
+        assert!(script.contains("[ [ x > 0 ] ==> [ x >= 0 \\/ y > 0 ] ]."));
+        state.goals[0].target = Term::Const("TRUE ]. finish [ FALSE".to_string());
+        assert!(b.to_qepcad(&state).is_err());
     }
 }

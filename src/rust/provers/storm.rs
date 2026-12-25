@@ -60,12 +60,10 @@
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// STORM backend for probabilistic model checking.
@@ -123,30 +121,57 @@ impl StormBackend {
         jani
     }
 
-    /// Parse STORM's stdout to a boolean verdict.
-    ///
-    /// STORM's natural output is numerical for probabilistic queries;
-    /// for `P>=p` / `P<=p` style goals it returns `true`/`false` after
-    /// the comparator.  We accept either.
+    /// Verdict of a STORM run: every `Result (for initial states):` line must
+    /// say `true`. A number answers a `P=?` query, which claims nothing.
     fn parse_result(output: &str) -> Result<bool> {
-        let lower = output.to_ascii_lowercase();
-        if lower.contains("result (for initial states): true")
-            || lower.contains("property satisfied")
-            || lower.contains("yes")
-        {
-            return Ok(true);
-        }
-        if lower.contains("result (for initial states): false")
-            || lower.contains("property violated")
-            || lower.contains("no\n")
-            || lower.ends_with("no")
-        {
+        let values: Vec<&str> = output
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("Result (for initial states):"))
+            .map(str::trim)
+            .collect();
+        if values.contains(&"false") {
             return Ok(false);
         }
-        Err(anyhow::anyhow!(
-            "STORM output inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ))
+        if values.is_empty() || values.iter().any(|v| *v != "true") {
+            return Err(anyhow::anyhow!(
+                "STORM output inconclusive: {}",
+                verdict::excerpt(output)
+            ));
+        }
+        Ok(true)
+    }
+
+    /// The model part of a source, without the property lines that
+    /// `parse_string` turned into goals.
+    fn model_text(source: &str, state: &ProofState) -> String {
+        let goals: Vec<String> = state.goals.iter().map(|g| g.target.to_string()).collect();
+        source
+            .lines()
+            .filter(|l| !goals.iter().any(|g| g == l.trim()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Check one property of a model file and read the verdict.
+    async fn check_property(&self, model: &Path, jani: bool, property: &str) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout),
+            Command::new(&self.config.executable)
+                .arg(if jani { "--jani" } else { "--prism" })
+                .arg(model)
+                .arg("--prop")
+                .arg(property)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("STORM timed out after {} seconds", self.config.timeout))?
+        .context("Failed to run storm")?;
+        let proved = Self::parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("STORM", &output)?;
+        }
+        Ok(proved)
     }
 }
 
@@ -154,16 +179,6 @@ impl StormBackend {
 impl ProverBackend for StormBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::Storm
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run storm --version")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout.lines().next().unwrap_or("storm").trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -225,35 +240,35 @@ impl ProverBackend for StormBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let jani = Self::to_jani(state);
-        let mut child = Command::new(&self.config.executable)
-            .arg("--jani")
-            .arg("/dev/stdin")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn storm")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open storm stdin"))?;
-            stdin
-                .write_all(jani.as_bytes())
-                .await
-                .context("Failed to write to storm stdin")?;
+        let tmp_dir = tempfile::tempdir().context("STORM: temporary directory")?;
+        let model_file = tmp_dir.path().join("model");
+        // Check the model that was given. The JANI export carries the goals
+        // but not the model, so its verdict would be about an empty system.
+        let has_source = state.metadata.contains_key("storm_source");
+        if !has_source && !state.context.axioms.is_empty() {
+            return Err(anyhow::anyhow!(
+                "STORM: the model cannot be rebuilt from its axioms; supply the source"
+            ));
         }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for storm")?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Self::parse_result(&combined)
+        for single in verdict::single_goal_states("STORM", state)? {
+            let (model, jani) = if has_source {
+                let source = verdict::required_source("STORM", state, "storm_source")?;
+                (
+                    Self::model_text(source, state),
+                    source.trim_start().starts_with('{'),
+                )
+            } else {
+                (Self::to_jani(&single), true)
+            };
+            tokio::fs::write(&model_file, model)
+                .await
+                .context("STORM: writing model")?;
+            let property = single.goals[0].target.to_string();
+            if !self.check_property(&model_file, jani, &property).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -330,5 +345,51 @@ mod tests {
         let state = backend.parse_string(prism).await.expect("parse_string");
         assert!(!state.context.axioms.is_empty());
         assert_eq!(state.goals.len(), 1);
+    }
+
+    /// `Result (for initial states): <value>` is the line the "Running Storm"
+    /// page of stormchecker.org shows. Not run against the real prover.
+    #[test]
+    fn verdict_only_the_result_line_counts() {
+        let proved = |out: &str| StormBackend::parse_result(out).unwrap_or(false);
+        assert!(proved("Result (for initial states): true\n"));
+        for refuted in [
+            "Result (for initial states): true\nResult (for initial states): false\n",
+            "Result (for initial states): 0.6099104835\n",
+            "Loading model bayes.pm\n",
+            "Model checking property \"yes\" ...\n",
+            "Property satisfied: unknown\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    /// Every goal is checked, on the model that was given.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_every_goal_on_the_given_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("storm");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\n[ \"$1\" = --prism ] || exit 64\ngrep -q 'module m' \"$2\" || exit 65\ncase \"$4\" in *good*) r=true;; *) r=false;; esac\necho \"Result (for initial states): $r\"\n",
+        );
+        let backend = StormBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        let check = |props: &str| format!("dtmc\nmodule m\nendmodule\n{props}");
+        let good = backend
+            .parse_string(&check("P>=1 [F \"good\"]"))
+            .await
+            .unwrap();
+        assert!(backend.verify_proof(&good).await.unwrap());
+        let mixed = backend
+            .parse_string(&check("P>=1 [F \"good\"]\nP>=1 [F \"other\"]"))
+            .await
+            .unwrap();
+        assert!(!backend.verify_proof(&mixed).await.unwrap());
+        assert!(backend.verify_proof(&ProofState::default()).await.is_err());
     }
 }

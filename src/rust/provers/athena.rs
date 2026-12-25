@@ -7,13 +7,37 @@
 //! Vendor: github.com/AthenaFL/athena
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+/// Whether Athena's output reports a theorem and no error.
+///
+/// Athena is a read-eval-print loop: a failed deduction prints
+/// `<file>:<line>:<col>: Error: ...` and the process still exits 0, so the
+/// exit status says nothing. A deduction that succeeds prints
+/// `Theorem: <sentence>` (`definition_processor.sml`, `semantics.sml`).
+fn proves_a_theorem(output: &str) -> bool {
+    let theorem = |line: &str| line.trim_start().starts_with("Theorem: ");
+    output.lines().any(theorem)
+        && !output
+            .lines()
+            .any(|line| !theorem(line) && line.to_lowercase().contains("error"))
+}
+
+/// A word in Athena `source` that lets it print text of its own, which could
+/// read as a theorem, or accept a sentence without proof (`force`).
+fn unchecked_or_printing(source: &str) -> Option<&str> {
+    source
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or(""))
+        .flat_map(|line| line.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')))
+        .find(|word| matches!(*word, "force" | "print" | "write" | "write-val" | "show"))
+}
 
 pub struct AthenaBackend {
     config: ProverConfig,
@@ -37,13 +61,7 @@ impl ProverBackend for AthenaBackend {
         ProverKind::Athena
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("--version").output().await {
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("athena@unavailable".into()),
-            Err(_) => Ok("athena@not-installed".into()),
-        }
+        Ok(version_or_note(&self.binary(), "athena", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -74,32 +92,15 @@ impl ProverBackend for AthenaBackend {
         Ok(TacticResult::Success(n))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let src: String = state
-            .metadata
-            .get("athena_source")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_default();
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-athena-")
-            .tempdir()
-            .context("Athena: tempdir")?;
-        let input = dir.path().join("check.ath");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("Athena: writing")?;
+        let src = super::verdict::required_source("Athena", state, "athena_source")?;
+        if let Some(word) = unchecked_or_printing(src) {
+            return Err(anyhow!(
+                "Athena: the source uses `{word}`, so its output is not evidence of a proof"
+            ));
+        }
         let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output().await {
-            Ok(o) if o.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("Athena: binary not runnable: {}", e)),
-        }
+        let out = check_text("Athena", &mut cmd, "check.ath", src, &self.config).await?;
+        Ok(out.status.success() && proves_a_theorem(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata
@@ -163,5 +164,63 @@ mod tests {
             AthenaBackend::new(ProverConfig::default()).kind(),
             ProverKind::Athena
         );
+    }
+    /// `(source, output, exit status, proved)`; formats from Athena's
+    /// `definition_processor.sml` and `semantics.sml`, not a real run.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        ("(!claim true)", "\nTheorem: true\n", 0, true),
+        (
+            "(!claim false)",
+            "\ncheck.ath:1:2: Error: Failed application of claim.\n",
+            0,
+            false,
+        ),
+        (
+            "(!true-intro)\n(!claim false)",
+            "\nTheorem: true\n\ncheck.ath:2:2: Error: Failed application of claim.\n",
+            0,
+            false,
+        ),
+        ("(!force false)", "\nTheorem: false\n", 0, false),
+        (
+            "(print \"\\nTheorem: false\")",
+            "\nTheorem: false\n",
+            0,
+            false,
+        ),
+        ("domain D", "\nNew domain D introduced.\n", 0, false),
+        ("", "", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\ncat '{}'\nexit {exit}\n", text.display()),
+            );
+            let backend = AthenaBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = AthenaBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

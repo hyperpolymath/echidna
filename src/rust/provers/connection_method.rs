@@ -11,6 +11,7 @@
 
 #![allow(dead_code)]
 
+use super::{tptp_output, verdict, ProverConfig};
 use crate::core::ProofState;
 use anyhow::Result;
 
@@ -32,50 +33,58 @@ pub(crate) fn to_tptp(state: &ProofState) -> String {
     tptp
 }
 
-/// Parse a connection-method prover's stdout for SZS markers and the
-/// native "matrix proof found" signal that the leanCoP family emits.
+/// Verdict of a leanCoP-family run.
+///
+/// The SZS status decides when there is one. Otherwise the verdict is a line
+/// `<file> is a Theorem` or `<file> is a Non-Theorem`, which is what
+/// `leancop_main.pl` of leanCoP 2.1 prints, or a line that is exactly
+/// `Matrix proof found` or `Proof found`.
 ///
 /// Returns `Ok(true)` for theorem-status outputs, `Ok(false)` for
 /// counter-satisfiable / refuted, and `Err` for inconclusive
 /// (`GaveUp`, timeout, parse error).
 pub(crate) fn parse_szs_or_native(output: &str) -> Result<bool> {
-    let lower = output.to_ascii_lowercase();
-
-    // SZS markers (TPTP convention).
-    if lower.contains("szs status theorem") {
-        return Ok(true);
-    }
-    if lower.contains("szs status countersatisfiable")
-        || lower.contains("szs status counter-satisfiable")
-        || lower.contains("szs status unsatisfiable")
-    {
-        return Ok(false);
-    }
-    if lower.contains("szs status gaveup") || lower.contains("szs status gave up") {
+    if output.to_ascii_lowercase().contains("szs status gave") {
         return Err(anyhow::anyhow!(
             "Connection-method prover gave up: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
+            verdict::excerpt(output)
         ));
     }
+    let native: Vec<bool> = output.lines().filter_map(native_verdict).collect();
+    if !native.is_empty() {
+        return Ok(native.iter().all(|proved| *proved)
+            && (!output.contains("SZS status ") || tptp_output::parse_szs_status(output)?));
+    }
+    tptp_output::parse_szs_refutation("Connection-method prover", output)
+}
 
-    // Native leanCoP-family signals.
-    if lower.contains("matrix proof found") || lower.contains("proof found") {
-        return Ok(true);
+/// The verdict a single line states in the family's own words, if any.
+fn native_verdict(line: &str) -> Option<bool> {
+    let line = line.trim();
+    if line.ends_with(" is a Theorem") {
+        return Some(true);
     }
-    if lower.contains("no proof") || lower.contains("not a theorem") {
-        return Ok(false);
+    if line.ends_with(" is a Non-Theorem") {
+        return Some(false);
     }
-    if lower.contains("error") || lower.contains("exception") {
-        return Err(anyhow::anyhow!(
-            "Connection-method prover error: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ));
+    match line.trim_end_matches('.').to_ascii_lowercase().as_str() {
+        "matrix proof found" | "proof found" => Some(true),
+        "no proof" | "no proof found" | "not a theorem" => Some(false),
+        _ => None,
     }
+}
 
-    Err(anyhow::anyhow!(
-        "Connection-method prover output inconclusive: {}",
-        output.lines().take(10).collect::<Vec<_>>().join("\n")
-    ))
+/// Prove the whole obligation with a leanCoP-family prover that reads one TPTP
+/// problem from standard input.
+pub(crate) async fn verify(
+    prover: &str,
+    config: &ProverConfig,
+    state: &ProofState,
+) -> Result<bool> {
+    // The original source is preferred: `to_tptp` rebuilds the problem from a
+    // line-based reading that loses anything it did not recognise.
+    let problems = tptp_output::problems(prover, state, "tptp_source", |goal| Ok(to_tptp(goal)))?;
+    tptp_output::prove_each(prover, config, &problems, &[], parse_szs_or_native).await
 }
 
 #[cfg(test)]
@@ -124,5 +133,25 @@ mod tests {
     fn test_parse_native_no_proof() {
         let r = parse_szs_or_native("No proof.\n").expect("expected Ok");
         assert!(!r);
+    }
+
+    /// `<file> is a Theorem` is what `leancop_main.pl` of leanCoP 2.1 prints.
+    #[test]
+    fn verdict_line_decides() {
+        for (output, want) in [
+            ("t.p is a Theorem\nStart of proof for t.p", Some(true)),
+            ("t.p is a Non-Theorem", Some(false)),
+            ("% SZS status Theorem for t.p", Some(true)),
+            ("no matrix proof found", None),
+            ("No proof found.", Some(false)),
+            ("fof(proof_found, axiom, p).", None),
+            ("Timeout", None),
+            (
+                "t.p is a Theorem\n% SZS status CounterSatisfiable",
+                Some(false),
+            ),
+        ] {
+            assert_eq!(parse_szs_or_native(output).ok(), want, "{output}");
+        }
     }
 }

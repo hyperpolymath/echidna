@@ -12,6 +12,7 @@
 
 #![allow(dead_code)]
 
+use super::process::OutputWithin;
 use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -19,7 +20,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
 
 /// MizAR automated reasoning backend
@@ -36,24 +37,14 @@ impl MizARBackend {
 
     /// Parse MizAR output to determine success or failure
     ///
-    /// Success: "Verified Successfully" or "The proof structure is correct".
-    /// Failure: "Error" or "failed" (case-insensitive) in output.
+    /// Success: the line `Verified Successfully` and no error. An error
+    /// ("Error" or "failed") anywhere wins over a success line.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let output_lower = output.to_lowercase();
-
-        // Check for success markers first
-        if output.contains("Verified Successfully")
-            || output.contains("The proof structure is correct")
-        {
-            return Ok(true);
-        }
-
-        // Check for failure markers
-        if output_lower.contains("error") || output_lower.contains("failed") {
+        let lower = output.to_lowercase();
+        if lower.contains("error") || lower.contains("failed") {
             return Ok(false);
         }
-
-        Ok(false)
+        Ok(verdict::has_line(output, "Verified Successfully"))
     }
 }
 
@@ -63,30 +54,18 @@ impl ProverBackend for MizARBackend {
         ProverKind::MizAR
     }
 
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to get MizAR version")?;
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    }
-
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
         self.parse_string(&content).await
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let temp_path = "/tmp/echidna_mizar_ar.miz";
-        tokio::fs::write(temp_path, content).await?;
-        Ok(ProofState {
-            goals: vec![],
-            context: crate::core::Context::default(),
-            proof_script: vec![],
-            metadata: std::collections::HashMap::new(),
-        })
+        let mut state = ProofState::default();
+        state.metadata.insert(
+            "mizar_ar_source".to_string(),
+            serde_json::Value::String(content.to_string()),
+        );
+        Ok(state)
     }
 
     async fn apply_tactic(&self, _state: &ProofState, _tactic: &Tactic) -> Result<TacticResult> {
@@ -96,32 +75,26 @@ impl ProverBackend for MizARBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if state.proof_script.is_empty() {
-            return Ok(false);
-        }
-        let content = state
-            .proof_script
-            .iter()
-            .map(|t| format!("{:?}", t))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let temp_path = "/tmp/echidna_mizar_ar.miz";
-        tokio::fs::write(temp_path, &content).await?;
+        // The article itself: a proof script in echidna's own tactic notation
+        // is not Mizar, and MizAR's answer about it would mean nothing.
+        let article = verdict::required_source("MizAR", state, "mizar_ar_source")?;
+        let dir = tempfile::tempdir().context("MizAR: tempdir")?;
+        let path = dir.path().join("article.miz");
+        tokio::fs::write(&path, article).await?;
 
         let output = Command::new(&self.config.executable)
             .arg("-atp")
-            .arg(temp_path)
+            .arg(&path)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .output()
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run MizAR")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        self.parse_result(&combined)
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("MizAR", &output)?;
+        }
+        Ok(proved)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -216,5 +189,44 @@ mod tests {
         let backend = MizARBackend::new(config);
         let output = "Error: type mismatch\n";
         assert!(!backend.parse_result(output).unwrap());
+    }
+
+    /// MizAR is a web service with no documented command-line output; the
+    /// success line is the one this backend has always expected.
+    #[test]
+    fn verdict_an_error_beats_the_success_line() {
+        let b = MizARBackend::new(ProverConfig::default());
+        for (out, want) in [
+            ("Verified Successfully\n", true),
+            (
+                "Verified Successfully\nError: *4 inference not accepted\n",
+                false,
+            ),
+            ("theorem Not_Verified Successfully\n", false),
+            ("", false),
+        ] {
+            assert_eq!(b.parse_result(out).unwrap(), want, "{out}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_is_about_the_parsed_article() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("mizar");
+        super::super::test_fixture::write_executable(
+            &exe,
+            "#!/bin/sh\n[ \"$1\" = -atp ] || exit 9\n\
+             if grep -q contradiction \"$2\"; then echo 'Error: *4'; else echo 'Verified Successfully'; fi\n",
+        );
+        let b = MizARBackend::new(ProverConfig {
+            executable: exe,
+            ..Default::default()
+        });
+        let good = b.parse_string("theorem 1 = 1;").await.unwrap();
+        let bad = b.parse_string("theorem contradiction;").await.unwrap();
+        assert!(b.verify_proof(&good).await.unwrap());
+        assert!(!b.verify_proof(&bad).await.unwrap());
+        assert!(b.verify_proof(&ProofState::default()).await.is_err());
     }
 }

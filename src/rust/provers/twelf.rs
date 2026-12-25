@@ -6,8 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 pub struct TwelfBackend {
     config: ProverConfig,
@@ -23,14 +21,22 @@ impl TwelfBackend {
         }
         Ok(s)
     }
+    /// The server answers its start-up and then each command with a line
+    /// `%% OK %%` or `%% ABORT %%`, start-up included (Twelf source,
+    /// `src/server/server.sml`). The start-up answer says nothing about the
+    /// signature, so loading it must add a second `%% OK %%`.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        if l.contains("ok") || l.contains("type-checked") {
+        if super::verdict::has_line(output, "%% ABORT %%") {
+            return Ok(false);
+        }
+        let ok = output.lines().filter(|l| l.trim() == "%% OK %%").count();
+        if ok >= 2 {
             Ok(true)
-        } else if l.contains("error") {
-            Ok(false)
         } else {
-            Err(anyhow::anyhow!("Twelf inconclusive"))
+            Err(anyhow::anyhow!(
+                "Twelf inconclusive: {}",
+                super::verdict::excerpt(output)
+            ))
         }
     }
 }
@@ -80,49 +86,36 @@ impl ProverBackend for TwelfBackend {
         Err(anyhow::anyhow!("Twelf: use LF declarations"))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("Twelf timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        let input = if let Some(src) = state.metadata.get("twelf_source").and_then(|v| v.as_str()) {
-            src.to_string()
-        } else {
-            self.to_input_format(state)?
+        // `twelf-server` ignores its arguments and reads commands, not a
+        // signature, from standard input: give it a file and `loadFile`.
+        let dir = tempfile::Builder::new()
+            .prefix("echidna-twelf-")
+            .tempdir()
+            .context("Twelf: tempdir")?;
+        let path = match state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            Some(path) => std::path::absolute(path).context("Twelf: source path")?,
+            None => {
+                let source = super::verdict::required_source("Twelf", state, "twelf_source")?;
+                let path = dir.path().join("check.elf");
+                tokio::fs::write(&path, source)
+                    .await
+                    .context("Twelf: writing input")?;
+                path
+            },
         };
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Twelf")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
+        let path = path.to_string_lossy();
+        if path.contains('\n') {
+            return Err(anyhow::anyhow!("Twelf: the source path has a line break"));
         }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        let output = super::process::run(
+            "Twelf",
+            &mut Command::new(&self.config.executable),
+            &format!("loadFile {path}\nOS.exit\n"),
+            self.config.timeout + 5,
         )
-        .await
-        .context("Twelf timed out")??;
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+        .await?;
+        super::verdict::require_success("Twelf", &output)?;
+        self.parse_result(&super::verdict::combined(&output))
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)
@@ -207,6 +200,80 @@ mod tests {
             timeout: 10,
             ..Default::default()
         });
-        assert!(b.parse_result("OK").unwrap());
+        assert!(b
+            .parse_result("Twelf 1.7.1\n%% OK %%\n[Opening file x.elf]\n%% OK %%\n")
+            .unwrap());
+    }
+    /// `(source, output, exit status, proved)`; the server answers come from
+    /// Twelf's `server.sml`, not a real run. The first `OK` is the one for
+    /// start-up.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        (
+            "nat : type.",
+            "Twelf 1.7.1\n%% OK %%\n[Opening file x]\nnat : type.\n%% OK %%\n",
+            0,
+            true,
+        ),
+        (
+            "nat : typo.",
+            "Twelf 1.7.1\n%% OK %%\nx:1.7-1.11 Error: \n%% ABORT %%\n",
+            0,
+            false,
+        ),
+        (
+            "ok : type.",
+            "Twelf 1.7.1\n%% OK %%\nok : type.\n%% ABORT %%\n",
+            0,
+            false,
+        ),
+        ("nat : type.", "Twelf 1.7.1\n%% OK %%\n", 0, false),
+        ("nat : type.", "Twelf 1.7.1\n%% OK %%\n%% OK %%\n", 1, false),
+        ("", "Twelf 1.7.1\n%% OK %%\n%% OK %%\n", 0, false),
+    ];
+
+    #[test]
+    fn verdict_start_up_ok_is_not_a_proof() {
+        let b = TwelfBackend::new(ProverConfig::default());
+        for output in [
+            "Twelf 1.7.1\n%% OK %%\n",
+            "%% OK %%\nError: token\n%% ABORT %%\n",
+        ] {
+            assert!(!b.parse_result(output).unwrap_or(false), "{output:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!(
+                    "#!/bin/sh\ncat >/dev/null\ncat '{}'\nexit {exit}\n",
+                    text.display()
+                ),
+            );
+            let backend = TwelfBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = TwelfBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

@@ -631,6 +631,11 @@ impl ProverDispatcher {
         .await
     }
 
+    /// The time limit one solver run gets.
+    pub fn time_limit(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.config.timeout)
+    }
+
     /// The prover configuration the dispatcher uses when the caller gives
     /// none: defaults, with the dispatch timeout.
     fn base_config(&self) -> ProverConfig {
@@ -1040,6 +1045,17 @@ impl ProverDispatcher {
             )
             .await?;
 
+        // Cross-checking wants independent provers. A repeated prover, or the
+        // primary again, confirms nothing: it would count one solver twice and
+        // lift the trust level on its own word.
+        let mut distinct: Vec<ProverKind> = Vec::new();
+        for &p in additional_provers {
+            if p != primary_prover && !distinct.contains(&p) {
+                distinct.push(p);
+            }
+        }
+        let additional_provers = distinct.as_slice();
+
         if additional_provers.is_empty() {
             return Ok(primary_result);
         }
@@ -1091,9 +1107,27 @@ impl ProverDispatcher {
         )];
         let mut provers_used = vec![format!("{:?}", primary_prover)];
 
+        // A proof confirms only when the binary that gave it matched its pin,
+        // before and after the run. An unverified solver still takes part in
+        // arbitration, where it can only withhold a verdict; it cannot raise
+        // trust.
+        let mut confirming_count =
+            u32::from(primary_result.outcome.is_proved() && solver_integrity_ok);
+
         for &additional in available_cross_checkers.iter() {
-            match self.verify_proof(additional, content).await {
-                Ok(result) => {
+            let integrity = self.check_integrity(additional).await;
+            let run = self
+                .dispatch_checked_inner(
+                    additional,
+                    ProofSource::Content(content),
+                    None,
+                    integrity,
+                    self.base_config(),
+                )
+                .await;
+            match run {
+                Ok((result, integrity_ok)) => {
+                    confirming_count += u32::from(result.outcome.is_proved() && integrity_ok);
                     provers_used.push(format!("{:?}", additional));
                     attempts.push(ProverAttempt::new(
                         additional,
@@ -1112,8 +1146,6 @@ impl ProverDispatcher {
         let arbiter =
             ResultArbiter::new(self.config.arbitration_policy, self.config.timeout * 1000);
         let arbitration = arbiter.arbitrate(&attempts);
-
-        let confirming_count = attempts.iter().filter(|a| a.outcome.is_proved()).count() as u32;
 
         let elapsed = start.elapsed().as_millis() as u64;
 

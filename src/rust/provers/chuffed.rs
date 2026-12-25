@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Chuffed lazy clause generation CP solver backend
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 pub struct ChuffedBackend {
     config: ProverConfig,
@@ -24,17 +23,7 @@ impl ChuffedBackend {
         Ok(s)
     }
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        if l.contains("----------") || l.contains("==========") {
-            Ok(true)
-        } else if l.contains("unsatisfiable")
-            || l.contains("=====unsatisfiable=====")
-            || l.contains("error")
-        {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!("Chuffed inconclusive"))
-        }
+        verdict::flatzinc_verdict("Chuffed", output)
     }
 }
 #[async_trait]
@@ -100,55 +89,14 @@ impl ProverBackend for ChuffedBackend {
         Err(anyhow::anyhow!("Chuffed: CP solver, not interactive"))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // Prefer the original FlatZinc source — reconstructing from the
-        // Term IR via `to_input_format` loses all constraint structure.
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("Chuffed timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        let input = if let Some(src) = state
-            .metadata
-            .get("chuffed_source")
-            .and_then(|v| v.as_str())
-        {
-            src.to_string()
-        } else {
-            self.to_input_format(state)?
-        };
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Chuffed")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
-        }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        let (path, _guard) = verdict::source_file("Chuffed", state, "chuffed_source", ".fzn")?;
+        verdict::check_file(
+            "Chuffed",
+            Command::new(&self.config.executable).arg(path),
+            self.config.timeout + 5,
+            |out| self.parse_result(out),
         )
         .await
-        .context("Chuffed timed out")??;
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)
@@ -426,5 +374,21 @@ mod tests {
             .expect("version must enforce its own deadline")
             .unwrap_err();
         assert!(error.to_string().contains("--help timed out"));
+    }
+
+    /// Lines from real Chuffed 0.13.2 runs. A traced separator before the
+    /// status line must not count.
+    #[test]
+    fn verdict_status_line_beats_a_separator() {
+        let b = ChuffedBackend::new(ProverConfig::default());
+        assert!(b.parse_result("x = 3;\n\n----------\n").unwrap());
+        for output in [
+            "=====UNSATISFIABLE=====\n% Top level failure!\n",
+            "----------\n=====UNSATISFIABLE=====\n",
+            "=====UNKNOWN=====\n",
+        ] {
+            assert!(!b.parse_result(output).unwrap(), "{output}");
+        }
+        assert!(b.parse_result("% ---------- \n").is_err());
     }
 }

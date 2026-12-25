@@ -11,7 +11,8 @@
 //! theorem that the caller wants refuted.
 
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::process::{version_limit, OutputWithin};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
@@ -35,13 +36,36 @@ impl NitpickBackend {
     }
 }
 
+/// Nitpick looks for a counterexample, so it can refute a theorem but never
+/// prove one. A counterexample means "not proved"; anything else, such as
+/// "Nitpick found no counterexample", settles nothing.
+fn refutation(output: &str) -> Result<bool> {
+    let refuted = output.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("Nitpick found a counterexample")
+            || line.starts_with("Nitpick found a quasi genuine counterexample")
+            || line.starts_with("Nitpick found a potentially spurious counterexample")
+    });
+    if refuted {
+        return Ok(false);
+    }
+    Err(anyhow!(
+        "Nitpick found no counterexample, which is not a proof: {}",
+        verdict::excerpt(output)
+    ))
+}
+
 #[async_trait]
 impl ProverBackend for NitpickBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::Nitpick
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("version").output().await {
+        match Command::new(self.binary())
+            .arg("version")
+            .output_within(version_limit(self.config.timeout))
+            .await
+        {
             Ok(o) if o.status.success() => Ok(format!(
                 "{}+nitpick",
                 String::from_utf8_lossy(&o.stdout).trim()
@@ -83,12 +107,7 @@ impl ProverBackend for NitpickBackend {
     // returns false otherwise. Consumers treat Nitpick as a negative-class
     // signal — success here means the candidate theorem is known-false.
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let src: String = state
-            .metadata
-            .get("nitpick_source")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_default();
+        let src = verdict::required_source("Nitpick", state, "nitpick_source")?;
         let dir = tempfile::Builder::new()
             .prefix("echidna-nitpick-")
             .tempdir()
@@ -107,11 +126,8 @@ impl ProverBackend for NitpickBackend {
         for a in &self.config.args {
             cmd.arg(a);
         }
-        match cmd.output().await {
-            Ok(o) => {
-                let out = String::from_utf8_lossy(&o.stdout);
-                Ok(out.contains("Nitpick found a counterexample") || out.contains("Nitpicking"))
-            },
+        match cmd.output_within(self.config.timeout).await {
+            Ok(o) => refutation(&String::from_utf8_lossy(&o.stdout)),
             Err(e) => Err(anyhow!("Nitpick: binary not runnable: {}", e)),
         }
     }
@@ -175,5 +191,19 @@ mod tests {
             NitpickBackend::new(ProverConfig::default()).kind(),
             ProverKind::Nitpick
         );
+    }
+
+    /// "Nitpicking formula..." is Nitpick's progress message, and both answers
+    /// are quoted from its user's guide, not from a real run.
+    #[test]
+    fn verdict_a_counterexample_is_never_a_proof() {
+        for output in [
+            "Nitpicking formula...\nNitpick found a counterexample for card 'a = 3:",
+            "Nitpicking formula...\nNitpick found a potentially spurious counterexample:",
+        ] {
+            assert!(!refutation(output).unwrap(), "{output}");
+        }
+        assert!(refutation("Nitpicking formula...\nNitpick found no counterexample.").is_err());
+        assert!(refutation("").is_err());
     }
 }

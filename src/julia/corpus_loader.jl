@@ -133,13 +133,14 @@ site.
 A `Vector{NamedTuple}` where each element has fields:
     (:proof_state_fields, :candidate_premise_field_rows,
      :relevant_indices, :prover_symbol, :adapter, :qualified,
-     :hazards)
+     :hazards, :disciplines, :proof)
 
 `:proof_state_fields` is a NamedTuple with `(goal, context,
 hypotheses, available_premises, proof_depth, metadata)` ready to be
 spread into a `ProofState(prover_kind, …)` call. `:hazards` carries
 the Rust `AxiomUsage` flags so callers can drop entries with
-`postulate / believe_me / admitted / sorry / trustme`.
+`postulate / believe_me / admitted / sorry / trustme`. `:disciplines` holds the
+`discipline:<tag>` entries of `axiom_usage.other` as `Symbol`s.
 
 Premises are extracted from each entry's `dependencies` field. Each
 dependency becomes a candidate premise; `relevant_indices` initially
@@ -221,6 +222,7 @@ function corpus_to_training_examples(corpus, prover_kind::Symbol)
             adapter = adapter,
             qualified = qualified,
             hazards = hazards,
+            disciplines = entry_disciplines(entry),
             proof = proof,
         ))
     end

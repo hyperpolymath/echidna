@@ -11,17 +11,13 @@
 with Axiom_Types;  use Axiom_Types;
 with Axiom_Policy; use Axiom_Policy;
 with Interfaces.C; use Interfaces.C;
-with System.Address_To_Access_Conversions;
+with System;       use type System.Address;
 
 package body Axiom_C_Bridge with SPARK_Mode => Off is
 
    --  Overlay type: C uint8 array for the danger levels wire format
    type Byte_Array is array (Natural range <>) of Interfaces.C.unsigned_char
    with Convention => C;
-   type Byte_Array_Ptr is access all Byte_Array;
-
-   package Byte_Conversions is
-     new System.Address_To_Access_Conversions (Byte_Array (0 .. 0));
 
    --  Map a C uint8 to DangerLevel; returns False if value is out of range.
    function To_Danger (B : Interfaces.C.unsigned_char;
@@ -37,7 +33,9 @@ package body Axiom_C_Bridge with SPARK_Mode => Off is
    end To_Danger;
 
    --  Map AxiomPolicy to C int32
-   function Policy_To_Int (P : Axiom_Policy) return Interfaces.C.int is
+   function Policy_To_Int (P : Axiom_Types.Axiom_Policy)
+      return Interfaces.C.int
+   is
    begin
       case P is
          when Policy_Clean      => return 0;
@@ -119,7 +117,7 @@ package body Axiom_C_Bridge with SPARK_Mode => Off is
       end if;
 
       declare
-         Result : Axiom_Policy;
+         Result : Axiom_Types.Axiom_Policy;
       begin
          if N = 0 then
             Result := Policy_Clean;

@@ -34,7 +34,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// ABC logic synthesis and formal verification backend
@@ -145,83 +145,109 @@ impl AbcBackend {
         Ok(script)
     }
 
-    /// Parse ABC verification output to determine success or failure
+    /// Parse ABC verification output to determine success or failure.
     ///
-    /// ABC reports results in several forms:
-    /// - "Property proved" — all outputs are UNSAT (property holds)
-    /// - "Output N is SAT" — counterexample found at output N
-    /// - "UNDECIDED" — verification could not conclude
-    /// - "Networks are equivalent" — equivalence checking success (cec/dsec)
-    /// - "Networks are NOT equivalent" — equivalence checking failure
+    /// ABC always exits 0. Its verdicts are whole phrases at the start of a
+    /// line; a design's own names appear only later in a line:
+    /// - `Property proved.` (`pdr`, `int`)
+    /// - `Output 0 of miter "m" was asserted in frame 3.` (counterexample)
+    /// - `UNSATISFIABLE` / `SATISFIABLE` (`dprove`, `iprove`, `sat`)
+    /// - `Networks are equivalent` / `Networks are NOT EQUIVALENT` (`cec`)
+    /// - `Status = 0` from `print_status` (counterexample)
+    ///
+    /// `No output asserted in N frames` is a bounded check, not a proof.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let mut found_proved = false;
-        let mut found_sat = false;
-        let mut found_equiv = false;
-        let mut found_error = false;
-
-        for line in output.lines() {
-            let trimmed = line.trim();
-
-            // Property proved (PDR/BMC/INT success)
-            if trimmed.contains("Property proved")
-                || trimmed.contains("property proved")
-                || trimmed.contains("UNSAT")
+        let mut proved = false;
+        let mut refuted = false;
+        for line in output.lines().map(str::trim) {
+            let lower = line.to_ascii_lowercase();
+            let starts = |phrases: &[&str]| phrases.iter().any(|p| lower.starts_with(p));
+            if starts(&[
+                "error",
+                "cannot ",
+                "** ",
+                "the current network is not",
+                "empty network",
+            ]) || starts(&[
+                "there is no current network",
+                "miter computation has failed",
+            ]) || starts(&["networks have different number"])
+                || lower.contains("abc: command not found")
             {
-                found_proved = true;
+                return Err(anyhow!("ABC error: {}", verdict::excerpt(output)));
             }
-
-            // Counterexample found (property violation)
-            if trimmed.contains("is SAT")
-                || trimmed.contains("is sat")
-                || trimmed.contains("Output") && trimmed.contains("asserted")
-            {
-                found_sat = true;
-            }
-
-            // Equivalence checking results
-            if trimmed.contains("Networks are equivalent") {
-                found_equiv = true;
-            }
-            if trimmed.contains("Networks are NOT equivalent") {
-                found_sat = true;
-            }
-
-            // Undecided — inconclusive result
-            if trimmed.contains("UNDECIDED") || trimmed.contains("undecided") {
+            if starts(&["undecided", "property undecided", "networks are undecided"]) {
                 return Err(anyhow!(
                     "ABC verification undecided (resource limit reached)"
                 ));
             }
-
-            // Error conditions
-            if trimmed.starts_with("Error:")
-                || trimmed.starts_with("Cannot")
-                || trimmed.contains("abc: command not found")
+            if starts(&[
+                "property proved.",
+                "networks are equivalent",
+                "unsatisfiable",
+            ]) {
+                proved = true;
+            }
+            if starts(&[
+                "networks are not equivalent",
+                "satisfiable",
+                "property failed",
+            ]) || starts(&["status = 0 "])
+                || lower.starts_with("output ")
+                    && (lower.contains(" was asserted in frame ") || lower.contains(" is sat"))
             {
-                found_error = true;
+                refuted = true;
             }
         }
+        match (refuted, proved) {
+            (true, _) => Ok(false),
+            (false, true) => Ok(true),
+            (false, false) => Err(anyhow!("ABC inconclusive: {}", verdict::excerpt(output))),
+        }
+    }
 
-        if found_error && !found_proved && !found_equiv {
+    /// Run an ABC command script and read its verdict.
+    async fn run_script(&self, script: &str) -> Result<bool> {
+        let tmp_dir =
+            tempfile::tempdir().context("Failed to create temporary directory for ABC")?;
+        let tmp_file = tmp_dir.path().join("verify.abc");
+        tokio::fs::write(&tmp_file, script)
+            .await
+            .context("Failed to write temporary ABC script file")?;
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout),
+            Command::new(&self.config.executable)
+                .arg("-f")
+                .arg(&tmp_file)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| anyhow!("ABC timed out after {} seconds", self.config.timeout))?
+        .context("Failed to execute ABC")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("ABC", &output)?;
+        }
+        Ok(proved)
+    }
+
+    /// Read one design and check its outputs with `verify_cmd`.
+    async fn run_design(&self, read_cmd: &str, verify_cmd: &str) -> Result<bool> {
+        // On a single design these compare it with its own source file, so
+        // they answer "equivalent" even when an output is asserted.
+        if matches!(verify_cmd, "cec" | "dsec") {
             return Err(anyhow!(
-                "ABC error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                "ABC `{verify_cmd}` compares two designs and cannot prove a property of one"
             ));
         }
-
-        // SAT (counterexample) overrides any partial "proved" messages
-        if found_sat {
-            return Ok(false);
-        }
-
-        if found_proved || found_equiv {
-            return Ok(true);
-        }
-
-        Err(anyhow!(
-            "ABC inconclusive: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
+        // The engines work on an AIG, which `strash` builds.
+        self.run_script(&format!(
+            "{read_cmd}\nstrash\n{verify_cmd}\nprint_status\nquit\n"
         ))
+        .await
     }
 
     /// Parse an AIGER/BLIF/Verilog file to extract design structure
@@ -381,31 +407,7 @@ impl ProverBackend for AbcBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-c")
-            .arg("version; quit")
-            .output()
-            .await
-            .context("Failed to run ABC")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        // ABC prints version info like "UC Berkeley, ABC 1.01" in banner
-        let version = combined
-            .lines()
-            .find(|l| {
-                l.contains("ABC")
-                    || l.contains("abc")
-                    || l.contains("version")
-                    || l.contains("UC Berkeley")
-            })
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        super::process::version_matching(&self.config, &["-c", "version; quit"], "abc").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -581,9 +583,6 @@ impl ProverBackend for AbcBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        // Prefer the original source — parsing ABC/BLIF/AIGER into the
-        // generic Term IR and reconstructing via `to_abc_script` loses
-        // structure for anything beyond a one-command script.
         let method = state
             .metadata
             .get("abc_method")
@@ -611,129 +610,47 @@ impl ProverBackend for AbcBackend {
                 Some("v") => format!("read_verilog {}", path),
                 _ => format!("read {}", path),
             };
-            let script = format!("{}\n{}\nprint_status\nquit\n", read_cmd, verify_cmd);
-            let tmp_dir =
-                tempfile::tempdir().context("Failed to create temporary directory for ABC")?;
-            let tmp_file = tmp_dir.path().join("verify.abc");
-            tokio::fs::write(&tmp_file, &script)
-                .await
-                .context("Failed to write temporary ABC script file")?;
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout),
-                Command::new(&self.config.executable)
-                    .arg("-f")
-                    .arg(&tmp_file)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| anyhow!("ABC timed out after {} seconds", self.config.timeout))?
-            .context("Failed to execute ABC")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+            return self.run_design(&read_cmd, &verify_cmd).await;
         }
 
-        if let Some(source) = state.metadata.get("abc_source").and_then(|v| v.as_str()) {
-            let trimmed = source.trim();
-            let (ext, read_cmd_base) = if trimmed.starts_with("aag") || trimmed.starts_with("aig") {
-                (".aig", "read_aiger")
-            } else if trimmed.starts_with(".model") || trimmed.starts_with(".inputs") {
-                (".blif", "read_blif")
-            } else {
-                // Inline script — just execute it directly.
-                ("", "")
-            };
+        // Without the source there is only a list of goal names, and the
+        // script `to_abc_script` builds from it does not contain them.
+        let source = verdict::required_source("ABC", state, "abc_source")?;
+        let trimmed = source.trim();
+        let design = if trimmed.starts_with("aag") || trimmed.starts_with("aig") {
+            Some(("design.aig", "read_aiger"))
+        } else if trimmed.starts_with(".model") || trimmed.starts_with(".inputs") {
+            Some(("design.blif", "read_blif"))
+        } else {
+            None
+        };
+        if let Some((name, read_cmd)) = design {
             let tmp_dir =
                 tempfile::tempdir().context("Failed to create temporary directory for ABC")?;
-            if ext.is_empty() {
-                let tmp_file = tmp_dir.path().join("verify.abc");
-                let script = format!("{}\n{}\nprint_status\nquit\n", source, verify_cmd);
-                tokio::fs::write(&tmp_file, &script)
-                    .await
-                    .context("Failed to write temporary ABC script file")?;
-                let output = tokio::time::timeout(
-                    tokio::time::Duration::from_secs(self.config.timeout),
-                    Command::new(&self.config.executable)
-                        .arg("-f")
-                        .arg(&tmp_file)
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .output(),
-                )
+            let design_file = tmp_dir.path().join(name);
+            tokio::fs::write(&design_file, source)
                 .await
-                .map_err(|_| anyhow!("ABC timed out after {} seconds", self.config.timeout))?
-                .context("Failed to execute ABC")?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let combined = format!("{}\n{}", stdout, stderr);
-                return self.parse_result(&combined);
-            } else {
-                let design_file = tmp_dir.path().join(format!("design{}", ext));
-                tokio::fs::write(&design_file, source)
-                    .await
-                    .context("Failed to write temporary ABC design file")?;
-                let script_file = tmp_dir.path().join("verify.abc");
-                let script = format!(
-                    "{} {}\n{}\nprint_status\nquit\n",
-                    read_cmd_base,
-                    design_file.display(),
-                    verify_cmd
-                );
-                tokio::fs::write(&script_file, &script)
-                    .await
-                    .context("Failed to write temporary ABC script file")?;
-                let output = tokio::time::timeout(
-                    tokio::time::Duration::from_secs(self.config.timeout),
-                    Command::new(&self.config.executable)
-                        .arg("-f")
-                        .arg(&script_file)
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .output(),
+                .context("Failed to write temporary ABC design file")?;
+            return self
+                .run_design(
+                    &format!("{read_cmd} {}", design_file.display()),
+                    &verify_cmd,
                 )
-                .await
-                .map_err(|_| anyhow!("ABC timed out after {} seconds", self.config.timeout))?
-                .context("Failed to execute ABC")?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let combined = format!("{}\n{}", stdout, stderr);
-                return self.parse_result(&combined);
-            }
+                .await;
         }
 
-        // Fallback: reconstruct an ABC script from the parsed IR.
-        let abc_script = self.to_abc_script(state)?;
-
-        // ABC can execute commands via -c flag or from a script file.
-        // For multi-line scripts, write to a temp file and use -f.
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for ABC")?;
-        let tmp_file = tmp_dir.path().join("verify.abc");
-        tokio::fs::write(&tmp_file, &abc_script)
+        // An inline command script. These commands can print any text, and
+        // ABC's own verdict could not be told apart from it.
+        if source
+            .split(|c: char| c.is_whitespace() || c == ';')
+            .any(|word| word == "echo" || word == "source" || word.starts_with('!'))
+        {
+            return Err(anyhow!(
+                "ABC: a script that uses `echo`, `source` or `!` can print its own verdict"
+            ));
+        }
+        self.run_script(&format!("{source}\n{verify_cmd}\nprint_status\nquit\n"))
             .await
-            .context("Failed to write temporary ABC script file")?;
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            Command::new(&self.config.executable)
-                .arg("-f")
-                .arg(&tmp_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .map_err(|_| anyhow!("ABC timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute ABC")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        self.parse_result(&combined)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -1097,5 +1014,104 @@ pdr
             script.contains("read_aiger design.aig"),
             "Should auto-detect .aig extension and use read_aiger"
         );
+    }
+
+    /// Output of real runs of the ABC bundled with Yosys (`yosys-abc`).
+    #[test]
+    fn verdict_reads_abc_phrases_at_the_start_of_a_line() {
+        let b = test_backend();
+        for (out, want) in [
+            (
+                "Verification of invariant with 1 clauses was successful.  Time = 0.00 sec\n\
+                 Property proved.  Time =     0.01 sec\nStatus = 1  Frames = 1   Cex is not defined.",
+                Some(true),
+            ),
+            ("UNSATISFIABLE  Time =     0.01 sec", Some(true)),
+            ("SATISFIABLE    Time =     0.01 sec", Some(false)),
+            ("SATISFIABLE (output = 0) Time =     0.01 sec", Some(false)),
+            (
+                "Networks are equivalent after structural hashing.  Time =     0.00 sec",
+                Some(true),
+            ),
+            ("Networks are NOT EQUIVALENT.  Time =     0.01 sec", Some(false)),
+            (
+                "Output 0 of miter \"Property proved.\" was asserted in frame 0.  Time = 0.01 sec",
+                Some(false),
+            ),
+            // One property of the script proved, another refuted or not read.
+            (
+                "Property proved.  Time = 0.01 sec\n\
+                 Output 0 of miter \"s\" was asserted in frame 1.",
+                Some(false),
+            ),
+            (
+                "Property proved.  Time = 0.01 sec\nCannot open input file \"nosuch.blif\". ",
+                None,
+            ),
+            (
+                "No output asserted in 1 frames. Resource limit reached (conf limit 0).\n\
+                 Status = -1  Frames = 0   Cex is not defined.",
+                None,
+            ),
+            ("The current network is not an AIG (run \"strash\").", None),
+            ("module UNSAT_checker", None),
+        ] {
+            assert_eq!(b.parse_result(out).ok(), want, "{out}");
+        }
+    }
+
+    const SAFE: &str = ".model Property\n.inputs a\n.outputs bad\n.latch n q 0\n\
+                        .names q a n\n11 1\n.names q bad\n1 1\n.end\n";
+    const UNSAFE: &str = ".model Property\n.inputs a\n.outputs bad\n.latch n q 0\n\
+                          .names q a n\n1- 1\n-1 1\n.names q bad\n1 1\n.end\n";
+
+    #[tokio::test]
+    async fn verdict_refuses_what_cannot_prove_the_property() {
+        let b = test_backend();
+        for method in ["cec", "dsec"] {
+            let mut s = b.parse_string(UNSAFE).await.unwrap();
+            s.metadata.insert("abc_method".into(), method.into());
+            let e = b.verify_proof(&s).await.unwrap_err();
+            assert!(e.to_string().contains("compares two designs"), "{e}");
+        }
+        let s = b
+            .parse_string("read x.v; echo Property proved.")
+            .await
+            .unwrap();
+        let e = b.verify_proof(&s).await.unwrap_err();
+        assert!(e.to_string().contains("its own verdict"), "{e}");
+    }
+
+    /// Against the real tool, when one is installed.
+    #[tokio::test]
+    async fn verdict_matches_a_real_abc() {
+        let found = ["yosys-abc", "berkeley-abc", "abc"]
+            .into_iter()
+            .find(|exe| {
+                std::process::Command::new(exe)
+                    .args(["-c", "version"])
+                    .output()
+                    .is_ok()
+            });
+        let Some(exe) = found else {
+            eprintln!("SKIP: no ABC binary");
+            return;
+        };
+        let b = AbcBackend::new(ProverConfig {
+            executable: PathBuf::from(exe),
+            timeout: 30,
+            ..Default::default()
+        });
+        for method in ["pdr", "int", "dprove"] {
+            for (design, want) in [(SAFE, true), (UNSAFE, false)] {
+                let mut s = b.parse_string(design).await.unwrap();
+                s.metadata.insert("abc_method".into(), method.into());
+                assert_eq!(
+                    b.verify_proof(&s).await.unwrap(),
+                    want,
+                    "{method}: {design}"
+                );
+            }
+        }
     }
 }

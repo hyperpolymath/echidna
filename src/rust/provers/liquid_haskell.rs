@@ -14,12 +14,11 @@
 //! Output reports SAFE / UNSAFE / ERROR per file.
 
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 pub struct LiquidHaskellBackend {
@@ -31,7 +30,6 @@ impl LiquidHaskellBackend {
         LiquidHaskellBackend { config }
     }
 
-    /// Generate a minimal Liquid-Haskell-annotated module for the goal.
     fn to_input_format(&self, state: &ProofState) -> Result<String> {
         let mut s = String::from(
             "-- SPDX-License-Identifier: MPL-2.0\n\
@@ -40,61 +38,78 @@ impl LiquidHaskellBackend {
              import Prelude hiding (Bool)\n\
              data Bool = True | False\n\n",
         );
-
-        if let Some(g) = state.goals.first() {
-            let cond = self.term_to_haskell_expr(&g.target);
-            s.push_str("{-@ goal :: { v: Bool | v == True } @-}\n");
-            s.push_str("goal :: Bool\n");
-            s.push_str(&format!("goal = {}\n", cond));
+        for (i, g) in state.goals.iter().enumerate() {
+            let cond = self.term_to_haskell_expr(&g.target)?;
+            s.push_str(&format!(
+                "{{-@ goal{i} :: {{ v: Bool | v == True }} @-}}\n\
+                 goal{i} :: Bool\ngoal{i} = {cond}\n"
+            ));
         }
-
         Ok(s)
     }
 
-    fn term_to_haskell_expr(&self, term: &Term) -> String {
-        match term {
+    /// Render a term as a Haskell expression. A term with no Haskell form is
+    /// an error: writing `True` in its place would prove a different goal.
+    fn term_to_haskell_expr(&self, term: &Term) -> Result<String> {
+        Ok(match term {
             Term::Const(name) | Term::Var(name) => match name.as_str() {
                 "true" | "True" => "True".into(),
                 "false" | "False" => "False".into(),
                 _ => name.clone(),
             },
             Term::App { func, args } => {
-                let f = self.term_to_haskell_expr(func);
+                let f = self.term_to_haskell_expr(func)?;
                 let a = args
                     .iter()
                     .map(|x| self.term_to_haskell_expr(x))
-                    .collect::<Vec<_>>()
+                    .collect::<Result<Vec<_>>>()?
                     .join(" ");
                 format!("({} {})", f, a)
             },
-            _ => "True".to_string(),
-        }
+            other => anyhow::bail!("Liquid Haskell: no translation for the term `{}`", other),
+        })
     }
 
-    /// Parse Liquid Haskell output.  Standalone `liquid` reports "RESULT:
-    /// SAFE" on success, "RESULT: UNSAFE" on failure.  The plugin path
-    /// reports the same via stdout.  Compile errors before LH runs are
-    /// returned as Err (inconclusive).
+    /// Read the per-module banner, `**** LIQUID: SAFE (5 constraints checked)
+    /// ****` (`RESULT: SAFE` in old releases). Every module must be safe.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        // SAFE markers — be specific so we don't false-positive on the
-        // word "safe" appearing in unrelated output.
-        if l.contains("result: safe") || l.contains("liquid: safe") || l.contains("** safe **") {
-            return Ok(true);
-        }
-        if l.contains("result: unsafe")
-            || l.contains("liquid: unsafe")
-            || l.contains("** unsafe **")
-            || l.contains("counter-example")
-        {
+        let banners: Vec<&str> = output
+            .lines()
+            .map(|l| l.trim_matches(|c: char| c == '*' || c.is_whitespace()))
+            .filter_map(|l| {
+                l.strip_prefix("LIQUID: ")
+                    .or_else(|| l.strip_prefix("RESULT: "))
+            })
+            .collect();
+        if banners.iter().any(|b| b.starts_with("UNSAFE")) {
             return Ok(false);
         }
+        let l = output.to_lowercase();
         if l.contains("error") || l.contains("ghc:") {
             return Err(anyhow::anyhow!(
                 "Liquid Haskell GHC compile error before refinement check"
             ));
         }
+        let safe = |b: &&str| {
+            b.strip_prefix("SAFE").is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(" (") && !rest.starts_with(" (0 ")
+            })
+        };
+        if !banners.is_empty() && banners.iter().all(safe) {
+            return Ok(true);
+        }
         Err(anyhow::anyhow!("Liquid Haskell inconclusive"))
+    }
+
+    /// Run Liquid Haskell on one file and read its verdict.
+    async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
+        verdict::check_file(
+            "Liquid Haskell",
+            Command::new(&self.config.executable).arg(path),
+            self.config.timeout + 30,
+            |out| self.parse_result(out),
+        )
+        .await
     }
 }
 
@@ -102,17 +117,6 @@ impl LiquidHaskellBackend {
 impl ProverBackend for LiquidHaskellBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::LiquidHaskell
-    }
-    async fn version(&self) -> Result<String> {
-        let o = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await?;
-        Ok(String::from_utf8_lossy(&o.stdout)
-            .lines()
-            .next()
-            .unwrap_or("unknown")
-            .to_string())
     }
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
         let content = super::bounded_read_proof_file(&path).await?;
@@ -146,56 +150,28 @@ impl ProverBackend for LiquidHaskellBackend {
         ))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 30),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("Liquid Haskell timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
+        if state.metadata.contains_key("haskell_source") {
+            let source = verdict::required_source("Liquid Haskell", state, "haskell_source")?;
+            if verdict::assumes_a_claim(ProverKind::LiquidHaskell, source) {
+                return Ok(false);
+            }
         }
-
-        let input = if let Some(src) = state
-            .metadata
-            .get("haskell_source")
-            .and_then(|v| v.as_str())
-        {
-            src.to_string()
+        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            return self.run_file(std::path::Path::new(path)).await;
+        }
+        let input = if state.metadata.contains_key("haskell_source") {
+            verdict::required_source("Liquid Haskell", state, "haskell_source")?.to_string()
         } else {
+            // One refined definition per goal, all in the same module.
+            verdict::single_goal_states("Liquid Haskell", state)?;
             self.to_input_format(state)?
         };
-
         let temp = tempfile::Builder::new()
             .suffix(".hs")
             .tempfile()
             .context("temp hs")?;
         tokio::fs::write(temp.path(), input.as_bytes()).await?;
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 30),
-            Command::new(&self.config.executable)
-                .arg(temp.path())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .context("Liquid Haskell timed out")??;
-
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+        self.run_file(temp.path()).await
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)
@@ -280,5 +256,36 @@ mod tests {
         let src = "{-@ foo :: Int @-}\n{-@ bar :: Bool @-}\n{-@ baz :: () @-}\n";
         let state = b().parse_string(src).await.unwrap();
         assert_eq!(state.goals.len(), 3);
+    }
+
+    /// Banner text from `Language.Haskell.Liquid.UX.CmdLine` in the
+    /// LiquidHaskell source. The tool itself was not available to run.
+    #[test]
+    fn verdict_needs_every_module_safe() {
+        for (out, want) in [
+            (
+                "**** LIQUID: SAFE (5 constraints checked) ****\n",
+                Some(true),
+            ),
+            ("**** LIQUID: UNSAFE ****\n", Some(false)),
+            (
+                "**** LIQUID: SAFE (5 constraints checked) ****\n**** LIQUID: UNSAFE ****\n",
+                Some(false),
+            ),
+            ("**** LIQUID: SAFE (0 constraints checked) ****\n", None),
+            // Text of the checked module, not a verdict.
+            ("3 | -- result: safe\n", None),
+        ] {
+            assert_eq!(b().parse_result(out).ok(), want, "{out}");
+        }
+    }
+
+    #[test]
+    fn verdict_states_every_goal_or_refuses() {
+        let mut s = verdict::state_of(&["True", "False"]);
+        let hs = b().to_input_format(&s).unwrap();
+        assert!(hs.contains("goal0 = True") && hs.contains("goal1 = False"));
+        s.goals[0].target = Term::Hole("h".into());
+        assert!(b().to_input_format(&s).is_err());
     }
 }

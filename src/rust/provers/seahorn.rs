@@ -18,13 +18,14 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Default BMC unwind bound for SeaHorn bounded model checking mode
@@ -133,51 +134,32 @@ impl SeaHornBackend {
         Ok(source)
     }
 
-    /// Parse SeaHorn output to determine verification result
+    /// Verdict of a `sea pf` run.
     ///
-    /// SeaHorn reports verification outcomes as follows:
-    /// - `sat` or `BRUNCH_STAT Result TRUE` — the program is safe (all
-    ///   assertions verified)
-    /// - `unsat` or `BRUNCH_STAT Result FALSE` — the program is unsafe
-    ///   (a counterexample exists)
-    /// - Timeout or resource exhaustion — inconclusive
+    /// SeaHorn asks whether an error state is reachable: "The result of
+    /// `sea-pf` is `unsat` if all assertions hold, an[d] `sat` if any of the
+    /// assertions are violated" (its README). HornSolver.cc prints `Result
+    /// TRUE` with `unsat` and `Result FALSE` with `sat`.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        // SeaHorn "sat" means the CHC system is satisfiable, i.e., safe
-        if output.contains("BRUNCH_STAT Result TRUE")
-            || output.contains("sat") && !output.contains("unsat") && !output.contains("unknown")
-        {
-            return Ok(true);
-        }
-
-        // "unsat" means the CHC system has no solution, i.e., unsafe
-        if output.contains("BRUNCH_STAT Result FALSE") || output.contains("unsat") {
+        let holds = verdict::has_line(output, "unsat")
+            || verdict::has_line(output, "BRUNCH_STAT Result TRUE");
+        let violated = verdict::has_line(output, "sat")
+            || verdict::has_line(output, "BRUNCH_STAT Result FALSE");
+        if violated && !holds {
             return Ok(false);
         }
-
-        // Check for timeout indicators
-        if output.contains("BRUNCH_STAT Result TIMEOUT")
-            || output.contains("timeout")
-            || output.contains("UNKNOWN")
-            || output.contains("unknown")
-        {
+        if !holds || violated {
             return Err(anyhow!(
-                "SeaHorn inconclusive (timeout or unknown): {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                "SeaHorn inconclusive or error: {}",
+                verdict::excerpt(output)
             ));
         }
-
-        // Check for SeaHorn-specific error patterns
-        if output.contains("ERROR") || output.contains("error:") {
+        if output.contains("main function not found so program is trivially safe") {
             return Err(anyhow!(
-                "SeaHorn error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                "SeaHorn found no main function, so it checked nothing"
             ));
         }
-
-        Err(anyhow!(
-            "SeaHorn inconclusive or unexpected output: {}",
-            output.lines().take(10).collect::<Vec<_>>().join("\n")
-        ))
+        Ok(true)
     }
 
     /// Parse C source to extract assertion-based goals into proof state
@@ -349,7 +331,7 @@ impl ProverBackend for SeaHornBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to run sea --version")?;
 
@@ -528,6 +510,9 @@ impl ProverBackend for SeaHornBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        if state.goals.is_empty() && !state.metadata.contains_key("seahorn_input_file") {
+            return Err(anyhow!("SeaHorn: the program has no assertion to verify"));
+        }
         // Determine input: either a referenced file or generated C source
         let tmp_dir =
             tempfile::tempdir().context("Failed to create temporary directory for SeaHorn")?;
@@ -611,7 +596,7 @@ impl ProverBackend for SeaHornBackend {
 
         let output = tokio::time::timeout(
             tokio::time::Duration::from_secs(self.config.timeout + 10),
-            cmd.output(),
+            cmd.kill_on_drop(true).output(),
         )
         .await
         .map_err(|_| {
@@ -622,13 +607,17 @@ impl ProverBackend for SeaHornBackend {
         })?
         .context("Failed to execute SeaHorn (sea)")?;
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        // Combine stdout and stderr for parsing
-        let combined = format!("{}\n{}", stdout, stderr);
-
-        self.parse_result(&combined)
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("SeaHorn", &output)?;
+            if matches!(effective_mode, SeaHornMode::BMC) {
+                return Err(anyhow!(
+                    "SeaHorn found no violation up to bound {}; that is not a proof, use horn_solve",
+                    effective_bmc_bound
+                ));
+            }
+        }
+        Ok(proved)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -797,17 +786,18 @@ int main() {
     fn test_seahorn_parse_result_sat() {
         let backend = test_backend();
 
-        // Plain "sat" output (CHC solver result)
+        // Plain "sat" output: an error state is reachable, so an assertion fails.
         let sat_output = "sat\n";
-        assert!(backend.parse_result(sat_output).unwrap());
+        assert!(!backend.parse_result(sat_output).unwrap());
     }
 
     #[test]
     fn test_seahorn_parse_result_unsat() {
         let backend = test_backend();
 
+        // "unsat": no error state is reachable, so every assertion holds.
         let unsat_output = "unsat\n";
-        assert!(!backend.parse_result(unsat_output).unwrap());
+        assert!(backend.parse_result(unsat_output).unwrap());
     }
 
     #[tokio::test]
@@ -919,5 +909,53 @@ int main() {
         let backend = test_backend();
         assert_eq!(backend.mode, SeaHornMode::HornSolve);
         assert_eq!(backend.bmc_bound, DEFAULT_BMC_BOUND);
+    }
+
+    /// Answers from SeaHorn's README and HornSolver.cc; not run against the
+    /// real prover.
+    #[test]
+    fn verdict_unsat_means_safe() {
+        let backend = test_backend();
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved("unsat\nBRUNCH_STAT Result TRUE\n"));
+        for refuted in [
+            "sat\nBRUNCH_STAT Result FALSE\n",
+            "sat\n",
+            "unknown\nBRUNCH_STAT Result UNKNOWN\n",
+            "/tmp/saturate.c: compiled\n",
+            "WARNING: main function not found so program is trivially safe.\nunsat\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    /// Bounded model checking shows no violation up to the bound only.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_bounded_mode_and_exit_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("sea");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\n[ \"$1\" = pf ] || exit 64\necho unsat\nfor f; do :; done\n! grep -q crash \"$f\"\n",
+        );
+        let backend = SeaHornBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        let source = "int main() {\n  sassert(1);\n}\n";
+        let mut state = backend.parse_string(source).await.unwrap();
+        assert!(backend.verify_proof(&state).await.unwrap());
+        state
+            .metadata
+            .insert("seahorn_mode".to_string(), "bmc".into());
+        assert!(backend.verify_proof(&state).await.is_err());
+        let crash = backend
+            .parse_string(&format!("{source}/* crash */"))
+            .await
+            .unwrap();
+        assert!(backend.verify_proof(&crash).await.is_err());
+        assert!(backend.verify_proof(&ProofState::default()).await.is_err());
     }
 }

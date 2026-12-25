@@ -38,9 +38,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 use super::connection_method;
 use super::{ProverBackend, ProverConfig, ProverKind};
@@ -61,21 +58,6 @@ impl NanoCopBackend {
 impl ProverBackend for NanoCopBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::NanoCoP
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run nanocop --version")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
-            .lines()
-            .next()
-            .unwrap_or("nanocop")
-            .trim()
-            .to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -126,33 +108,7 @@ impl ProverBackend for NanoCopBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tptp = connection_method::to_tptp(state);
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn nanocop")?;
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open nanocop stdin"))?;
-            stdin
-                .write_all(tptp.as_bytes())
-                .await
-                .context("Failed to write to nanocop stdin")?;
-        }
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for nanocop")?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        connection_method::parse_szs_or_native(&combined)
+        connection_method::verify("nanoCoP", &self.config, state).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

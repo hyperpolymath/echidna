@@ -45,6 +45,7 @@ pub mod cubical_agda;
 pub mod cvc5;
 pub mod dafny;
 pub mod dedukti;
+mod dimacs;
 pub mod dreal;
 pub mod easycrypt;
 pub mod elk;
@@ -96,6 +97,7 @@ pub mod ortools;
 pub mod princess;
 pub mod prism;
 pub mod prob;
+pub(crate) mod process;
 pub mod prover9;
 pub mod proverif;
 pub mod pvs;
@@ -121,6 +123,7 @@ pub mod typed_wasm;
 pub mod uppaal;
 pub mod uppaal_stratego;
 pub mod vampire;
+pub(crate) mod verdict;
 mod version_probe;
 pub mod viper;
 pub mod why3;
@@ -312,8 +315,12 @@ pub trait ProverBackend: Send + Sync {
         true
     }
 
-    /// Get prover version
-    async fn version(&self) -> anyhow::Result<String>;
+    /// The version the prover prints for `--version`, `unknown` when it prints
+    /// nothing, or an error when it cannot be run. A prover that shows its
+    /// version some other way overrides this.
+    async fn version(&self) -> anyhow::Result<String> {
+        process::version_line(self.config(), "--version").await
+    }
 
     /// Parse a proof file into ProofState
     async fn parse_file(&self, path: PathBuf) -> anyhow::Result<ProofState>;

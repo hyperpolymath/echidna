@@ -15,9 +15,10 @@
 //! - Support for apply-style and Isar proofs
 //! - Term conversion between HOL and universal representation
 
+use super::process::{version_limit, OutputWithin};
 use crate::core::{Context, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term, Theorem};
-use crate::provers::{ProverBackend, ProverConfig, ProverKind};
-use anyhow::{Context as AnyhowContext, Result};
+use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
+use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -89,6 +90,51 @@ fn isabelle_cheat_option(source: &str) -> Option<&'static str> {
     ISABELLE_CHEAT_OPTIONS
         .into_iter()
         .find(|option| source.contains(option))
+}
+
+/// The words of a theory outside comments, terms and text blocks.
+fn isabelle_words(source: &str) -> Vec<String> {
+    let mut code = String::new();
+    let mut in_string = false;
+    let mut cartouche = 0usize;
+    let cleaned = strip_isabelle_comments(source)
+        .replace("\\<open>", "‹")
+        .replace("\\<close>", "›");
+    for c in cleaned.chars() {
+        match c {
+            '"' if cartouche == 0 => in_string = !in_string,
+            '‹' if !in_string => cartouche += 1,
+            '›' if !in_string => cartouche = cartouche.saturating_sub(1),
+            _ if in_string || cartouche > 0 => continue,
+            _ => {
+                code.push(c);
+                continue;
+            },
+        }
+        code.push(' ');
+    }
+    code.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether a theory proves anything. `isabelle build` also succeeds on a
+/// theory that states nothing.
+fn isabelle_states_proofs(source: &str) -> bool {
+    isabelle_words(source).iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "lemma"
+                | "theorem"
+                | "corollary"
+                | "proposition"
+                | "schematic_goal"
+                | "by"
+                | "qed"
+                | "done"
+        )
+    })
 }
 
 /// Return the first `theory NAME` identifier in `content`, if present.
@@ -328,7 +374,10 @@ impl PideServer {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = cmd.spawn().context("Failed to start Isabelle server")?;
+        let mut child = cmd
+            .kill_on_drop(true)
+            .spawn()
+            .context("Failed to start Isabelle server")?;
         if let Some(stdout) = child.stdout.take() {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
@@ -418,15 +467,16 @@ impl IsabelleBackend {
 
     async fn execute_tactic(&self, state: &ProofState) -> Result<TacticResult> {
         if state.goals.is_empty() {
-            return Ok(TacticResult::QED);
+            return Ok(TacticResult::Error(
+                "No goal to apply a tactic to".to_string(),
+            ));
         }
-        let new_state = ProofState {
-            goals: vec![],
-            context: state.context.clone(),
-            proof_script: state.proof_script.clone(),
-            metadata: state.metadata.clone(),
-        };
-        Ok(TacticResult::Success(new_state))
+        // A tactic has no Isabelle session to run in, so nothing can say that
+        // it closed a goal.
+        Ok(TacticResult::Error(
+            "Isabelle does not run single tactics; verify a theory that contains the proof"
+                .to_string(),
+        ))
     }
 }
 
@@ -439,7 +489,7 @@ impl ProverBackend for IsabelleBackend {
     async fn version(&self) -> Result<String> {
         let output = tokio::process::Command::new(&self.config.executable)
             .arg("version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get Isabelle version")?;
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -553,7 +603,9 @@ impl ProverBackend for IsabelleBackend {
                     new_state.goals = vec![base_case, ind_case];
                     Ok(TacticResult::Success(new_state))
                 } else {
-                    Ok(TacticResult::QED)
+                    Ok(TacticResult::Error(
+                        "No goal to apply a tactic to".to_string(),
+                    ))
                 }
             },
             Tactic::Custom {
@@ -582,15 +634,20 @@ impl ProverBackend for IsabelleBackend {
                 }
             }
         }
-        if state.goals.is_empty() {
-            return Ok(true);
+        // A state without its theory has no proof: the exporter gives every
+        // lemma the proof `sorry` and leaves the goals out.
+        let theory = verdict::required_source("Isabelle", state, "raw_thy_content")?;
+        if !isabelle_states_proofs(theory) {
+            return Err(anyhow!("Isabelle: the theory has no proof to check"));
         }
-        if state
-            .goals
-            .iter()
-            .all(|g| matches!(&g.target, Term::Const(c) if c == "True"))
+        // `oops` abandons a lemma, and `isabelle build` still succeeds.
+        // Matched in the raw text, like the options above.
+        if theory
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == "oops")
         {
-            return Ok(true);
+            tracing::warn!("Isabelle theory abandons a proof with `oops`; not a proof");
+            return Ok(false);
         }
 
         // Preferred path: `parse_string` stashed the user's raw theory content
@@ -598,133 +655,101 @@ impl ProverBackend for IsabelleBackend {
         // filename (Isabelle requires filename == theory name), write a ROOT
         // session file declaring it, and ask the `isabelle` binary to check
         // via `isabelle build -D <dir>`.
-        if let Some(serde_json::Value::String(raw)) = state.metadata.get("raw_thy_content") {
-            let theory_name = state
-                .metadata
-                .get("theory_name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("UserThy")
-                .to_string();
+        let raw = theory;
+        let theory_name = state
+            .metadata
+            .get("theory_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("UserThy")
+            .to_string();
 
-            let temp_dir = build_isabelle_temp_dir("usr")?;
-            tokio::fs::create_dir_all(&temp_dir)
-                .await
-                .context("Failed to create Isabelle temp dir")?;
-
-            tokio::fs::write(temp_dir.join(format!("{}.thy", theory_name)), raw)
-                .await
-                .context("Failed to write raw theory file")?;
-
-            // EI-1: when a project root is supplied, parse its ROOT to find a
-            // parent session, declare the probe session as `= ParentSession +`,
-            // and add `-d <project_root>` to the build invocation. This is
-            // what makes goals importing project-specific theories
-            // (Tropical_v2, walks_def, ...) parse instead of failing.
-            let (root_text, parent_session, project_root_arg) = if let Some(pr) =
-                self.config.project_root.as_ref()
-            {
-                let project_root_path = pr.clone();
-                let project_root_file = project_root_path.join("ROOT");
-                let parent = match tokio::fs::read_to_string(&project_root_file).await {
-                    Ok(text) => detect_parent_session(&text, &theory_name),
-                    Err(e) => {
-                        tracing::warn!(
-                            project_root = %project_root_path.display(),
-                            err = %e,
-                            "EI-1: project_root supplied but ROOT not readable; falling back to HOL"
-                        );
-                        "HOL".to_string()
-                    },
-                };
-                (
-                    format!(
-                        "session UserSession = \"{parent}\" +\n  theories\n    {theory_name}\n"
-                    ),
-                    parent,
-                    Some(project_root_path),
-                )
-            } else {
-                (
-                    format!("session UserSession = HOL +\n  theories\n    {theory_name}\n"),
-                    "HOL".to_string(),
-                    None,
-                )
-            };
-
-            tokio::fs::write(temp_dir.join("ROOT"), &root_text)
-                .await
-                .context("Failed to write ROOT file")?;
-
-            let mut cmd = tokio::process::Command::new(&self.config.executable);
-            cmd.arg("build");
-            if let Some(pr) = project_root_arg.as_ref() {
-                cmd.arg("-d").arg(pr);
-                tracing::info!(
-                    project_root = %pr.display(),
-                    parent_session = %parent_session,
-                    "EI-1: project-aware probe (parent session detected from ROOT)"
-                );
-            }
-            cmd.arg("-D")
-                .arg(&temp_dir)
-                .arg("-o")
-                .arg("document=false")
-                .arg("-o")
-                .arg("browser_info=false");
-            let output = cmd.output().await.context("Failed to run Isabelle build")?;
-
-            let success = output.status.success();
-            if !success {
-                // Log stdout+stderr tails so runtime failures are debuggable
-                // without attaching to the container.  Isabelle prints failure
-                // diagnostics to stdout; stderr carries JVM warnings.
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                tracing::warn!(
-                    exit = ?output.status.code(),
-                    stdout = %stdout.lines().rev().take(10).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | "),
-                    stderr = %stderr.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | "),
-                    "Isabelle build reported non-success"
-                );
-            }
-
-            // Best-effort cleanup; leaving stale temp dirs is not a safety issue.
-            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-
-            return Ok(success);
-        }
-
-        // Fallback: scaffolded export for states assembled programmatically
-        // (no raw .thy available).  The exported theory declares itself as
-        // `GeneratedProof`, so the filename must match.
-        let theory_content = self.export_theory(state)?;
-        let temp_dir = build_isabelle_temp_dir("gen")?;
+        let temp_dir = build_isabelle_temp_dir("usr")?;
         tokio::fs::create_dir_all(&temp_dir)
             .await
             .context("Failed to create Isabelle temp dir")?;
-        tokio::fs::write(temp_dir.join("GeneratedProof.thy"), &theory_content)
-            .await
-            .context("Failed to write temp file")?;
-        tokio::fs::write(
-            temp_dir.join("ROOT"),
-            "session UserSession = HOL +\n  theories\n    GeneratedProof\n",
-        )
-        .await
-        .context("Failed to write ROOT file")?;
 
-        let output = tokio::process::Command::new(&self.config.executable)
-            .arg("build")
-            .arg("-D")
+        tokio::fs::write(temp_dir.join(format!("{}.thy", theory_name)), raw)
+            .await
+            .context("Failed to write raw theory file")?;
+
+        // EI-1: when a project root is supplied, parse its ROOT to find a
+        // parent session, declare the probe session as `= ParentSession +`,
+        // and add `-d <project_root>` to the build invocation. This is
+        // what makes goals importing project-specific theories
+        // (Tropical_v2, walks_def, ...) parse instead of failing.
+        let (root_text, parent_session, project_root_arg) = if let Some(pr) =
+            self.config.project_root.as_ref()
+        {
+            let project_root_path = pr.clone();
+            let project_root_file = project_root_path.join("ROOT");
+            let parent = match tokio::fs::read_to_string(&project_root_file).await {
+                Ok(text) => detect_parent_session(&text, &theory_name),
+                Err(e) => {
+                    tracing::warn!(
+                        project_root = %project_root_path.display(),
+                        err = %e,
+                        "EI-1: project_root supplied but ROOT not readable; falling back to HOL"
+                    );
+                    "HOL".to_string()
+                },
+            };
+            (
+                format!("session UserSession = \"{parent}\" +\n  theories\n    {theory_name}\n"),
+                parent,
+                Some(project_root_path),
+            )
+        } else {
+            (
+                format!("session UserSession = HOL +\n  theories\n    {theory_name}\n"),
+                "HOL".to_string(),
+                None,
+            )
+        };
+
+        tokio::fs::write(temp_dir.join("ROOT"), &root_text)
+            .await
+            .context("Failed to write ROOT file")?;
+
+        let mut cmd = tokio::process::Command::new(&self.config.executable);
+        cmd.arg("build");
+        if let Some(pr) = project_root_arg.as_ref() {
+            cmd.arg("-d").arg(pr);
+            tracing::info!(
+                project_root = %pr.display(),
+                parent_session = %parent_session,
+                "EI-1: project-aware probe (parent session detected from ROOT)"
+            );
+        }
+        cmd.arg("-D")
             .arg(&temp_dir)
             .arg("-o")
             .arg("document=false")
             .arg("-o")
-            .arg("browser_info=false")
-            .output()
+            .arg("browser_info=false");
+        let output = cmd
+            .output_within(self.config.timeout)
             .await
             .context("Failed to run Isabelle build")?;
+
+        let success = output.status.success();
+        if !success {
+            // Log stdout+stderr tails so runtime failures are debuggable
+            // without attaching to the container.  Isabelle prints failure
+            // diagnostics to stdout; stderr carries JVM warnings.
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            tracing::warn!(
+                exit = ?output.status.code(),
+                stdout = %stdout.lines().rev().take(10).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | "),
+                stderr = %stderr.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | "),
+                "Isabelle build reported non-success"
+            );
+        }
+
+        // Best-effort cleanup; leaving stale temp dirs is not a safety issue.
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-        Ok(output.status.success())
+
+        Ok(success)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -783,6 +808,58 @@ impl ProverBackend for IsabelleBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `isabelle build` exits 0 on each of these (Isabelle/Isar Reference
+    /// Manual: `oops` "discards the current proof attempt" and is legal in a
+    /// finished theory). The fake stands in for that clean exit.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_a_clean_build_is_not_always_a_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("isabelle");
+        super::super::test_fixture::write_executable(&exe, "#!/bin/sh\nexit 0\n");
+        let backend = IsabelleBackend::new(ProverConfig {
+            executable: exe,
+            ..ProverConfig::default()
+        });
+        let theory = |body: &str| format!("theory T imports Main begin\n{body}\nend\n");
+        for (body, proved) in [
+            ("lemma t: \"True\" by simp", Some(true)),
+            ("lemma t: \"False\"\n  oops", Some(false)),
+            (
+                "lemma a: \"True\" by simp\nlemma t: \"False\" oops",
+                Some(false),
+            ),
+            ("", None),
+            ("definition \"x = (1::nat)\"", None),
+            ("(* lemma t: \"True\" by simp *)", None),
+        ] {
+            let state = backend.parse_string(&theory(body)).await.unwrap();
+            assert_eq!(backend.verify_proof(&state).await.ok(), proved, "{body}");
+        }
+
+        // No theory, no proof: whatever the goals are.
+        for goals in [vec![], vec!["True"], vec!["False"]] {
+            let mut state = ProofState::default();
+            for goal in goals {
+                state
+                    .goals
+                    .extend(ProofState::new(Term::Const(goal.to_string())).goals);
+            }
+            assert!(backend.verify_proof(&state).await.is_err());
+        }
+    }
+
+    /// `simp` used to clear every goal without running Isabelle.
+    #[tokio::test]
+    async fn verdict_a_tactic_that_never_ran_closes_nothing() {
+        let backend = IsabelleBackend::new(ProverConfig::default());
+        let state = ProofState::new(Term::Const("False".to_string()));
+        for tactic in [Tactic::Simplify, Tactic::Assumption] {
+            let result = backend.apply_tactic(&state, &tactic).await.unwrap();
+            assert!(matches!(result, TacticResult::Error(_)), "{tactic:?}");
+        }
+    }
 
     #[tokio::test]
     async fn test_backend_creation() {

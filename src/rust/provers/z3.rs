@@ -18,9 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
-use tokio::process::{Child, Command};
-use tokio::time::{timeout, Duration};
+use tokio::process::Command;
 
 use super::outcome::{classify_anyhow_error, ProverOutcome};
 use super::smt_verdict::{conjoin, script_verdict, solver_error, ScriptVerdict};
@@ -38,8 +36,8 @@ impl Z3Backend {
         Z3Backend { config }
     }
 
-    /// Launch Z3 process in interactive mode
-    async fn spawn_z3(&self) -> Result<Child> {
+    /// Z3 reading an SMT-LIB script from standard input
+    fn command(&self) -> Command {
         let mut cmd = Command::new(&self.config.executable);
         cmd.arg("-in") // Read from stdin
             .arg("-smt2") // SMT-LIB 2.0 format
@@ -54,8 +52,7 @@ impl Z3Backend {
             cmd.arg(arg);
         }
 
-        cmd.spawn()
-            .with_context(|| format!("Failed to spawn Z3 process: {:?}", self.config.executable))
+        cmd
     }
 
     /// Execute a single SMT-LIB command and get response
@@ -80,25 +77,9 @@ impl Z3Backend {
 
     /// Feed `command` to a fresh Z3 process and return what it printed
     async fn run_commands(&self, command: &str) -> Result<String> {
-        let mut child = self.spawn_z3().await?;
-
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| anyhow!("Failed to open Z3 stdin"))?;
-        // NOTE: do NOT take() child.stdout — wait_with_output() needs it intact.
-
-        // Write command and signal EOF so Z3 knows to terminate.
-        stdin.write_all(command.as_bytes()).await?;
-        stdin.write_all(b"\n(exit)\n").await?;
-        stdin.flush().await?;
-        drop(stdin);
-
-        // Read response with timeout
-        let timeout_duration = Duration::from_secs(self.config.timeout);
-        let output = timeout(timeout_duration, child.wait_with_output())
-            .await
-            .map_err(|_| anyhow!("Z3 execution timeout after {} seconds", self.config.timeout))??;
+        let script = format!("{command}\n(exit)\n");
+        let output =
+            super::process::run("Z3", &mut self.command(), &script, self.config.timeout).await?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

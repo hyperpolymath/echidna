@@ -116,6 +116,10 @@ typed-wasm = { path = "crates/typed_wasm", version = "0.1.0" }
 # `use crate::core::*` / `use crate::types::*` paths keep working.
 echidna-core = { path = "crates/echidna-core", version = "0.2.0" }
 
+# Safe process-group signals: a timed-out solver is stopped with its children.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["signal"] }
+
 [features]
 default = []
 chapel = []       # Enable Chapel parallel proof search (requires Zig FFI library)

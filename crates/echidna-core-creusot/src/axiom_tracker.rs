@@ -25,6 +25,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+use crate::assumptions::{find_assumptions, Language};
 use crate::comment_strip::{strip_comments, SourceSyntax};
 
 #[cfg(feature = "creusot")]
@@ -461,7 +462,9 @@ impl AxiomTracker {
     /// Scan `content` for dangerous patterns for the named prover.
     ///
     /// `prover` should be one of `"lean"`, `"coq"`, `"agda"`, `"isabelle"`,
-    /// `"hol4"`, `"idris2"`, `"fstar"` (case-insensitive).
+    /// `"hol4"`, `"idris2"`, `"fstar"`, or a program verifier: `"dafny"`,
+    /// `"boogie"`, `"viper"`, `"liquidhaskell"`, `"why3"`, `"framac"`
+    /// (case-insensitive).
     ///
     /// Returns an empty `Vec` if the prover is unknown or no patterns match.
     ///
@@ -488,7 +491,26 @@ impl AxiomTracker {
     /// ```
     pub fn scan(&self, prover: &str, content: &str) -> Vec<AxiomUsage> {
         let key = prover.to_ascii_lowercase();
-        let mut usages = Vec::new();
+        let verifier = match key.as_str() {
+            "dafny" => Some(Language::Dafny),
+            "boogie" => Some(Language::Boogie),
+            "viper" => Some(Language::Viper),
+            "liquidhaskell" => Some(Language::LiquidHaskell),
+            "why3" => Some(Language::Why3),
+            "framac" => Some(Language::Acsl),
+            _ => None,
+        };
+        let mut usages: Vec<AxiomUsage> = verifier
+            .map(|language| find_assumptions(language, content))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| AxiomUsage {
+                construct: a.construct.into(),
+                danger_level: a.level,
+                explanation: a.explanation.into(),
+                line: Some(a.line),
+            })
+            .collect();
 
         let Some((syntax, prover_patterns)) = self.patterns.get(&key) else {
             return usages;

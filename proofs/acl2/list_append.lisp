@@ -19,12 +19,12 @@
          (my-append xs (my-append ys zs)))
   :hints (("Goal" :induct (my-append xs ys))))
 
-(defun list-length (xs)
+(defun my-length (xs)
   (if (endp xs)
       0
-    (+ 1 (list-length (cdr xs)))))
+    (+ 1 (my-length (cdr xs)))))
 
 (defthm length-append
-  (equal (list-length (my-append xs ys))
-         (+ (list-length xs) (list-length ys)))
+  (equal (my-length (my-append xs ys))
+         (+ (my-length xs) (my-length ys)))
   :hints (("Goal" :induct (my-append xs ys))))

@@ -19,12 +19,10 @@
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Viper verification infrastructure backend
@@ -82,55 +80,70 @@ impl ViperBackend {
         Ok(silver)
     }
 
-    /// Parse Viper verifier output to determine verification success.
+    /// Verdict of a Silicon or Carbon run.
     ///
-    /// Both Silicon and Carbon report results in a similar format:
-    /// - "No errors found" indicates successful verification
-    /// - "X error(s) found" indicates verification failure
+    /// The reporter prints `<verifier> finished verification successfully in
+    /// 1.2s.` or `<verifier> found 1 error in 1.2s:` (Reporter.scala in the
+    /// silver repository).
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("No errors found")
-            || output.contains("0 error(s)")
-            || output.contains("Verification successful")
-        {
+        let mut proved = false;
+        for line in output.lines().map(str::trim) {
+            if reported_errors(line).is_some_and(|n| n > 0)
+                || line.contains("Verification failed")
+                || line.contains("Assert might fail")
+            {
+                return Ok(false);
+            }
+            proved |= line == "No errors found."
+                || line
+                    .split_once(" finished verification successfully")
+                    .is_some_and(|(_, rest)| rest == "." || rest.starts_with(" in "));
+        }
+        if proved {
             Ok(true)
-        } else if output.contains("error(s) found")
-            || output.contains("Verification failed")
-            || output.contains("Assert might fail")
-            || output.contains("Postcondition of")
-        {
-            Ok(false)
         } else {
             Err(anyhow::anyhow!(
                 "Viper inconclusive or error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
+                verdict::excerpt(output)
             ))
         }
     }
+
+    /// Verify one Silver program and read the verdict.
+    async fn run_program(&self, program: &Path) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout + 5),
+            Command::new(&self.config.executable)
+                .arg("--timeout")
+                .arg(format!("{}", self.config.timeout))
+                .args(&self.config.args)
+                .arg(program)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("Viper timed out")?
+        .context("Failed to run Viper")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("Viper", &output)?;
+        }
+        Ok(proved)
+    }
+}
+
+/// The error count a Viper line reports: `N error(s) found.`, `found N
+/// errors in ...` or `resulted in N errors`.
+fn reported_errors(line: &str) -> Option<u64> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let at = words.iter().position(|w| w.starts_with("error"))?;
+    words.get(at.checked_sub(1)?)?.parse().ok()
 }
 
 #[async_trait]
 impl ProverBackend for ViperBackend {
     fn kind(&self) -> ProverKind {
         ProverKind::Viper
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to run viper --version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let version = if !stderr.is_empty() {
-            stderr.lines().next().unwrap_or("unknown").to_string()
-        } else {
-            stdout.lines().next().unwrap_or("unknown").to_string()
-        };
-
-        Ok(version.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -223,70 +236,45 @@ impl ProverBackend for ViperBackend {
         ))
     }
 
-    /// Verify a proof state by invoking the Viper verifier (Silicon by default).
-    ///
-    /// The Silver program is written to stdin and the verifier is run with
-    /// the configured timeout. Both Silicon and Carbon are supported via
-    /// the `--backend` flag (configurable through extra args).
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        let has_source = state.metadata.contains_key("viper_source");
+        if has_source {
+            let source = verdict::required_source("Viper", state, "viper_source")?;
+            if verdict::assumes_a_claim(ProverKind::Viper, source) {
+                return Ok(false);
+            }
+            if !["assert", "ensures", "invariant", "exhale", "refute"]
+                .iter()
+                .any(|keyword| source.contains(keyword))
+            {
+                return Err(anyhow::anyhow!(
+                    "Viper: the program states nothing to verify"
+                ));
+            }
+        }
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg("--timeout")
-                    .arg(format!("{}", self.config.timeout))
-                    .args(&self.config.args)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("Viper timed out")??;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return self
-                .parse_result(&stdout)
-                .or_else(|_| self.parse_result(&stderr));
+            return self.run_program(Path::new(path)).await;
         }
-        let silver_code =
-            if let Some(src) = state.metadata.get("viper_source").and_then(|v| v.as_str()) {
-                src.to_string()
-            } else {
-                self.to_silver(state)?
-            };
-
-        let mut child = Command::new(&self.config.executable)
-            .arg("--timeout")
-            .arg(format!("{}", self.config.timeout))
-            .args(&self.config.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn Viper process")?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(silver_code.as_bytes())
+        let programs = if has_source {
+            vec![verdict::required_source("Viper", state, "viper_source")?.to_string()]
+        } else {
+            // The export states one goal per program.
+            verdict::single_goal_states("Viper", state)?
+                .iter()
+                .map(|single| self.to_silver(single))
+                .collect::<Result<_>>()?
+        };
+        let tmp_dir = tempfile::tempdir().context("Viper: temporary directory")?;
+        let input = tmp_dir.path().join("program.vpr");
+        for program in programs {
+            tokio::fs::write(&input, program)
                 .await
-                .context("Failed to write to Viper stdin")?;
-            stdin.flush().await?;
-            drop(stdin);
+                .context("Viper: writing program")?;
+            if !self.run_program(&input).await? {
+                return Ok(false);
+            }
         }
-
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
-        )
-        .await
-        .context("Viper timed out")??;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        self.parse_result(&stdout)
-            .or_else(|_| self.parse_result(&stderr))
+        Ok(true)
     }
 
     /// Export proof state as Silver (.vpr) source code.
@@ -432,5 +420,56 @@ mod tests {
             Ok(false) => panic!("Viper failed to verify trivial assertion"),
             Err(e) => println!("Viper not installed or error: {}", e),
         }
+    }
+
+    /// Lines from Reporter.scala in the silver repository; not run against
+    /// the real prover.
+    #[test]
+    fn verdict_errors_anywhere_refute() {
+        let backend = ViperBackend::new(ProverConfig::default());
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved(
+            "Silicon 1.1 finished verification successfully in 1.23s.\n"
+        ));
+        assert!(proved("Carbon 1.0 finished verification successfully.\n"));
+        for refuted in [
+            "Silicon 1.1 found 1 error in 1.23s:\n  [0] Assert might fail. Assertion x > 0 might not hold.\n",
+            "10 error(s) found.\n",
+            "AST construction resulted in 2 errors:\n",
+            "Verification successful for 0 of 3 methods\n",
+            "No errors found.\nSilicon 1.1 found 2 errors in 1.23s:\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
+    }
+
+    /// One true and one false goal is not a proof; nor is a failed run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_every_goal_is_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("silicon");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\n[ \"$1\" = --timeout ] || exit 64\nif grep -q 'assert false' \"$3\"; then echo 'Silicon 1.1 found 1 error in 1s:'; exit 1; fi\necho 'Silicon 1.1 finished verification successfully in 1s.'\n! grep -q crash \"$3\"\n",
+        );
+        let backend = ViperBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        let goal = |target: &str| Goal {
+            id: target.to_string(),
+            target: Term::Const(target.to_string()),
+            hypotheses: vec![],
+        };
+        let mut state = ProofState::default();
+        assert!(backend.verify_proof(&state).await.is_err());
+        state.goals = vec![goal("true")];
+        assert!(backend.verify_proof(&state).await.unwrap());
+        state.goals.push(goal("false"));
+        assert!(!backend.verify_proof(&state).await.unwrap());
+        state.goals = vec![goal("crash")];
+        assert!(backend.verify_proof(&state).await.is_err());
     }
 }

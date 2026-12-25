@@ -20,7 +20,7 @@ function extract_theorems(file_path::String)::Vector{Theorem}
     
     for line in eachline(file_path)
         # Skip comment blocks
-        if startswith(line, "$( ") || startswith(line, "$)")
+        if startswith(line, "\$( ") || startswith(line, "\$)")
             continue
         end
         
@@ -30,9 +30,9 @@ function extract_theorems(file_path::String)::Vector{Theorem}
         end
         
         # Theorem declaration line (contains $p)
-        if occursin("$p", line)
+        if occursin("\$p", line)
             # Extract theorem name (before $p)
-            parts = split(line, "$p")
+            parts = split(line, "\$p")
             if length(parts) > 1
                 name_part = strip(parts[1])
                 # Remove any trailing $.

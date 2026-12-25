@@ -8,14 +8,13 @@
 
 #![allow(dead_code)]
 
+use super::process::{version_limit, OutputWithin};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use crate::types::{Effect, TypeInfo};
 
@@ -52,8 +51,10 @@ impl FStarBackend {
                 def.name, effect_str, refinement_str
             ));
         }
-        if let Some(goal) = state.goals.first() {
-            input.push_str(&format!("\nval goal : {}\n", goal.target));
+        // A `val` alone is an assumption; the empty proof of a squashed type is
+        // an obligation F* has to discharge.
+        for (i, goal) in state.goals.iter().enumerate() {
+            input.push_str(&format!("\nlet goal_{i} : squash ({}) = ()\n", goal.target));
         }
         Ok(input)
     }
@@ -82,18 +83,34 @@ impl FStarBackend {
         format!("{} ", effect_name)
     }
 
+    /// F* ends a clean run with one fixed line. A `val` with no definition is
+    /// admitted; old releases only warn about it (240), so that is no proof.
     fn parse_result(&self, output: &str) -> Result<bool> {
         let lower = output.to_lowercase();
-        if lower.contains("verified") || lower.contains("all verification conditions discharged") {
-            Ok(true)
-        } else if lower.contains("error") || lower.contains("failed") {
-            Ok(false)
-        } else {
-            Err(anyhow::anyhow!(
-                "F* inconclusive: {}",
-                output.lines().take(5).collect::<Vec<_>>().join("\n")
-            ))
+        if lower.contains("error") || lower.contains("failed") || lower.contains("warning 240") {
+            return Ok(false);
         }
+        if verdict::has_line(
+            output,
+            "All verification conditions discharged successfully",
+        ) {
+            return Ok(true);
+        }
+        Err(anyhow::anyhow!(
+            "F* inconclusive: {}",
+            verdict::excerpt(output)
+        ))
+    }
+
+    /// Run F* on one module file and read its verdict.
+    async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
+        verdict::check_file(
+            "F*",
+            Command::new(&self.config.executable).arg(path),
+            self.config.timeout + 5,
+            |out| self.parse_result(out),
+        )
+        .await
     }
 }
 
@@ -106,7 +123,7 @@ impl ProverBackend for FStarBackend {
     async fn version(&self) -> Result<String> {
         let output = Command::new(&self.config.executable)
             .arg("--version")
-            .output()
+            .output_within(version_limit(self.config.timeout))
             .await
             .context("Failed to get F* version")?;
         Ok(String::from_utf8_lossy(&output.stdout)
@@ -168,48 +185,29 @@ impl ProverBackend for FStarBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("F* timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
+            return self.run_file(std::path::Path::new(path)).await;
         }
-        let input = if let Some(src) = state.metadata.get("fstar_source").and_then(|v| v.as_str()) {
-            src.to_string()
+        let input = if state.metadata.contains_key("fstar_source") {
+            verdict::required_source("F*", state, "fstar_source")?.to_string()
         } else {
+            // One definition per goal, all in the same module.
+            verdict::single_goal_states("F*", state)?;
             self.to_input_format(state)?
         };
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn F*")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
-        }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
-        )
-        .await
-        .context("F* timed out")??;
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
+        // F* reads a file named after its module.
+        let module = input
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("module "))
+            .and_then(|l| l.split_whitespace().next())
+            .filter(|m| {
+                m.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+            })
+            .context("F*: the source has no `module` line")?;
+        let dir = tempfile::tempdir().context("F*: tempdir")?;
+        let path = dir.path().join(format!("{module}.fst"));
+        tokio::fs::write(&path, input.as_bytes()).await?;
+        self.run_file(&path).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -306,8 +304,39 @@ mod tests {
             ..Default::default()
         });
         assert!(backend
-            .parse_result("All verification conditions discharged")
+            .parse_result("All verification conditions discharged successfully")
             .unwrap());
         assert!(!backend.parse_result("Error in module").unwrap());
+    }
+
+    /// Messages from `finished_message` in `FStarC.Main.fst`. F* itself was
+    /// not available to run.
+    #[test]
+    fn verdict_reads_the_closing_line() {
+        let b = FStarBackend::new(ProverConfig::default());
+        let done = "All verification conditions discharged successfully\n";
+        for (out, want) in [
+            (format!("Verified module: Main\n{done}"), Some(true)),
+            (
+                "Verified module: Main\n1 error was reported (see above)\n".to_string(),
+                Some(false),
+            ),
+            (
+                format!("* Warning 240 at A.fst(2,4-2,8):\n  - goal is declared\n{done}"),
+                Some(false),
+            ),
+            ("let verified = 1\n".to_string(), None),
+        ] {
+            assert_eq!(b.parse_result(&out).ok(), want, "{out}");
+        }
+    }
+
+    #[test]
+    fn verdict_goals_are_stated_as_obligations() {
+        let b = FStarBackend::new(ProverConfig::default());
+        let s = verdict::state_of(&["True", "False"]);
+        let out = b.to_input_format(&s).unwrap();
+        assert!(out.contains("let goal_0 : squash (True) = ()"));
+        assert!(out.contains("let goal_1 : squash (False) = ()"));
     }
 }

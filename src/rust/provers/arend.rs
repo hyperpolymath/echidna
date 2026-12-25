@@ -8,13 +8,26 @@
 //! Vendor: github.com/JetBrains/Arend
 
 #![allow(dead_code)]
+use super::process::{check_text, version_or_note};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
-use anyhow::{anyhow, Context as AnyhowContext, Result};
+use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+/// Whether Arend reported an error or an open goal.
+///
+/// Its exit status covers only errors: a definition with a goal (`{?}`)
+/// type-checks, is reported as `[GOAL]`, marks the module `[◯]`, and leaves
+/// the status 0 (`BaseCliFrontend.java`, `flushErrors` and `resultChar`).
+fn reports_a_problem(output: &str) -> bool {
+    output.lines().map(str::trim_start).any(|line| {
+        ["[GOAL]", "[ERROR]", "[◯]", "[✗]"]
+            .iter()
+            .any(|mark| line.starts_with(mark))
+    })
+}
 
 pub struct ArendBackend {
     config: ProverConfig,
@@ -38,13 +51,7 @@ impl ProverBackend for ArendBackend {
         ProverKind::Arend
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary()).arg("--version").output().await {
-            Ok(o) if o.status.success() => {
-                Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
-            },
-            Ok(_) => Ok("arend@unavailable".into()),
-            Err(_) => Ok("arend@not-installed".into()),
-        }
+        Ok(version_or_note(&self.binary(), "arend", self.config.timeout).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -75,32 +82,10 @@ impl ProverBackend for ArendBackend {
         Ok(TacticResult::Success(n))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let src: String = state
-            .metadata
-            .get("arend_source")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .unwrap_or_default();
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-arend-")
-            .tempdir()
-            .context("Arend: tempdir")?;
-        let input = dir.path().join("Check.ard");
-        tokio::fs::write(&input, src.as_bytes())
-            .await
-            .context("Arend: writing")?;
+        let src = super::verdict::required_source("Arend", state, "arend_source")?;
         let mut cmd = Command::new(self.binary());
-        cmd.arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for a in &self.config.args {
-            cmd.arg(a);
-        }
-        match cmd.output().await {
-            Ok(o) if o.status.success() => Ok(true),
-            Ok(_) => Ok(false),
-            Err(e) => Err(anyhow!("Arend: binary not runnable: {}", e)),
-        }
+        let out = check_text("Arend", &mut cmd, "Check.ard", src, &self.config).await?;
+        Ok(out.status.success() && !reports_a_problem(&super::verdict::combined(&out)))
     }
     async fn export(&self, s: &ProofState) -> Result<String> {
         Ok(s.metadata
@@ -165,5 +150,56 @@ mod tests {
             ArendBackend::new(ProverConfig::default()).kind(),
             ProverKind::Arend
         );
+    }
+    /// `(source, output, exit status, proved)`; the marks are those
+    /// `BaseCliFrontend.java` prints, not a real run.
+    const VERDICT_RUNS: &[(&str, &str, i32, bool)] = &[
+        (r"\func id {A : \Type} (a : A) => a", "[·] Check\n", 0, true),
+        (
+            r"\func f : 0 = 1 => {?}",
+            "[GOAL] Check:1:20: Goal\n[◯] Check\n",
+            0,
+            false,
+        ),
+        (r"\func f : 0 = 1 => {?}", "[◯] Check\n", 0, false),
+        (
+            r"\func f : 0 = 1 => 0",
+            "[ERROR] Check:1:20: Type mismatch\n[✗] Check\n",
+            1,
+            false,
+        ),
+        ("", "", 0, false),
+    ];
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, (source, stdout, exit, want)) in VERDICT_RUNS.iter().enumerate() {
+            let text = dir.path().join(format!("{i}.out"));
+            std::fs::write(&text, stdout).unwrap();
+            let exe = dir.path().join(format!("prover-{i}"));
+            super::super::test_fixture::write_executable(
+                &exe,
+                &format!("#!/bin/sh\ncat '{}'\nexit {exit}\n", text.display()),
+            );
+            let backend = ArendBackend::new(ProverConfig {
+                executable: exe,
+                timeout: 10,
+                ..ProverConfig::default()
+            });
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(
+                got, *want,
+                "source {source:?}, output {stdout:?}, exit {exit}"
+            );
+        }
+        // A state without source states no obligation.
+        let backend = ArendBackend::new(ProverConfig::default());
+        assert!(!backend
+            .verify_proof(&ProofState::default())
+            .await
+            .unwrap_or(false));
     }
 }

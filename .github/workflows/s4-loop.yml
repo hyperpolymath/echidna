@@ -47,7 +47,7 @@ jobs:
             ~/.cargo/git/db
           key: cargo-sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock') }}
       - name: Install just
-        uses: taiki-e/install-action@v2.91.1
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: just@1.51.0
       - name: Install system dependencies

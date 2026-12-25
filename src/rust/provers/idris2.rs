@@ -9,6 +9,7 @@
 //! elaborator reflection, and quantitative type theory (linear types).
 //! This module provides full integration with Idris 2's proof system.
 
+use super::process::OutputWithin;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use nom::{
@@ -31,6 +32,32 @@ use crate::core::{
 };
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
 use crate::types::Multiplicity;
+
+/// Why Idris 2 `source` is not a complete proof even when `idris2 --check`
+/// exits 0: a hole, an escape hatch the axiom tracker rates `Warning` or
+/// worse, or a switch that lets a partial definition count as a proof.
+fn idris2_refusal(source: &str) -> Option<String> {
+    use crate::verification::axiom_tracker::{AxiomTracker, DangerLevel};
+    if let Some(usage) = AxiomTracker::new()
+        .scan(ProverKind::Idris2, source)
+        .into_iter()
+        .find(|u| u.danger_level >= DangerLevel::Warning)
+    {
+        return Some(usage.construct);
+    }
+    source.lines().find_map(|line| {
+        let code = line.split("--").next().unwrap_or("");
+        let bytes = code.as_bytes();
+        code.char_indices().find_map(|(i, c)| {
+            let starts_word = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric());
+            let name = code[i + c.len_utf8()..]
+                .chars()
+                .next()
+                .is_some_and(|n| n.is_alphabetic() || n == '_');
+            (c == '?' && starts_word && name).then(|| code[i..].trim().to_string())
+        })
+    })
+}
 
 /// Idris 2 backend implementation
 pub struct Idris2Backend {
@@ -454,24 +481,22 @@ impl Idris2Backend {
         *counter += 1;
         id
     }
+
+    /// The answer to a tactic that would close a goal. Idris 2 never sees the
+    /// term, so the goal stays open: closing it here would report a proof
+    /// nobody checked.
+    fn unchecked_close() -> Result<TacticResult> {
+        Ok(TacticResult::Error(
+            "Idris 2: a tactic cannot close a goal without a check; verify the file instead"
+                .to_string(),
+        ))
+    }
 }
 
 #[async_trait]
 impl ProverBackend for Idris2Backend {
     fn kind(&self) -> ProverKind {
         ProverKind::Idris2
-    }
-
-    async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("--version")
-            .output()
-            .await
-            .context("Failed to get Idris 2 version")?;
-
-        String::from_utf8(output.stdout)
-            .context("Invalid UTF-8")
-            .map(|s| s.trim().to_string())
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -614,18 +639,7 @@ impl ProverBackend for Idris2Backend {
 
     async fn apply_tactic(&self, state: &ProofState, tactic: &Tactic) -> Result<TacticResult> {
         match tactic {
-            Tactic::Exact(_term) => {
-                let mut new_state = state.clone();
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                    new_state.proof_script.push(tactic.clone());
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
-            },
+            Tactic::Exact(_term) => Self::unchecked_close(),
             Tactic::Intro(name) => {
                 let mut new_state = state.clone();
                 if let Some(goal) = new_state.goals.first_mut() {
@@ -651,8 +665,6 @@ impl ProverBackend for Idris2Backend {
                 Ok(TacticResult::Success(new_state))
             },
             Tactic::Apply(theorem_name) => {
-                let mut new_state = state.clone();
-
                 // Find the theorem
                 let theorem = state
                     .context
@@ -661,15 +673,7 @@ impl ProverBackend for Idris2Backend {
                     .find(|t| &t.name == theorem_name);
 
                 if theorem.is_some() {
-                    if !new_state.goals.is_empty() {
-                        new_state.goals.remove(0);
-                        new_state.proof_script.push(tactic.clone());
-                    }
-                    if new_state.goals.is_empty() {
-                        Ok(TacticResult::QED)
-                    } else {
-                        Ok(TacticResult::Success(new_state))
-                    }
+                    Self::unchecked_close()
                 } else {
                     Ok(TacticResult::Error(format!(
                         "Unknown theorem: {}",
@@ -677,29 +681,7 @@ impl ProverBackend for Idris2Backend {
                     )))
                 }
             },
-            Tactic::Reflexivity => {
-                let mut new_state = state.clone();
-                if let Some(goal) = new_state.goals.first() {
-                    // Check if goal is an equality that can be solved by Refl
-                    if let Term::App { func, args } = &goal.target {
-                        if let Term::Const(name) = func.as_ref() {
-                            if (name == "Equal" || name == "=" || name == "(=)") && args.len() >= 2
-                            {
-                                // Could check if args are equal here
-                            }
-                        }
-                    }
-                }
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                    new_state.proof_script.push(tactic.clone());
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
-            },
+            Tactic::Reflexivity => Self::unchecked_close(),
             Tactic::Cases(_scrutinee) => {
                 let mut new_state = state.clone();
                 // Generate case split - creates new goals for each constructor
@@ -724,25 +706,7 @@ impl ProverBackend for Idris2Backend {
                 new_state.proof_script.push(tactic.clone());
                 Ok(TacticResult::Success(new_state))
             },
-            Tactic::Assumption => {
-                let mut new_state = state.clone();
-                // Try to solve with a hypothesis
-                if let Some(goal) = new_state.goals.first() {
-                    for _hyp in &goal.hypotheses {
-                        // Check if hypothesis type matches goal
-                        // Simplified: would need proper unification
-                    }
-                }
-                if !new_state.goals.is_empty() {
-                    new_state.goals.remove(0);
-                    new_state.proof_script.push(tactic.clone());
-                }
-                if new_state.goals.is_empty() {
-                    Ok(TacticResult::QED)
-                } else {
-                    Ok(TacticResult::Success(new_state))
-                }
-            },
+            Tactic::Assumption => Self::unchecked_close(),
             Tactic::Custom {
                 prover,
                 command,
@@ -754,17 +718,7 @@ impl ProverBackend for Idris2Backend {
 
                 // Handle Idris 2 specific tactics
                 match command.as_str() {
-                    "trivial" => {
-                        let mut new_state = state.clone();
-                        if !new_state.goals.is_empty() {
-                            new_state.goals.remove(0);
-                        }
-                        if new_state.goals.is_empty() {
-                            Ok(TacticResult::QED)
-                        } else {
-                            Ok(TacticResult::Success(new_state))
-                        }
-                    },
+                    "trivial" => Self::unchecked_close(),
                     "search" => {
                         // Auto-search for proof
                         let mut new_state = state.clone();
@@ -790,18 +744,27 @@ impl ProverBackend for Idris2Backend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
+        // `idris2 --check` exits 0 on a file with holes, and says nothing.
+        if state.metadata.contains_key("idris2_source") {
+            let source = super::verdict::required_source("Idris 2", state, "idris2_source")?;
+            if let Some(construct) = idris2_refusal(source) {
+                tracing::warn!(%construct, "Idris 2 source is not a complete proof");
+                return Ok(false);
+            }
+        }
+
         // Prefer the original .idr file — `export(state)` reconstructs
         // from the Term IR and loses most of Idris 2's QTT structure.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let p = std::path::Path::new(path);
             let mut cmd = Command::new(&self.config.executable);
-            if let Some(parent) = p.parent() {
+            if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
                 cmd.current_dir(parent);
             }
             let output = cmd
                 .arg("--check")
                 .arg(p.file_name().map(std::path::Path::new).unwrap_or(p))
-                .output()
+                .output_within(self.config.timeout)
                 .await?;
             return Ok(output.status.success());
         }
@@ -815,28 +778,15 @@ impl ProverBackend for Idris2Backend {
                 .arg("--check")
                 .arg(&temp_file)
                 .current_dir(&temp_dir)
-                .output()
+                .output_within(self.config.timeout)
                 .await?;
             let _ = tokio::fs::remove_dir_all(&temp_dir).await;
             return Ok(output.status.success());
         }
 
-        // Generate Idris 2 code and type-check it
-        let temp_dir = std::env::temp_dir().join("echidna_idris2");
-        tokio::fs::create_dir_all(&temp_dir).await?;
-
-        let temp_file = temp_dir.join("Verify.idr");
-        let idris_code = self.export(state).await?;
-        tokio::fs::write(&temp_file, &idris_code).await?;
-
-        let output = Command::new(&self.config.executable)
-            .arg("--check")
-            .arg(&temp_file)
-            .current_dir(&temp_dir)
-            .output()
-            .await?;
-
-        Ok(output.status.success())
+        // `export` writes every theorem as a hole and every goal as a comment,
+        // and Idris 2 accepts both, so checking its text proves nothing.
+        Err(anyhow!("Idris 2: no Idris 2 source to check"))
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -1311,5 +1261,77 @@ mod tests {
         assert_eq!(goals.len(), 1);
         assert!(goals[0].id.starts_with("foo_impl"));
         Ok(())
+    }
+
+    /// `(source, proved)`. `idris2 --check` exits 0 on a hole (Idris 2
+    /// documentation, "Holes"); not a real run.
+    const VERDICT_SOURCES: &[(&str, bool)] = &[
+        ("module Check\n\nfoo : Nat\nfoo = 0\n", true),
+        ("module Check\n\nfoo : Void\nfoo = ?todo\n", false),
+        ("module Check\n\nfoo : Void\nfoo = believe_me ()\n", false),
+        ("", false),
+    ];
+
+    /// Run `verify_proof` on each row with a stand-in prover that exits 0.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verdict_exit_zero_is_not_enough() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("prover");
+        super::super::test_fixture::write_executable(&exe, "#!/bin/sh\nexit 0\n");
+        let backend = Idris2Backend::new(ProverConfig {
+            executable: exe,
+            timeout: 10,
+            ..ProverConfig::default()
+        });
+        for (source, want) in VERDICT_SOURCES {
+            let state = backend.parse_string(source).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a string: {source:?}");
+            let file = dir.path().join("Check.idr");
+            std::fs::write(&file, source).unwrap();
+            let state = backend.parse_file(file).await.unwrap();
+            let got = backend.verify_proof(&state).await.unwrap_or(false);
+            assert_eq!(got, *want, "from a file: {source:?}");
+        }
+        // States without source: nothing stated, and one or two open goals.
+        let goal = |name: &str| Goal {
+            id: name.to_string(),
+            target: Term::Const(name.to_string()),
+            hypotheses: vec![],
+        };
+        for goals in [vec![], vec![goal("a")], vec![goal("a"), goal("b")]] {
+            let state = ProofState {
+                goals,
+                ..ProofState::default()
+            };
+            assert!(!backend.verify_proof(&state).await.unwrap_or(false));
+        }
+    }
+
+    #[test]
+    fn verdict_holes_are_found_outside_comments() {
+        assert!(idris2_refusal("x = (?rhs 1)").is_some());
+        assert!(idris2_refusal("x = 1 -- really? ?maybe").is_none());
+    }
+
+    /// No tactic is run here, so none may close a goal; the agent takes QED
+    /// for a proof.
+    #[tokio::test]
+    async fn verdict_an_unchecked_tactic_closes_nothing() {
+        let backend = Idris2Backend::new(ProverConfig::default());
+        let mut state = ProofState::default();
+        state.goals.push(Goal {
+            id: "g".to_string(),
+            target: Term::Const("Void".to_string()),
+            hypotheses: vec![],
+        });
+        for tactic in [
+            Tactic::Reflexivity,
+            Tactic::Exact(Term::Const("nonsense".to_string())),
+        ] {
+            let result = backend.apply_tactic(&state, &tactic).await.unwrap();
+            assert!(matches!(result, TacticResult::Error(_)), "{tactic:?}");
+        }
     }
 }

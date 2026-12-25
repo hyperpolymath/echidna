@@ -42,7 +42,7 @@ package Axiom_Policy with SPARK_Mode => On is
    --    (∃ i ∈ Usages. Usages(i) = Reject) → result = Policy_Rejected
    --    (∀ i ∈ Usages. Usages(i) ≠ Reject) → result ≠ Policy_Rejected
    --  -----------------------------------------------------------------------
-   function Enforce (Usages : Danger_Array) return Axiom_Policy
+   function Enforce (Usages : Danger_Array) return Axiom_Types.Axiom_Policy
    with
      Pre  => Usages'Length <= Max_Usages,
      Post =>

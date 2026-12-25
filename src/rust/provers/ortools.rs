@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! OR-Tools constraint and optimization solver backend
 #![allow(dead_code)]
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 pub struct ORToolsBackend {
     config: ProverConfig,
@@ -23,15 +21,25 @@ impl ORToolsBackend {
         }
         Ok(s)
     }
+    /// Proved when the solver's status line says it has a solution. Knows the
+    /// `Status : MPSOLVER_...` line of `solve`, the `status: ...` line of
+    /// `solve` and `sat_runner`, and the FlatZinc markers of `fzn-cp-sat`.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let l = output.to_lowercase();
-        if l.contains("infeasible") || l.contains("error") {
-            Ok(false)
-        } else if l.contains("optimal") || l.contains("feasible") || l.contains("solution") {
-            Ok(true)
-        } else {
-            Err(anyhow::anyhow!("OR-Tools inconclusive"))
+        let statuses: Vec<&str> = output
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(key, _)| key.trim().eq_ignore_ascii_case("status"))
+            .map(|(_, status)| status.trim())
+            .collect();
+        if statuses.is_empty() {
+            return verdict::flatzinc_verdict("OR-Tools", output);
         }
+        Ok(statuses.iter().all(|s| {
+            matches!(
+                *s,
+                "OPTIMAL" | "FEASIBLE" | "MPSOLVER_OPTIMAL" | "MPSOLVER_FEASIBLE"
+            )
+        }))
     }
 }
 #[async_trait]
@@ -82,53 +90,14 @@ impl ProverBackend for ORToolsBackend {
         ))
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .context("OR-Tools timed out")??;
-            return self.parse_result(&format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        let input = if let Some(src) = state
-            .metadata
-            .get("ortools_source")
-            .and_then(|v| v.as_str())
-        {
-            src.to_string()
-        } else {
-            self.to_input_format(state)?
-        };
-        let mut child = Command::new(&self.config.executable)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn OR-Tools")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.as_bytes()).await?;
-            drop(stdin);
-        }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
-            child.wait_with_output(),
+        let (path, _guard) = verdict::source_file("OR-Tools", state, "ortools_source", ".fzn")?;
+        verdict::check_file(
+            "OR-Tools",
+            Command::new(&self.config.executable).arg(path),
+            self.config.timeout + 5,
+            |out| self.parse_result(out),
         )
         .await
-        .context("OR-Tools timed out")??;
-        self.parse_result(&format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ))
     }
     async fn export(&self, state: &ProofState) -> Result<String> {
         self.to_input_format(state)
@@ -211,7 +180,32 @@ mod tests {
             timeout: 10,
             ..Default::default()
         });
-        assert!(b.parse_result("Optimal solution found").unwrap());
-        assert!(!b.parse_result("Problem is infeasible").unwrap());
+        assert!(b.parse_result("status: OPTIMAL").unwrap());
+        assert!(!b.parse_result("status: INFEASIBLE").unwrap());
+    }
+
+    /// Lines from real OR-Tools 9.11 `solve`, `sat_runner` and `fzn-cp-sat`
+    /// runs; `MPSOLVER_NOT_SOLVED` is from its sources.
+    #[test]
+    fn verdict_is_the_status_line() {
+        let b = ORToolsBackend::new(ProverConfig::default());
+        for (proved, output) in [
+            (
+                Some(true),
+                "status: OPTIMAL\nobjective: 5\n\nStatus      : MPSOLVER_OPTIMAL\n",
+            ),
+            (Some(true), "x = 2;\n\n----------\n==========\n"),
+            (Some(false), "status: INFEASIBLE\n"),
+            (
+                Some(false),
+                "status: PRIMAL_INFEASIBLE\n\nStatus      : MPSOLVER_INFEASIBLE\n",
+            ),
+            (Some(false), "Status      : MPSOLVER_NOT_SOLVED\n"),
+            (Some(false), "=====UNSATISFIABLE=====\n"),
+            (None, "no solution yet\n"),
+            (None, "Reading optimal.mps\n"),
+        ] {
+            assert_eq!(b.parse_result(output).ok(), proved, "{output}");
+        }
     }
 }

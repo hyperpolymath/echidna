@@ -17,11 +17,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
 /// Princess theorem prover backend
@@ -55,21 +53,20 @@ impl PrincessBackend {
 
     /// Parse Princess output to determine proof success
     fn parse_result(&self, output: &str) -> Result<bool> {
-        if output.contains("Validity of the formula was proved")
-            || output.contains("% SZS status Theorem")
-            || output.contains("Valid")
-        {
-            Ok(true)
-        } else if output.contains("Unsatisfiable")
-            || output.contains("% SZS status Satisfiable")
-            || output.contains("Satisfiable")
+        // With a TPTP problem Princess prints an SZS status; without a
+        // conjecture-aware format it prints VALID, INVALID or UNKNOWN on a line
+        // of its own (`CmdlMain.scala`).
+        if verdict::has_line(output, "INVALID")
+            || verdict::has_line(output, "UNKNOWN")
+            || verdict::has_line(output, "Satisfiable")
         {
             Ok(false)
+        } else if verdict::has_line(output, "VALID")
+            || verdict::has_line(output, "Validity of the formula was proved")
+        {
+            Ok(true)
         } else {
-            Err(anyhow::anyhow!(
-                "Princess inconclusive or error: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
+            tptp_output::parse_szs_refutation("Princess", output)
         }
     }
 }
@@ -81,22 +78,7 @@ impl ProverBackend for PrincessBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-help")
-            .output()
-            .await
-            .context("Failed to run princess -help")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let version = if !stderr.is_empty() {
-            stderr.lines().next().unwrap_or("unknown").to_string()
-        } else {
-            stdout.lines().next().unwrap_or("unknown").to_string()
-        };
-
-        Ok(version.trim().to_string())
+        super::process::version_line(&self.config, "-help").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -150,33 +132,34 @@ impl ProverBackend for PrincessBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tptp = self.to_tptp(state)?;
-        let mut child = Command::new(&self.config.executable)
-            .args(["-inputFormat=tptp"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to spawn princess")?;
-
-        {
-            let stdin = child
-                .stdin
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("Failed to open princess stdin"))?;
-            stdin
-                .write_all(tptp.as_bytes())
+        let problems = tptp_output::problems("Princess", state, "princess_source", |goal| {
+            self.to_tptp(goal)
+        })?;
+        for problem in &problems {
+            // Princess reads only SMT-LIB from standard input, so a TPTP
+            // problem has to be a file.
+            let file = tempfile::Builder::new()
+                .prefix("echidna_princess_")
+                .suffix(".p")
+                .tempfile()
+                .context("Princess: creating the problem file")?;
+            tokio::fs::write(file.path(), problem)
                 .await
-                .context("Failed to write to princess stdin")?;
+                .context("Princess: writing the problem file")?;
+            let output = super::process::run(
+                "Princess",
+                Command::new(&self.config.executable)
+                    .arg("-inputFormat=tptp")
+                    .arg(file.path()),
+                "",
+                self.config.timeout + 5,
+            )
+            .await?;
+            if !tptp_output::settle("Princess", &output, |out| self.parse_result(out))? {
+                return Ok(false);
+            }
         }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .context("Failed to wait for princess")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        self.parse_result(&stdout)
+        Ok(true)
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -249,5 +232,22 @@ mod tests {
         let output = "Satisfiable";
         let result = backend.parse_result(output).expect("parse_result failed");
         assert!(!result);
+    }
+
+    #[test]
+    fn verdict_printed_lines() {
+        let backend = PrincessBackend::new(ProverConfig::default());
+        for (output, want) in [
+            // Lines printed by `CmdlMain.scala` in the Princess sources.
+            ("VALID", Some(true)),
+            ("INVALID", Some(false)),
+            ("UNKNOWN", Some(false)),
+            ("% SZS status Theorem for p.p", Some(true)),
+            ("% SZS status CounterSatisfiable for p.p", Some(false)),
+            ("% SZS status GaveUp for p.p", Some(false)),
+            ("ERROR: Valid is not declared", None),
+        ] {
+            assert_eq!(backend.parse_result(output).ok(), want, "{output}");
+        }
     }
 }

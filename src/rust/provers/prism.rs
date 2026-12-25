@@ -23,11 +23,10 @@
 
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-use super::{ProverBackend, ProverConfig, ProverKind};
+use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
 
 /// PRISM probabilistic model checker backend
@@ -106,51 +105,59 @@ impl PrismBackend {
         props
     }
 
-    /// Parse PRISM verification output to determine success or failure
+    /// Verdict of a PRISM run: every property must have `Result: true`.
     ///
-    /// PRISM reports property results as "Result: true/false" or
-    /// probability/reward values depending on the property type.
+    /// A numerical result answers a `P=?` query, which claims nothing, so it
+    /// is not a proof. `Property satisfied in N of M initial states.` is a
+    /// count PRISM prints even when N is 0, not a verdict.
     fn parse_result(&self, output: &str) -> Result<bool> {
-        let mut found_result = false;
-
-        for line in output.lines() {
-            let trimmed = line.trim();
-
-            // Boolean property result
-            if trimmed.starts_with("Result:") {
-                let value = trimmed.trim_start_matches("Result:").trim();
-                if value == "true" || value.starts_with("true ") {
-                    found_result = true;
-                } else if value == "false" || value.starts_with("false ") {
-                    return Ok(false);
+        let mut checked = 0;
+        let mut proved = 0;
+        let mut numerical = None;
+        for line in output.lines().map(str::trim) {
+            if line.starts_with("Model checking:") {
+                checked += 1;
+            }
+            if let Some(value) = line.strip_prefix("Result:") {
+                match value.split_whitespace().next() {
+                    Some("true") => proved += 1,
+                    Some("false") => return Ok(false),
+                    _ => numerical = Some(line),
                 }
-                // Numerical results (probabilities) are considered informational
             }
-
-            // Property satisfied
-            if trimmed.contains("Property satisfied") {
-                found_result = true;
-            }
-
-            // Property not satisfied
-            if trimmed.contains("Property NOT satisfied") {
+            if line.starts_with("Property NOT satisfied") {
                 return Ok(false);
             }
-
-            // Error
-            if trimmed.starts_with("Error:") || trimmed.starts_with("Syntax error") {
-                return Err(anyhow!("PRISM error: {}", trimmed));
+            if line.starts_with("Error:") || line.starts_with("Syntax error") {
+                return Err(anyhow!("PRISM error: {}", line));
             }
         }
-
-        if found_result {
-            Ok(true)
-        } else {
-            Err(anyhow!(
-                "PRISM inconclusive: {}",
-                output.lines().take(10).collect::<Vec<_>>().join("\n")
-            ))
+        if let Some(line) = numerical {
+            return Err(anyhow!("PRISM computed a value, not a verdict: {}", line));
         }
+        if proved == 0 || proved < checked {
+            return Err(anyhow!("PRISM inconclusive: {}", verdict::excerpt(output)));
+        }
+        Ok(true)
+    }
+
+    /// Run PRISM and read the verdict.
+    async fn run_prism(&self, files: &[&Path]) -> Result<bool> {
+        let output = tokio::time::timeout(
+            tokio::time::Duration::from_secs(self.config.timeout),
+            Command::new(&self.config.executable)
+                .args(files)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| anyhow!("PRISM timed out after {} seconds", self.config.timeout))?
+        .context("Failed to execute PRISM")?;
+        let proved = self.parse_result(&verdict::combined(&output))?;
+        if proved {
+            verdict::require_success("PRISM", &output)?;
+        }
+        Ok(proved)
     }
 
     /// Parse PRISM source to extract model type, module definitions,
@@ -217,23 +224,7 @@ impl ProverBackend for PrismBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
-            .arg("-version")
-            .output()
-            .await
-            .context("Failed to run prism -version")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        let version = combined
-            .lines()
-            .find(|l| l.contains("PRISM") || l.contains("version") || l.contains("Version"))
-            .unwrap_or("unknown")
-            .to_string();
-
-        Ok(version.trim().to_string())
+        super::process::version_matching(&self.config, &["-version"], "prism").await
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -319,81 +310,30 @@ impl ProverBackend for PrismBackend {
         // Prefer the original .pm/.prism file — reconstructing both
         // model and properties from the Term IR is lossy.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| anyhow!("PRISM timed out after {} seconds", self.config.timeout))?
-            .context("Failed to execute PRISM")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
+            return self.run_prism(&[Path::new(path)]).await;
         }
-        if let Some(src) = state.metadata.get("prism_source").and_then(|v| v.as_str()) {
-            let tmp_dir =
-                tempfile::tempdir().context("Failed to create temporary directory for PRISM")?;
-            let model_file = tmp_dir.path().join("model.pm");
-            tokio::fs::write(&model_file, src)
-                .await
-                .context("Failed to write temporary PRISM model file")?;
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout),
-                Command::new(&self.config.executable)
-                    .arg(&model_file)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .output(),
-            )
-            .await
-            .map_err(|_| anyhow!("PRISM timed out after {} seconds", self.config.timeout))?
-            .context("Failed to execute PRISM")?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let combined = format!("{}\n{}", stdout, stderr);
-            return self.parse_result(&combined);
-        }
-
-        let model_code = self.to_prism_model(state)?;
-        let props_code = self.to_prism_properties(state);
-
-        // Write model and properties to temporary files
         let tmp_dir =
             tempfile::tempdir().context("Failed to create temporary directory for PRISM")?;
         let model_file = tmp_dir.path().join("model.pm");
-        let props_file = tmp_dir.path().join("props.pctl");
+        if state.metadata.contains_key("prism_source") {
+            let source = verdict::required_source("PRISM", state, "prism_source")?;
+            tokio::fs::write(&model_file, source)
+                .await
+                .context("Failed to write temporary PRISM model file")?;
+            return self.run_prism(&[&model_file]).await;
+        }
 
+        // Every goal becomes its own property.
+        let model_code = self.to_prism_model(state)?;
+        let props_code = self.to_prism_properties(state);
+        let props_file = tmp_dir.path().join("props.pctl");
         tokio::fs::write(&model_file, &model_code)
             .await
             .context("Failed to write temporary PRISM model file")?;
         tokio::fs::write(&props_file, &props_code)
             .await
             .context("Failed to write temporary PRISM properties file")?;
-
-        // Run PRISM on the model with properties
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            Command::new(&self.config.executable)
-                .arg(&model_file)
-                .arg(&props_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output(),
-        )
-        .await
-        .map_err(|_| anyhow!("PRISM timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute PRISM")?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-
-        let combined = format!("{}\n{}", stdout, stderr);
-        self.parse_result(&combined)
+        self.run_prism(&[&model_file, &props_file]).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -540,5 +480,25 @@ endmodule
 
         let props = backend.to_prism_properties(&state);
         assert!(props.contains("P>=1 [ F \"done\" ]"));
+    }
+
+    /// `Model checking:` and `Property satisfied in` lines from PRISM's
+    /// source (Prism.java, StateModelChecker.java); `Result:` lines as in the
+    /// tests above. Not run against the real prover.
+    #[test]
+    fn verdict_every_property_must_be_true() {
+        let backend = PrismBackend::new(ProverConfig::default());
+        let proved = |out: &str| backend.parse_result(out).unwrap_or(false);
+        assert!(proved(
+            "Model checking: P>=1 [ F \"done\" ]\nResult: true\n"
+        ));
+        for refuted in [
+            "Model checking: P>=1 [ F \"a\" ]\nResult: true\nModel checking: P>=1 [ F \"b\" ]\nResult: false\n",
+            "Model checking: P>=1 [ F \"a\" ]\nResult: true\nModel checking: P=? [ F \"b\" ]\nResult: 0.5 (value in the initial state)\n",
+            "Model checking: P>=1 [ F \"a\" ]\nResult: true\nModel checking: P>=1 [ F \"b\" ]\n",
+            "Property satisfied in 0 of 4 initial states.\n",
+        ] {
+            assert!(!proved(refuted), "{refuted}");
+        }
     }
 }

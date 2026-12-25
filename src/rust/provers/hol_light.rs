@@ -37,7 +37,7 @@ use tracing::{debug, info, trace, warn};
 use crate::core::{
     Context as ProofContext, Definition, Goal, ProofState, Tactic, TacticResult, Term, Theorem,
 };
-use crate::provers::{ProverBackend, ProverConfig, ProverKind};
+use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
 
 /// HOL Light backend implementation
 pub struct HolLightBackend {
@@ -86,6 +86,7 @@ impl HolLightBackend {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .context("Failed to start OCaml for HOL Light")?;
 
@@ -119,6 +120,59 @@ impl HolLightBackend {
         }
 
         Ok(session)
+    }
+
+    /// Run `script` in a fresh HOL Light and report whether all of it was
+    /// accepted without a new axiom and without an open goal.
+    ///
+    /// A fresh process, because an earlier script can redefine `prove` for
+    /// everything after it. HOL Light prints nothing special when a script
+    /// passes, and the OCaml toplevel exits 0 after an exception, so the
+    /// verdict is a line of our own: see [`checked_script`].
+    async fn check_script(&self, script: &str) -> Result<bool> {
+        if !script.contains('`') {
+            return Err(anyhow!(
+                "HOL Light: the script has no HOL term, so it proves nothing"
+            ));
+        }
+        if script.contains("use_file_raise_failure") {
+            return Err(anyhow!(
+                "HOL Light: the script changes how load failures are reported"
+            ));
+        }
+        let hol_dir = self
+            .config
+            .library_paths
+            .first()
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from("/usr/local/lib/hol_light"));
+        let hol_ml = hol_dir.join("hol.ml");
+        if !hol_ml.exists() {
+            return Err(anyhow!("HOL Light: {} not found", hol_ml.display()));
+        }
+
+        let dir = tempfile::Builder::new()
+            .prefix("echidna-hol-light-")
+            .tempdir()
+            .context("Failed to create HOL Light temp dir")?;
+        let input = dir.path().join("check.ml");
+        let token = crate::ids::temp_token();
+        fs::write(&input, checked_script(script, &token)).await?;
+
+        let commands = format!(
+            "#use \"{}\";;\nuse_file_raise_failure := true;;\n#use \"{}\";;\n",
+            hol_ml.display(),
+            input.display()
+        );
+        let output = super::process::run(
+            "HOL Light",
+            Command::new(self.ocaml()).current_dir(&hol_dir),
+            &commands,
+            self.config.timeout,
+        )
+        .await?;
+        verdict::require_success("HOL Light", &output)?;
+        script_verdict(&String::from_utf8_lossy(&output.stdout), &token)
     }
 
     /// Get or create active session
@@ -414,6 +468,43 @@ impl HolLightBackend {
     }
 }
 
+/// `script` between a phrase that announces HOL Light is loaded and a phrase
+/// that prints the verdict. `#use` stops a file at the first phrase that
+/// fails, so the last phrase runs only when all of `script` was accepted. It
+/// then prints the verdict only when `script` added no axiom (`new_axiom`,
+/// `mk_thm` and `CHEAT_TAC` all add one) and left no goal open. The check is
+/// built before `script` runs, so `script` cannot shadow what it uses.
+fn checked_script(script: &str, token: &str) -> String {
+    format!(
+        "let echidna_check_{token} =\n\
+         \x20 let count () = List.length (axioms()) and stack = current_goalstack\n\
+         \x20 and say s = print_newline (); print_endline (s ^ \"{token}\") in\n\
+         \x20 let before = count () in\n\
+         \x20 say \"ECHIDNA-LOADED-\";\n\
+         \x20 fun () ->\n\
+         \x20   let is_open = match !stack with (_,(_::_),_)::_ -> true | _ -> false in\n\
+         \x20   if count () = before && not is_open then say \"ECHIDNA-ACCEPTED-\";;\n\
+         {script}\n\
+         echidna_check_{token} ();;\n"
+    )
+}
+
+/// Verdict of a [`checked_script`] run: an error when HOL Light never got as
+/// far as the script.
+fn script_verdict(output: &str, token: &str) -> Result<bool> {
+    if !verdict::has_line(output, &format!("ECHIDNA-LOADED-{token}")) {
+        let tail: Vec<&str> = output.lines().rev().take(10).collect();
+        return Err(anyhow!(
+            "HOL Light did not load: {}",
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        ));
+    }
+    Ok(verdict::has_line(
+        output,
+        &format!("ECHIDNA-ACCEPTED-{token}"),
+    ))
+}
+
 #[async_trait]
 impl ProverBackend for HolLightBackend {
     fn kind(&self) -> ProverKind {
@@ -512,34 +603,35 @@ impl ProverBackend for HolLightBackend {
         debug!("Applying tactic: {:?}", tactic);
 
         if state.goals.is_empty() {
-            return Ok(TacticResult::QED);
+            return Ok(TacticResult::Error(
+                "No goal to apply a tactic to".to_string(),
+            ));
         }
 
         let hol_tactic = self.tactic_to_hol(tactic)?;
-
-        // Execute tactic in HOL Light session
-        match self.execute_command(&hol_tactic).await {
-            Ok(output) => {
+        let goal = &state.goals[0];
+        // `top_thm` raises unless the tactic closed the goal, so the script is
+        // accepted only when HOL Light proved it.
+        let script = format!(
+            "g `{}`;;\ne ({});;\nlet echidna_goal = top_thm();;",
+            self.term_to_hol(&goal.target),
+            hol_tactic.trim_end_matches(";;")
+        );
+        match self.check_script(&script).await {
+            Ok(true) => {
                 let mut new_state = state.clone();
                 new_state.proof_script.push(tactic.clone());
-
-                // Parse output to determine if goal was solved
-                if output.contains("No subgoals") || output.contains("Theorem") {
-                    new_state.goals.clear();
+                new_state.goals.remove(0);
+                if new_state.goals.is_empty() {
                     Ok(TacticResult::QED)
                 } else {
-                    // Simplified: assume tactic succeeded and removed first goal
-                    if !new_state.goals.is_empty() {
-                        new_state.goals.remove(0);
-                    }
-
-                    if new_state.goals.is_empty() {
-                        Ok(TacticResult::QED)
-                    } else {
-                        Ok(TacticResult::Success(new_state))
-                    }
+                    Ok(TacticResult::Success(new_state))
                 }
             },
+            Ok(false) => Ok(TacticResult::Error(format!(
+                "HOL Light: the tactic did not close goal {}",
+                goal.id
+            ))),
             Err(e) => Ok(TacticResult::Error(format!("Tactic failed: {}", e))),
         }
     }
@@ -547,62 +639,14 @@ impl ProverBackend for HolLightBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         info!("Verifying HOL Light proof");
 
-        // Prefer the original .ml source — `export_to_hol(state)` loses
-        // structure for any non-trivial file.
-        if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let load_cmd = format!("#use \"{}\";;", path);
-            let result = self.execute_command(&load_cmd).await;
-            return match result {
-                Ok(output) => Ok(output.contains("Theorem") || !output.contains("Exception")),
-                Err(_) => Ok(false),
-            };
-        }
-        if let Some(source) = state
-            .metadata
-            .get("hol_light_source")
-            .and_then(|v| v.as_str())
-        {
-            let temp_dir = std::env::temp_dir();
-            let temp_file = temp_dir.join(format!("echidna_{}.ml", crate::ids::temp_token()));
-            fs::write(&temp_file, source).await?;
-            let load_cmd = format!("#use \"{}\";;", temp_file.display());
-            let result = self.execute_command(&load_cmd).await;
-            let _ = fs::remove_file(&temp_file).await;
-            return match result {
-                Ok(output) => Ok(output.contains("Theorem") || !output.contains("Exception")),
-                Err(_) => Ok(false),
-            };
-        }
-
-        if state.goals.is_empty() {
-            return Ok(true);
-        }
-
-        if !state.is_complete() {
-            debug!("Proof incomplete: {} goals remaining", state.goals.len());
-            return Ok(false);
-        }
-
-        // Export to HOL Light format and verify
-        let hol_content = self.export_to_hol(state)?;
-
-        // Write to temporary file
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join(format!("echidna_{}.ml", crate::ids::temp_token()));
-
-        fs::write(&temp_file, hol_content).await?;
-
-        // Load and verify in HOL Light session
-        let load_cmd = format!("#use \"{}\";;", temp_file.display());
-        let result = self.execute_command(&load_cmd).await;
-
-        // Clean up
-        let _ = fs::remove_file(&temp_file).await;
-
-        match result {
-            Ok(output) => Ok(output.contains("Theorem") || !output.contains("Exception")),
-            Err(_) => Ok(false),
-        }
+        // The proofs are in the source, so only a run over the original
+        // source can settle it: the exporter writes goals without tactics and
+        // proves theorems by `ADMIT_TAC`.
+        let source = match state.metadata.get("source_path").and_then(|v| v.as_str()) {
+            Some(path) => super::bounded_read_proof_file(path).await?,
+            None => verdict::required_source("HOL Light", state, "hol_light_source")?.to_string(),
+        };
+        self.check_script(&source).await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -1195,6 +1239,70 @@ enum LetBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Output of a real HOL Light (Debian 20231021) under OCaml 4.14.
+    #[test]
+    fn verdict_needs_the_line_after_the_script() {
+        let loaded = "# \nECHIDNA-LOADED-t0\nval echidna_check_t0 : unit -> unit = <fun>\n";
+        let run = |rest: &str| script_verdict(&format!("{loaded}{rest}"), "t0");
+        let theorem = "val ( T1 ) : thm = |- !x. x + 0 = x\n";
+        assert!(run(&format!("{theorem}\nECHIDNA-ACCEPTED-t0\n- : unit = ()\n")).unwrap());
+        for (what, rest) in [
+            ("no verdict line", theorem),
+            (
+                "failed proof",
+                "Exception: Failure \"TAC_PROOF: Unsolved goals\".\n",
+            ),
+            (
+                "failure with none of the words the old check looked for",
+                "Parse error: [use_file] expected (in [use_file])\n",
+            ),
+            ("another run's verdict", "ECHIDNA-ACCEPTED-t1\n"),
+            (
+                "a goal left open",
+                "- : goalstack = 1 subgoal (1 total)\n\n`!x. x + 0 = 1`\n",
+            ),
+        ] {
+            assert!(!run(rest).unwrap(), "{what}");
+        }
+        assert!(script_verdict("Cannot find file hol.ml.\n", "t0").is_err());
+    }
+
+    #[tokio::test]
+    async fn verdict_refuses_scripts_that_prove_nothing() {
+        let backend = HolLightBackend::new(ProverConfig::default());
+        assert!(backend.verify_proof(&ProofState::default()).await.is_err());
+        assert!(backend.check_script("let x = 1;;").await.is_err());
+        assert!(backend
+            .check_script("use_file_raise_failure := false;; let T = ASSUME `p:bool`;;")
+            .await
+            .is_err());
+    }
+
+    /// Needs HOL Light: `HOL_LIGHT_DIR` names the directory of `hol.ml`.
+    /// Loading HOL Light takes minutes per script.
+    #[tokio::test]
+    #[ignore = "requires HOL Light"]
+    async fn verdict_live_hol_light() {
+        let backend = HolLightBackend::new(ProverConfig {
+            executable: PathBuf::from("ocaml"),
+            library_paths: vec![std::env::var("HOL_LIGHT_DIR").unwrap().into()],
+            ..Default::default()
+        });
+        let prove =
+            |claim: &str, tactic: &str| format!("let T1 = prove(`!x:num. {claim}`, {tactic});;");
+        let good = prove("x + 0 = x", "REWRITE_TAC[ADD_0]");
+        let bad = prove("x + 0 = 1", "REWRITE_TAC[ADD_0]");
+        let cheat = prove("x + 0 = 1", "CHEAT_TAC");
+        let (good, bad, cheat) = tokio::join!(
+            backend.check_script(&good),
+            backend.check_script(&bad),
+            backend.check_script(&cheat)
+        );
+        assert!(good.unwrap());
+        assert!(!bad.unwrap());
+        assert!(!cheat.unwrap());
+    }
 
     #[tokio::test]
     async fn test_hol_light_backend_creation() {

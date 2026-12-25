@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Echidna work packets, 25 December 2026
+
+One packet per job, most important first. Each can be done by a smaller model
+without reading the rest. Base: `main` at `8d8e3af`.
+
+"Checked" means the claim was read against the tree on that commit.
+"Not checked" means it comes from an issue text only. Nothing here was built or run.
+
+== Already covered: do not repeat
+
+[cols="3,2,2",options="header"]
+|===
+|Work |Where |Absorbs
+
+|SMT verdicts: only `unsat` to every query is a proof (z3, cvc5, dreal, eprover, dispatch, server/verify)
+|PR #597, branch `claude/smt-verdicts`
+|part of TEST-NEEDS "/api/verify false positive"
+
+|Zigzag random-walk tests and the defects they found
+|PR #596, branch `claude/zigzag-harness`
+|none
+
+|Non-Rust proof suites run and repaired (ACL2, Isabelle GroupTheory, Metamath, Mizar, SPARK, Idris2 hole check)
+|PR #595, branch `claude/proof-suites`
+|#280 (likely closes it; confirm after merge)
+
+|Workflow audit, ACL2 image, three gates that could not fail
+|PR #594, branch `claude/ci-audit`
+|parts of #401, #400
+|===
+
+PRs #596 and #597 both edit `dispatch.rs`, `cvc5.rs`, `dreal.rs`, `z3.rs` and
+`server/verify.rs`. A trial merge (`git merge-tree`, run 25 December) conflicts in three:
+`cvc5.rs`, `dreal.rs` and `z3.rs`. See packet P01.
+
+== Jobs dropped as already done
+
+* *#314 re-arm the hypatia baseline*: `.hypatia-baseline.json` exists at the repo root (checked). Whether the gate now runs rather than skips is not checked: packet P06.
+* *#416 allow-fail units need owner and expiry*: `grep -r 'continue-on-error: true' .github/workflows` finds nothing (checked). No unit is left to mark. The issue can close once Jonathan agrees.
+* *`todo!()` / `unimplemented!()` in Rust source*: none in `src/rust` (checked). The 12 grep hits are scanners that look for those words in other people's corpora, plus the SMTCoq stub in P10.
+
+== Packets
+
+=== P01 Merge order for the four open PRs
+* Goal: land #594, #595, #597, #596 without losing either side's change.
+* Files: `src/rust/provers/cvc5.rs`, `dreal.rs`, `z3.rs` (the three that conflict).
+* Change: none to code. Write the proposed order for Jonathan: #594 and #595 first (no shared files), then #597, then rebase #596 onto it and keep #597's `smt_verdict.rs` as the one place that decides a verdict.
+* Command: `git fetch origin claude/smt-verdicts claude/zigzag-harness && git merge-tree --write-tree origin/claude/smt-verdicts origin/claude/zigzag-harness`
+* Done when: the command's conflicting files are listed, each with which side wins and why.
+* Do not touch: the branches themselves.
+* Depends on: nothing. Suits: Sonnet.
+
+=== P02 Rocq recheck leg, `Composition.agda` (five theorems)
+* Goal: `docs/PROOF-STATUS.adoc` lists 24 theory theorems with Rocq `open` and Lean `open` (checked): ten in `meta-checker/src/Echidna/Receipt.agda`, five in `Composition.agda`, nine in `ParallelSoundness.agda`. Start with the smallest set: CMP-1 to CMP-5 (`cut`, `explosion`, `compose-realised`, `detector-cannot-miss`, `detector-must-flag`).
+* Files: one new Rocq file beside the existing recheck material (look under `verification/proofs/` and `meta-checker/` for the agreed place first); the CMP rows of `docs/PROOF-STATUS.adoc`.
+* Change: restate each of the five theorems in Rocq and prove it. Same statement, no `Admitted`, no `Axiom`.
+* Command: `coqc <file>`, then `Print Assumptions` on each theorem.
+* Done when: it compiles, `Print Assumptions` says "Closed under the global context", and a deliberately wrong copy of one theorem is rejected. A row moves off `open` only when the ledger's own rule is met: the kernel accepted it *and* its §2.2 correspondence is `RECONCILED`. A compiled file alone is not a witness.
+* Do not touch: the Agda source; the status vocabulary; claim ids.
+* Depends on: decision 4 below. Absorbs: #558 (this repo's share). Suits: Opus.
+
+=== P03 Lean recheck leg, `Composition.agda`
+* The Lean file is written (see P04a); what remains is the evidence listed there. Note `proofs/lean/lean-toolchain` pins `v4.13.0` (checked); use that version.
+* Command: `lean <file>`; `#print axioms` on each theorem.
+* Done when: no axiom list contains `sorryAx`, and a wrong copy is rejected. Same ledger rule as P02.
+* Depends on: P02 for the agreed statements. Absorbs: #558. Suits: Opus.
+
+=== P04 Recheck legs for `Receipt.agda` (RCP-1 to RCP-10) and `ParallelSoundness.agda` (PAR-1 to PAR-9)
+* One packet per module and per prover, same recipe as P02 and P03.
+* Depends on: P02, P03 as the pattern. Suits: Opus; `ParallelSoundness` (the race protocol) needs deep reasoning.
+* Note: the files in `proofs/agda/` are fixtures, not ledger theorems (the ledger says so). A Lean recheck of one fixture, `proofs/lean/TrustLattice.lean`, is on this branch as a worked pattern. It moves no ledger row.
+
+=== P04a Lean leg for `Composition.agda`: written, evidence still owed
+* On this branch: `proofs/lean/Composition.lean` restates CMP-1 to CMP-5 (`cut`, `explosion`, `compose_realised`, `detector_cannot_miss`, `detector_must_flag`) proof-relevantly (`Type`, `Σ`, `X → Empty`), so no statement is weaker than the Agda.
+* Run: `lean proofs/lean/Composition.lean` with Lean 4.37.1: accepted, `#print axioms` reports no axioms for all five. Control: `explosion` with a consistent (not inconsistent) context is rejected.
+* Spelling changes only: hyphens to underscores; `⊨*` to `SatAll`; `⊩` to `Entails`; `Dec C` to the sum of `C` and `C → Empty`. Module parameters became explicit arguments.
+* Rows that could move: the Lean leg of CMP-1 to CMP-5. No row was moved.
+* Still missing before any row moves: (1) the §2.2 correspondence review marked `RECONCILED` by someone other than the author; (2) a check on the pinned Lean `v4.13.0` (not installed here; not tested); (3) the file in the lakefile and run by CI, with a hosted run id; (4) a §8.5.1 receipt; (5) the Rocq leg (P02).
+* Next: the Rocq legs.
+* Suits: Sonnet for items 2 to 4; item 1 is Jonathan's or a second reviewer's.
+
+=== P04b Lean leg for `Receipt.agda`: written, evidence still owed
+* On this branch: `proofs/lean/Receipt.lean` restates RCP-1 to RCP-10 over the same two-world model, proof-relevantly.
+* Run: `lean proofs/lean/Receipt.lean` with Lean 4.37.1: accepted, `#print axioms` reports no axioms for all ten. Control: "no receipt in the sharpened frame at any world" (false: one exists at `here`) is rejected.
+* Changes from the Agda, none weakening: implicit arguments under a binder (`∀ {w′}`, `∀ {frame φ w}`) are explicit; `Vec` and `All` are defined locally; `false_sample_rejected` is written with the recursor and marked `noncomputable`, because Lean's pattern-match compiler otherwise brought in `propext`, which the Agda does not use.
+* Rows that could move: the Lean leg of RCP-1 to RCP-10. No row was moved.
+* Still missing: the same five items as P04a.
+* Not started: every Rocq leg.
+
+=== P04c Lean leg for `ParallelSoundness.agda`: written, evidence still owed
+* On this branch: `proofs/lean/ParallelSoundness.lean` restates PAR-1 to PAR-9 (`speculative_sound`, `speculative_complete`, `race_sound`, `winner_stable`, `preempted_inert`, `cancel_after_win`, `race_complete`, `winner_is_first`, and both directions `race_agrees` / `race_agrees_sound`).
+* Run: `lean proofs/lean/ParallelSoundness.lean` with Lean 4.37.1: accepted, `#print axioms` reports no axioms for all ten. Control: `race_sound` restated with "the winner's result is false" is rejected.
+* Changes from the Agda, none weakening a ledger statement: `Fin`, `Vec` and `Any` are defined by recursion on the length (indexed families made Lean's pattern-match compiler bring in `propext`, which the Agda does not use); `Good`, `Armed`, `Inv`, `IsSet` are `Prop`-valued; `≡` is Lean `=`; the closed examples at the end of the Agda file are not restated. A reviewer should confirm the recursion-defined `Fin'`/`Vec` are accepted as the same types for §2.2.
+* Rows that could move: the Lean leg of PAR-1 to PAR-9. No row was moved. Still missing: the same five items as P04a.
+* The Lean side now covers all 24 ledger theorems. Every Rocq leg is not started: neither `coqc` nor `rocq` is installed in the environment where this was written.
+
+=== P05 Exact hypervolume and non-dominated sorting in the Pareto module
+* Goal: `src/rust/verification/pareto.rs` has `compute`, `dominates`, `weighted_rank` and no hypervolume or rank layers (checked).
+* Files: `src/rust/verification/pareto.rs` only.
+* Change: add `non_dominated_sort` (returns fronts in order) and `hypervolume` (exact, four objectives, given a reference point). Add tests: one point; two trade-off points; a dominated point adds zero volume; front 0 equals today's `compute`.
+* Command: `cargo test --lib verification::pareto`
+* Done when: the new tests pass and the existing six tests are unchanged.
+* Do not touch: the meaning of `dominates`.
+* Depends on: nothing. Absorbs: #420. Suits: Sonnet.
+
+=== P06 Confirm the hypatia baseline gate is armed
+* Goal: #314 said the gate was skipped for want of a baseline file. The file now exists.
+* Files: `.github/workflows/governance.yml` and `.hypatia-baseline.json`, both read only.
+* Change: none. If the gate still skips, report why. Do not edit the baseline to make it pass.
+* Command: `gh api repos/hyperpolymath/echidna/actions/workflows/governance.yml/runs --jq '.workflow_runs[0].id'`, then read that run's jobs for "Validate Hypatia Baseline".
+* Done when: the job's conclusion on `main` is written down as success, failure or skipped.
+* Absorbs: #314, one row of #401. Suits: Haiku.
+
+=== P07 Red checks on main: one table, one cause each
+* Goal: #401 and #400 list overlapping reds (Cargo Audit, workflow security linter, lock-drift start-up failures).
+* Files: new `docs/reports/red-checks-2026-12.adoc`.
+* Change: after #594 merges, list every check red on `main`, its first red run, and its cause. Mark those #594 fixed.
+* Command: `gh api repos/hyperpolymath/echidna/commits/main/check-runs --jq '.check_runs[] | select(.conclusion!="success") | .name'`
+* Done when: every red check has a cause or the words "cause not found".
+* Do not touch: workflows; do not add `ignore` entries to `deny.toml`.
+* Depends on: #594. Absorbs: #401, #400. Suits: Sonnet.
+
+=== P08 Chapel link failure
+* Goal: #408 says `cargo build --features chapel` fails to link: `chapel_*` symbols used by `src/zig_ffi/chapel_bridge.zig` lines 209 to 292 are undefined. Not checked (needs the Chapel library).
+* Files: `src/zig_ffi/chapel_bridge.zig`, `build.rs`, `.github/workflows/chapel-ci.yml`.
+* Change: find which library should export the symbols and whether `build.rs` links it. Fix the link line, or report that the Chapel side never exports them.
+* Command: `grep -rn 'export proc chapel_' . ; grep -n 'chapel' build.rs`
+* Done when: the symbols' defining file is named, and the job is green or the missing exports are listed by name.
+* Do not touch: do not mark the job allow-fail.
+* Absorbs: #408; blocks #161, #422. Suits: Opus.
+
+=== P09 Safety alerts sorted by risk class
+* Goal: #239 lists mixed alerts in one bucket (unwrap, expect, unsafe, raw pointers, lock unwrap).
+* Files: new `docs/reports/safety-alert-triage.adoc`.
+* Change: for each alert give file, line, and class: runtime path, memory, proof, or test-only. Fix nothing in this packet.
+* Command: `grep -rnE '\.unwrap\(\)|\.expect\(|unsafe \{|from_raw|mem::forget' src/rust --include=*.rs`
+* Done when: every hit has a class, and the runtime and memory classes are counted.
+* Do not touch: any module named `Safe*`. A real security fault is reported privately, not written in the repo.
+* Absorbs: #239. Suits: Sonnet. Follow-up P09b: one fix PR per class (Sonnet).
+
+=== P10 SMTCoq export says plainly that it is a stub
+* Goal: `src/rust/exchange/smtcoq.rs` line 207 writes `(* TODO: SMTCoq integration not yet wired *)` into its output (checked).
+* Files: `src/rust/exchange/smtcoq.rs`, `docs/DEBT.adoc`.
+* Change: read every caller and confirm none treats this output as a checked proof; add a test that pins that. Record the stub in the debt register.
+* Command: `cargo test --lib exchange::smtcoq`
+* Done when: the test passes and the debt entry exists.
+* Depends on: #597 (same trust rule). Suits: Sonnet.
+
+=== P11 OpenTheory and Dedukti bridges: state what is real
+* Goal: #190 and #191 ask for real bridges. `src/rust/exchange/opentheory.rs` exists; how much of it round-trips is not checked.
+* Files: `src/rust/exchange/opentheory.rs`, the Dedukti module beside it if present, and their tests.
+* Change: write one round-trip test per bridge on a tiny theorem (export, re-import, compare). Where it fails, record the gap. Do not build the bridge here.
+* Command: `cargo test --lib exchange`
+* Done when: each bridge has a passing round-trip test or a named failing case in `docs/DEBT.adoc`.
+* Absorbs: scoping for #190, #191. Suits: Sonnet; the bridges themselves need deep reasoning.
+
+=== P12 Prover count and tier table from one source
+* Goal: `docs/DEBT.adoc` D1 and D2: counts drift across pages and tier membership is kept by hand (checked that the entries exist).
+* Files: `docs/PROVER_COUNT.adoc`, a new check under `scripts/` in shell or Rust (no Python).
+* Change: count the `ProverKind` variants in `src/rust/provers/mod.rs` and fail if `docs/PROVER_COUNT.adoc` disagrees.
+* Command: the new script, run from the repo root.
+* Done when: the script passes today and fails when one number is changed by hand.
+* Absorbs: DEBT D1, D2. Suits: Sonnet.
+
+=== P13 Tests named missing in TEST-NEEDS
+* Goal: `docs/TEST-NEEDS.adoc` "Still Missing" lists Zig FFI, Idris2 ABI and AffineScript UI. The page is dated April 2026 and may be stale.
+* Change: first recount (`find src/zig_ffi -name '*test*'` and so on) and correct the page. Then add tests for the Zig FFI entry points with none.
+* Command: `zig build test` in `src/zig_ffi`, one module at a time.
+* Done when: the page's numbers match the tree, and each exported FFI function has one test.
+* Suits: Haiku for the recount, Sonnet for the tests.
+
+=== P14 Machine-readable and contractile currency
+* Goal: #252: add the proof-CI reference to the `.machine_readable` siblings, refresh `Mustfile` and friends, document the two ANCHOR files.
+* Command: `grep -rn 'verification-proofs-cron' .machine_readable | head`
+* Done when: each file named in #252 is either updated or listed as already current.
+* Absorbs: #252 (echidna half). Suits: Haiku.
+
+=== P15 Fidelity evidence intake: design note only
+* Goal: #429 asks echidna to take in fibre coverage, round-trip and cross-prover agreement rather than N copies of each proof.
+* Files: new `docs/design/fidelity-evidence-intake.adoc`.
+* Change: say which existing struct would carry the evidence (look in `src/rust/verification/`), what agreement means, and that agreement counts only when the standpoints are independent. No code.
+* Done when: the note names real types and fields, each checked with grep.
+* Absorbs: #429, part of #414. Suits: needs deep reasoning.
+
+== Not packets: gated on a decision or on another repo
+
+#117 and #266 (AffineScript primitives live elsewhere), #197 (waits on a container image), #194 and #195 (owner-gated), #192 (SPARK kernel, large), #193 (2027 research), #421, #422, #424 (ParadisEO line, wait on #420 and #408), #161 (waits on #408).
+
+== Decisions only Jonathan can make
+
+. *#310*: the issue says the `VERISIMDB_PAT` secret returns 401. Rotate it or remove the step. Only the owner can touch secrets.
+. *#416 and #314*: close them? The tree suggests both are done (see above).
+. *Merge order* of #594 to #597 (P01 proposes one).
+. *#558*: is one Rocq and one Lean file per Agda module the wanted shape, or a single bridge?
+. *#194, #195*: Cap'n Proto schema sign-off and the Stage 5 launch.
+. *ParadisEO line* (#420 to #424): go ahead beyond P05, or park?
+. *DEBT D3*: remove the unearned OpenSSF badge or earn it.
