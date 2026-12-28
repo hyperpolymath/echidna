@@ -29,6 +29,13 @@ the solver reports as an error, so an exported proof could not be verified.
 replaces a proof about an old list of 107. `+tests/drift_test.rs+` compares every
 copy of the prover, status, term and tactic codes.
 
+==== Fixed — a sandbox that was not one, 2026-12-28
+
+* `+--sandbox bwrap+` and `+--sandbox podman+` were accepted and ignored: the
+prover ran without isolation and nothing said so. They are now refused, until a
+backend can start its prover through `+executor+`. The README said that provers
+are sandboxed by default; they are not, and never were.
+
 ==== Fixed — process groups, output limits and more assumptions, 2026-12-28
 
 * A prover leads a process group of its own, and the whole group is killed when a
