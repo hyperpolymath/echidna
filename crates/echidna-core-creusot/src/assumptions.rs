@@ -265,11 +265,13 @@ fn lacks_a_body(code: &str, words: &[(usize, &str)], start: usize) -> bool {
 /// `ensures` or `assigns`, then `type name(...);`.
 fn prototypes(code: &str) -> Vec<usize> {
     let mut found = Vec::new();
-    for (start, _) in code.match_indices("/*@") {
-        let Some(length) = code[start..].find("*/") else {
+    let blocks = code.match_indices("/*@").map(|(start, _)| (start, "*/"));
+    let lines = code.match_indices("//@").map(|(start, _)| (start, "\n"));
+    for (start, end) in blocks.chain(lines) {
+        let Some(length) = code[start..].find(end) else {
             continue;
         };
-        let (contract, after) = code[start..].split_at(length + 2);
+        let (contract, after) = code[start..].split_at(length + end.len());
         let promises = words(contract)
             .iter()
             .any(|(_, w)| matches!(*w, "ensures" | "assigns"));
@@ -468,6 +470,12 @@ mod tests {
             (
                 Language::Acsl,
                 "/*@ assigns \\nothing; */\nextern int g(int x);\n",
+                "contract on a prototype",
+                Noted,
+            ),
+            (
+                Language::Acsl,
+                "//@ ensures \\false;\nvoid g(void);\n",
                 "contract on a prototype",
                 Noted,
             ),
