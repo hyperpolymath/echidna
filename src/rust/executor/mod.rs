@@ -2,6 +2,9 @@
 
 //! Solver execution and sandboxing module
 //!
+//! No prover backend uses this module yet, so provers run without isolation;
+//! `ProverFactory::create` refuses a configuration that asks for it.
+//!
 //! Runs solver binaries in sandboxed environments using Podman (preferred)
 //! or bubblewrap (fallback) to prevent untrusted solver code from accessing
 //! the host system.

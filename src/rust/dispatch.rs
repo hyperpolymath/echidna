@@ -3,8 +3,8 @@
 //! Prover dispatch module
 //!
 //! Connects the API layer to prover backends through the trust-hardening
-//! pipeline: integrity check -> sandbox -> prove -> certificate check ->
-//! axiom scan -> confidence scoring.
+//! pipeline: integrity check -> prove -> axiom scan -> trust level. Provers are
+//! not sandboxed and certificates are not checked here (docs/DEBT.adoc C9).
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
