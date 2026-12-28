@@ -11,6 +11,16 @@
 //! - TPTP format input/output
 //! - Highly optimized for FOL reasoning
 //! - Excellent performance on CASC benchmarks
+//!
+//! Use version 5. Version 4.9 (`v4.9casc2024`) can crash with a segmentation
+//! fault while it starts, on `--version` and on problems alike. Its
+//! `Environment` constructor (`Lib/Environment.cpp`) starts a one-millisecond
+//! `SIGALRM` timer inside `Timer::instance()` before it stores the result in
+//! `env.timer`. When the first signal comes in between, its handler reads that
+//! null pointer in `Environment::timeLimitReached`. With ten busy loops on four
+//! cores 91 of 200 `--version` runs and 62 of 100 proof runs crashed; version
+//! 5.0.1, which times itself in a thread, did not crash in as many runs. A
+//! crashed run prints nothing and is an error, never a verdict.
 
 #![allow(dead_code)]
 
@@ -72,7 +82,12 @@ impl ProverBackend for VampireBackend {
             .await
             .context("Failed to run vampire --version")?;
         if !output.status.success() {
-            anyhow::bail!("Vampire version probe failed: {}", output.status);
+            let hint = if output.status.code().is_none() {
+                "; version 4.9 can crash while it starts on a busy machine, version 5 does not"
+            } else {
+                ""
+            };
+            anyhow::bail!("Vampire version probe failed: {}{hint}", output.status);
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -225,6 +240,30 @@ impl ProverBackend for VampireBackend {
 mod tests {
     use super::*;
     use anyhow::bail;
+
+    /// Vampire 4.9 can die of a segmentation fault as it starts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_crash_is_an_error_and_says_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("vampire");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\n[ \"$1\" = --echidna-fixture-ready ] && exit 0\nkill -SEGV $$\n",
+        );
+        let backend = VampireBackend::new(ProverConfig {
+            executable,
+            timeout: 10,
+            ..Default::default()
+        });
+        let error = backend.version().await.unwrap_err();
+        assert!(error.to_string().contains("version 5 does not"), "{error}");
+        let state = backend
+            .parse_string("fof(c, conjecture, p | ~p).\n")
+            .await
+            .unwrap();
+        assert!(backend.verify_proof(&state).await.is_err());
+    }
 
     #[tokio::test]
     async fn test_vampire_tptp_export() {
