@@ -8,6 +8,28 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — process groups, output limits and more assumptions, 2026-12-28
+
+* A prover leads a process group of its own, and the whole group is killed when a
+run is abandoned, so the prover behind a wrapper script goes too. The backends
+and `+/api/verify_raw+` share one runner, `+provers::process+`. The command line
+and the API servers kill their running provers when a signal ends them.
+* A run that writes more than 64 MiB to one stream is killed and fails.
+* CVC5's interactive session, Coq's session and the Isabelle server have a time
+limit. A late session is killed, so its answer cannot be read as the answer to
+the next command. CVC5's session never started before: it passed an option that
+CVC5 does not know.
+* A timeout of Coq, PVS, EasyCrypt and others is reported as a timeout, not as a
+prover error.
+* The assumption rules for Viper, Liquid Haskell and Frama-C were checked against
+the real tools. New for Liquid Haskell: `+invariant+`, `+using+`, `+define+`, `+fail+`,
+`+undefined+`, `+unsafeError+`, `+liquidAssume+`, `+==!+`, `+Admit+`, and options that
+weaken the check without starting with `+--no-+`, abbreviated or not; `+assume+`,
+`+ignore+` and `+lazy+` now count only where an annotation starts. New for Frama-C: a
+one-line `+//@+` contract on a prototype.
+* Vampire 4.9 can crash as it starts on a busy machine, which is a fault of its
+own that version 5 does not have. The error now says so.
+
 ==== Fixed — assumptions in program-verifier sources; provers that hang, 2026-12-25
 
 * The axiom tracker now has rules for Dafny, Boogie, Viper, Liquid Haskell, Why3
@@ -21,7 +43,6 @@ each of these could prove `+false+` with nothing in the report.
 language they share with Coq, Agda, Lean and Isabelle; they had none.
 * Every backend that starts a prover now has a time limit and kills the process
 when the run is abandoned. Some 100 calls had no limit, Idris 2 among them.
-Only the process echidna starts is killed, not one that a wrapper script leaves.
 
 ==== Fixed — backends that reported proofs the prover did not give, 2026-12-25
 

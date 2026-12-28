@@ -258,8 +258,7 @@ mod tests {
         assert_eq!(state.goals.len(), 3);
     }
 
-    /// Banner text from `Language.Haskell.Liquid.UX.CmdLine` in the
-    /// LiquidHaskell source. The tool itself was not available to run.
+    /// Banner text as Liquid Haskell 0.9.4.7.0 prints it.
     #[test]
     fn verdict_needs_every_module_safe() {
         for (out, want) in [
