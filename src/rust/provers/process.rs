@@ -52,7 +52,8 @@ static LIVE: std::sync::Mutex<Vec<nix::unistd::Pid>> = std::sync::Mutex::new(Vec
 
 #[cfg(unix)]
 fn live() -> std::sync::MutexGuard<'static, Vec<nix::unistd::Pid>> {
-    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+    LIVE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(unix)]
