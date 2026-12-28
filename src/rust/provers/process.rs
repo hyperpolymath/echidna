@@ -160,7 +160,8 @@ pub(crate) async fn check_text(
         .map_err(|e| anyhow!("{prover}: binary not runnable: {e}"))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::core::{Goal, ProofState, Term};
