@@ -10,7 +10,8 @@
 # Exit codes alone are not trusted: `idris2 --check` exits 0 on an
 # unresolved import (see the proofs-verif-idris recipe in the Justfile), so
 # accept requires no `Error` in the output and reject requires a unification
-# error specifically.
+# error specifically, the one its `-- refused: ` line quotes: a fixture that is
+# refused for another reason, such as a misspelt name, shows nothing.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -46,11 +47,15 @@ done
 for f in "$root"/tests/abi/reject/*.idr; do
   rel="${f#"$root"/}"
   out="$(check "$f")"
-  if printf '%s\n' "$out" | grep -q 'Mismatch between'; then
+  expected="$(sed -n 's/^-- refused: //p' "$f")"
+  if [ -z "$expected" ]; then
+    echo "FAIL reject fixture does not quote its error (-- refused: ...): $rel"
+    status=1
+  elif printf '%s\n' "$out" | grep -qxF -- "$expected"; then
     echo "ok   reject: $rel"
-    printf '%s\n' "$out" | grep -m1 'Mismatch between' | sed 's/^/    /'
+    echo "    $expected"
   elif printf '%s\n' "$out" | grep -q 'Error'; then
-    echo "FAIL reject fixture refused for a non-type reason: $rel"
+    echo "FAIL reject fixture refused with another error than '$expected': $rel"
     printf '%s\n' "$out" | sed 's/^/    /'
     status=1
   else

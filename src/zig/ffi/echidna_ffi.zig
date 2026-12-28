@@ -29,7 +29,8 @@ pub const ProofStateHandle = *anyopaque;
 /// Opaque handle to a term
 pub const TermHandle = *anyopaque;
 
-/// Prover kind enumeration (mirrors Rust ProverKind)
+/// Prover kind enumeration: the first thirteen codes of the Rust ProverKind.
+/// `tests/drift_test.rs` checks them.
 pub const ProverKind = enum(u8) {
     Agda = 0,
     Coq = 1,

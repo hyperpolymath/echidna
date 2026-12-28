@@ -24,3 +24,14 @@ awk -F '\t' '
         print "ok 1 - every listed Proven coverage ID is covered"
     }
 ' "$manifest"
+
+# A row that points at nothing covers nothing.
+awk -F '\t' '{ sub(/\r$/, "") } !/^[[:space:]]*(#|$)/ { print $1 "\t" $4 }' "$manifest" |
+    while IFS=$'\t' read -r id ref; do
+        if ! git ls-files --error-unmatch -- "$ref" >/dev/null 2>&1; then
+            printf '%s: %s refers to %s, which is not a file of this repository\n' \
+                "$manifest" "$id" "$ref" >&2
+            exit 1
+        fi
+    done
+echo "ok 2 - every reference is a file of this repository"

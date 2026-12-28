@@ -338,6 +338,8 @@ async fn load_file(state: &mut ReplState, path: &std::path::Path) -> Result<()> 
 
     state.proof_state = Some(proof_state);
     state.current_file = Some(path.to_path_buf());
+    // The tactics so far were for the proof that was loaded before.
+    state.history.clear();
 
     Ok(())
 }

@@ -136,6 +136,7 @@ verisim = [     # Enable VeriSimDB persistent proof storage (8-modality octads)
 live-provers = ["verisim"]
 
 [dev-dependencies]
+regex = "1"  # tests/drift_test.rs
 proptest = "1"
 tokio-test = "0.4"
 which = "8"

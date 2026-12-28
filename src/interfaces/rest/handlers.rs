@@ -10,8 +10,10 @@ use echidna::core::{Tactic as CoreTactic, TacticResult as CoreTacticResult, Term
 use echidna::exchange::{
     dedukti::DeduktiModule, opentheory::OpenTheoryArticle, DeduktiExporter, OpenTheoryExporter,
 };
+use echidna::prove_contract::ECHIDNA_VERSION;
 use echidna::provers::{ProverBackend, ProverConfig, ProverFactory, ProverKind as CoreProverKind};
 use std::sync::Arc;
+use strum::IntoEnumIterator;
 use tokio::sync::Mutex;
 
 // Import FFI wrapper
@@ -118,7 +120,7 @@ impl ProverBackend for FfiProverBackend {
     }
 }
 
-/// List all available provers (all 30)
+/// List the provers this API can name
 #[utoipa::path(
     get,
     path = "/api/v1/provers",
@@ -130,12 +132,16 @@ impl ProverBackend for FfiProverBackend {
 pub async fn list_provers(State(_state): State<AppState>) -> impl IntoResponse {
     let provers: Vec<ProverInfo> = CoreProverKind::all()
         .into_iter()
-        .map(|kind| ProverInfo {
-            kind: core_kind_to_rest(&kind),
-            version: format!("{:?} (ECHIDNA v0.1.0)", kind),
-            tier: kind.tier(),
-            complexity: kind.complexity(),
-            available: true,
+        // A prover the API cannot name is left out: no request could ask for
+        // it, and it used to be listed as `vampire`.
+        .filter_map(|kind| {
+            Some(ProverInfo {
+                kind: core_kind_to_rest(kind)?,
+                version: format!("{kind:?} (ECHIDNA v{ECHIDNA_VERSION})"),
+                tier: kind.tier(),
+                complexity: kind.complexity(),
+                available: true,
+            })
         })
         .collect();
     Json(provers)
@@ -161,8 +167,8 @@ pub async fn get_prover(
     let core_kind: CoreProverKind = kind_str.parse().map_err(|_| StatusCode::NOT_FOUND)?;
 
     Ok(Json(ProverInfo {
-        kind: core_kind_to_rest(&core_kind),
-        version: format!("{:?} (ECHIDNA v0.1.0)", core_kind),
+        kind: core_kind_to_rest(core_kind).ok_or(StatusCode::NOT_FOUND)?,
+        version: format!("{core_kind:?} (ECHIDNA v{ECHIDNA_VERSION})"),
         tier: core_kind.tier(),
         complexity: core_kind.complexity(),
         available: true,
@@ -219,7 +225,7 @@ pub async fn submit_proof(
 
     let session = ProofSession {
         id: proof_id.clone(),
-        prover_kind: core_kind,
+        prover_kind: req.prover,
         prover,
         state: Some(proof_state),
         goal: req.goal.clone(),
@@ -286,7 +292,7 @@ pub async fn list_proofs(
 
         proofs.push(ProofResponse {
             id: session.id.clone(),
-            prover: core_kind_to_rest(&session.prover_kind),
+            prover: session.prover_kind,
             goal: session.goal.clone(),
             status: session.status,
             proof_script: script,
@@ -328,7 +334,7 @@ pub async fn get_proof(
 
     Ok(Json(ProofResponse {
         id: session.id.clone(),
-        prover: core_kind_to_rest(&session.prover_kind),
+        prover: session.prover_kind,
         goal: session.goal.clone(),
         status: session.status,
         proof_script: script,
@@ -432,7 +438,7 @@ pub async fn apply_tactic(
         success,
         proof_state: ProofResponse {
             id: session.id.clone(),
-            prover: core_kind_to_rest(&session.prover_kind),
+            prover: session.prover_kind,
             goal: session.goal.clone(),
             status: new_status,
             proof_script: script,
@@ -486,7 +492,7 @@ pub async fn suggest_tactics(
 
     let julia_req = serde_json::json!({
         "goal": goal_str,
-        "prover": format!("{:?}", session.prover_kind),
+        "prover": format!("{:?}", rest_kind_to_core(&session.prover_kind)),
         "top_k": limit
     });
 
@@ -561,40 +567,9 @@ fn parse_tactic(name: &str, args: &[String]) -> CoreTactic {
     }
 }
 
-fn core_kind_to_rest(kind: &CoreProverKind) -> ProverKind {
-    match kind {
-        CoreProverKind::Agda => ProverKind::Agda,
-        CoreProverKind::Coq => ProverKind::Coq,
-        CoreProverKind::Lean => ProverKind::Lean,
-        CoreProverKind::Isabelle => ProverKind::Isabelle,
-        CoreProverKind::Z3 => ProverKind::Z3,
-        CoreProverKind::CVC5 => ProverKind::Cvc5,
-        CoreProverKind::Metamath => ProverKind::Metamath,
-        CoreProverKind::HOLLight => ProverKind::HolLight,
-        CoreProverKind::Mizar => ProverKind::Mizar,
-        CoreProverKind::PVS => ProverKind::Pvs,
-        CoreProverKind::ACL2 => ProverKind::Acl2,
-        CoreProverKind::HOL4 => ProverKind::Hol4,
-        CoreProverKind::Idris2 => ProverKind::Idris2,
-        CoreProverKind::Vampire => ProverKind::Vampire,
-        CoreProverKind::EProver => ProverKind::EProver,
-        CoreProverKind::SPASS => ProverKind::Spass,
-        CoreProverKind::AltErgo => ProverKind::AltErgo,
-        CoreProverKind::FStar => ProverKind::FStar,
-        CoreProverKind::Dafny => ProverKind::Dafny,
-        CoreProverKind::Why3 => ProverKind::Why3,
-        CoreProverKind::TLAPS => ProverKind::TLAPS,
-        CoreProverKind::Twelf => ProverKind::Twelf,
-        CoreProverKind::Nuprl => ProverKind::Nuprl,
-        CoreProverKind::Minlog => ProverKind::Minlog,
-        CoreProverKind::Imandra => ProverKind::Imandra,
-        CoreProverKind::GLPK => ProverKind::GLPK,
-        CoreProverKind::SCIP => ProverKind::SCIP,
-        CoreProverKind::MiniZinc => ProverKind::MiniZinc,
-        CoreProverKind::Chuffed => ProverKind::Chuffed,
-        CoreProverKind::ORTools => ProverKind::ORTools,
-        _ => ProverKind::Vampire, // fallback for remaining provers (>30 in core)
-    }
+/// The REST name of `kind`, or `None` when the REST API cannot name it.
+fn core_kind_to_rest(kind: CoreProverKind) -> Option<ProverKind> {
+    ProverKind::iter().find(|rest| rest_kind_to_core(rest) == kind)
 }
 
 fn rest_kind_to_core(kind: &ProverKind) -> CoreProverKind {
@@ -796,4 +771,22 @@ pub async fn consult(
         model: llm_response.model,
         latency_ms: llm_response.latency_ms,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A REST name stands for the core prover of the same name, both ways,
+    /// and a core prover without one has none rather than another's.
+    #[test]
+    fn every_rest_prover_is_the_core_prover_of_that_name() {
+        for rest in ProverKind::iter() {
+            let core = rest_kind_to_core(&rest);
+            let (a, b) = (format!("{rest:?}"), format!("{core:?}"));
+            assert!(a.eq_ignore_ascii_case(&b), "{a} is run as {b}");
+            assert_eq!(core_kind_to_rest(core), Some(rest));
+        }
+        assert_eq!(core_kind_to_rest(CoreProverKind::Boogie), None);
+    }
 }

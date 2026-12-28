@@ -237,25 +237,11 @@ impl Default for DispatchConfig {
 /// The inverse of `crate::verisim_bridge::prover_kind_to_str`.
 #[cfg(feature = "verisim")]
 pub fn prover_kind_from_str(s: &str) -> Option<ProverKind> {
-    match s {
-        "coq" => Some(ProverKind::Coq),
-        "lean" => Some(ProverKind::Lean),
-        "agda" => Some(ProverKind::Agda),
-        "isabelle" => Some(ProverKind::Isabelle),
-        "idris2" => Some(ProverKind::Idris2),
-        "z3" => Some(ProverKind::Z3),
-        "cvc5" => Some(ProverKind::CVC5),
-        "altergo" => Some(ProverKind::AltErgo),
-        "metamath" => Some(ProverKind::Metamath),
-        "hol_light" => Some(ProverKind::HOLLight),
-        "mizar" => Some(ProverKind::Mizar),
-        "hol4" => Some(ProverKind::HOL4),
-        "pvs" => Some(ProverKind::PVS),
-        "acl2" => Some(ProverKind::ACL2),
-        "vampire" => Some(ProverKind::Vampire),
-        "eprover" => Some(ProverKind::EProver),
-        _ => None,
-    }
+    use strum::IntoEnumIterator;
+    // "other" stands for every prover VeriSimDB has no name for.
+    ProverKind::iter()
+        .filter(|_| s != "other")
+        .find(|kind| crate::verisim_bridge::prover_kind_to_str(*kind) == s)
 }
 
 /// Select the highest-success-rate `ProverKind` from a name→rate map.

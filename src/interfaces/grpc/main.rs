@@ -2,6 +2,7 @@
 // ECHIDNA gRPC Server - wired to core
 
 use echidna::core::{Tactic as CoreTactic, TacticResult, Term};
+use echidna::prove_contract::ECHIDNA_VERSION;
 use echidna::provers::{ProverBackend, ProverConfig, ProverFactory, ProverKind as CoreProverKind};
 use echidna_proto::v1::proof_service_server::{ProofService, ProofServiceServer};
 use echidna_proto::v1::*;
@@ -183,52 +184,47 @@ impl ProofService for ProofServiceImpl {
 
         // Try FFI path first if available
         if self.ffi_initialized {
-            match ffi_wrapper::proto_kind_to_ffi(req.prover) {
-                Ok(ffi_kind) => match ffi_wrapper::create_prover(ffi_kind) {
-                    Ok(handle) => {
-                        if ffi_wrapper::parse_string(handle, &req.goal).is_ok() {
-                            let valid = ffi_wrapper::verify_proof(handle).unwrap_or(false);
+            match ffi_wrapper::create_prover(echidna::ffi::kind_to_u8(core_kind)) {
+                Ok(handle) => {
+                    if ffi_wrapper::parse_string(handle, &req.goal).is_ok() {
+                        let valid = ffi_wrapper::verify_proof(handle).unwrap_or(false);
 
-                            let status = if valid {
-                                ProofStatus::Success as i32
-                            } else {
-                                ProofStatus::InProgress as i32
-                            };
+                        let status = if valid {
+                            ProofStatus::Success as i32
+                        } else {
+                            ProofStatus::InProgress as i32
+                        };
 
-                            let session = ProofSession {
-                                prover_kind: core_kind,
-                                prover: Box::new(FfiProverBackend::new(handle)),
-                                state: Some(echidna::core::ProofState::new(Term::Hole(
-                                    req.goal.clone(),
-                                ))),
-                                goal: req.goal.clone(),
-                                status,
-                                history: vec![],
-                                start_time: std::time::Instant::now(),
-                            };
+                        let session = ProofSession {
+                            prover_kind: core_kind,
+                            prover: Box::new(FfiProverBackend::new(handle)),
+                            state: Some(echidna::core::ProofState::new(Term::Hole(
+                                req.goal.clone(),
+                            ))),
+                            goal: req.goal.clone(),
+                            status,
+                            history: vec![],
+                            start_time: std::time::Instant::now(),
+                        };
 
-                            self.sessions
-                                .write()
-                                .await
-                                .insert(proof_id.clone(), Arc::new(Mutex::new(session)));
+                        self.sessions
+                            .write()
+                            .await
+                            .insert(proof_id.clone(), Arc::new(Mutex::new(session)));
 
-                            return Ok(Response::new(ProofResponse {
-                                proof_id,
-                                prover: req.prover,
-                                goal: req.goal,
-                                status,
-                                proof_script: vec![],
-                                time_elapsed: None,
-                                error_message: None,
-                            }));
-                        }
-                    },
-                    Err(e) => {
-                        tracing::warn!("FFI prover creation failed: {}", e);
-                    },
+                        return Ok(Response::new(ProofResponse {
+                            proof_id,
+                            prover: req.prover,
+                            goal: req.goal,
+                            status,
+                            proof_script: vec![],
+                            time_elapsed: None,
+                            error_message: None,
+                        }));
+                    }
                 },
                 Err(e) => {
-                    tracing::warn!("FFI kind conversion failed: {}", e);
+                    tracing::warn!("FFI prover creation failed: {}", e);
                 },
             }
         }
@@ -310,7 +306,7 @@ impl ProofService for ProofServiceImpl {
 
         Ok(Response::new(ProofResponse {
             proof_id: req.proof_id,
-            prover: core_kind_to_proto(&session.prover_kind),
+            prover: core_kind_to_proto(session.prover_kind).unwrap_or_default(),
             goal: session.goal.clone(),
             status: session.status,
             proof_script: script,
@@ -440,7 +436,7 @@ impl ProofService for ProofServiceImpl {
             success,
             proof_state: Some(ProofResponse {
                 proof_id: req.proof_id,
-                prover: core_kind_to_proto(&session.prover_kind),
+                prover: core_kind_to_proto(session.prover_kind).unwrap_or_default(),
                 goal: session.goal.clone(),
                 status: session.status,
                 proof_script: script,
@@ -469,12 +465,16 @@ impl ProofService for ProofServiceImpl {
     ) -> Result<Response<ListProversResponse>, Status> {
         let provers: Vec<echidna_proto::v1::ProverInfo> = CoreProverKind::all()
             .into_iter()
-            .map(|kind| echidna_proto::v1::ProverInfo {
-                kind: core_kind_to_proto(&kind),
-                version: format!("{:?} (ECHIDNA v0.1.0)", kind),
-                tier: kind.tier() as i32,
-                complexity: kind.complexity() as i32,
-                available: true,
+            // A prover the proto cannot name is left out: no request could ask
+            // for it, and it used to be listed as `UNSPECIFIED`.
+            .filter_map(|kind| {
+                Some(echidna_proto::v1::ProverInfo {
+                    kind: core_kind_to_proto(kind)?,
+                    version: format!("{kind:?} (ECHIDNA v{ECHIDNA_VERSION})"),
+                    tier: kind.tier() as i32,
+                    complexity: kind.complexity() as i32,
+                    available: true,
+                })
             })
             .collect();
 
@@ -562,27 +562,9 @@ fn proto_kind_to_core(kind: i32) -> Option<CoreProverKind> {
     }
 }
 
-fn core_kind_to_proto(kind: &CoreProverKind) -> i32 {
-    match kind {
-        CoreProverKind::Agda => 1,
-        CoreProverKind::Coq => 2,
-        CoreProverKind::Lean => 3,
-        CoreProverKind::Isabelle => 4,
-        CoreProverKind::Z3 => 5,
-        CoreProverKind::CVC5 => 6,
-        CoreProverKind::Metamath => 7,
-        CoreProverKind::HOLLight => 8,
-        CoreProverKind::Mizar => 9,
-        CoreProverKind::PVS => 10,
-        CoreProverKind::ACL2 => 11,
-        CoreProverKind::HOL4 => 12,
-        CoreProverKind::Idris2 => 13,
-        CoreProverKind::Vampire => 14,
-        CoreProverKind::EProver => 15,
-        CoreProverKind::SPASS => 16,
-        CoreProverKind::AltErgo => 17,
-        _ => 0,
-    }
+/// The proto value for `kind`, or `None` when the proto cannot name it.
+fn core_kind_to_proto(kind: CoreProverKind) -> Option<i32> {
+    (0..=i32::from(u8::MAX)).find(|code| proto_kind_to_core(*code) == Some(kind))
 }
 
 #[tokio::main]
@@ -605,4 +587,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A proto name stands for the core prover of the same name, both ways,
+    /// and the core provers without one are not listed under another.
+    #[test]
+    fn every_proto_prover_is_the_core_prover_of_that_name() {
+        let plain = |name: &str| name.replace('_', "").to_uppercase();
+        let mut named = 0;
+        for code in 1..=i32::from(u8::MAX) {
+            let proto = echidna_proto::v1::ProverKind::try_from(code).ok();
+            let core = proto_kind_to_core(code);
+            assert_eq!(
+                proto.is_some(),
+                core.is_some(),
+                "{code}: {proto:?} {core:?}"
+            );
+            let (Some(proto), Some(core)) = (proto, core) else {
+                continue;
+            };
+            let proto = proto.as_str_name().trim_start_matches("PROVER_KIND_");
+            assert_eq!(plain(proto), plain(&format!("{core:?}")), "{code}");
+            assert_eq!(core_kind_to_proto(core), Some(code));
+            named += 1;
+        }
+        assert!(named > 0);
+        assert_eq!(proto_kind_to_core(0), None, "UNSPECIFIED names no prover");
+        assert_eq!(core_kind_to_proto(CoreProverKind::Boogie), None);
+    }
+
+    #[tokio::test]
+    async fn listed_provers_carry_their_own_kind() {
+        let service = ProofServiceImpl::default();
+        let listed = service
+            .list_provers(Request::new(ListProversRequest {}))
+            .await
+            .unwrap()
+            .into_inner()
+            .provers;
+        assert!(!listed.is_empty());
+        for info in listed {
+            let core = proto_kind_to_core(info.kind).expect("a listed prover has a kind");
+            assert!(info.version.starts_with(&format!("{core:?} ")), "{info:?}");
+        }
+    }
 }
