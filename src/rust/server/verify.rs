@@ -353,7 +353,8 @@ impl VerifyRawResponse {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 mod raw_time_limit_tests {
     use super::*;
     use crate::server::state_for_tests;
