@@ -58,6 +58,8 @@ use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+use super::process::run_without_input;
+
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
@@ -140,13 +142,7 @@ impl ProBBackend {
         if !text.contains("OPERATIONS") && !text.contains("EVENTS") {
             cmd.arg("-nodead");
         }
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            cmd.kill_on_drop(true).output(),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("ProB timed out after {} seconds", self.config.timeout))?
-        .context("Failed to run probcli")?;
+        let output = run_without_input("ProB", &mut cmd, self.config.timeout).await?;
         let proved = Self::parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("ProB", &output)?;

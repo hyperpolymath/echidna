@@ -18,8 +18,9 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -254,19 +255,14 @@ impl ProverBackend for MiniSatBackend {
             .context("Failed to write temporary DIMACS file")?;
 
         // Run MiniSat: minisat <input> <output>
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
+        let output = run_without_input(
+            "MiniSat",
             Command::new(&self.config.executable)
                 .arg(&input_file)
-                .arg(&output_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .output(),
+                .arg(&output_file),
+            self.config.timeout,
         )
-        .await
-        .map_err(|_| anyhow!("MiniSat timed out after {} seconds", self.config.timeout))?
-        .context("Failed to spawn MiniSat process")?;
+        .await?;
 
         // MiniSat writes result to stdout and optionally to the output file
         let stdout = String::from_utf8_lossy(&output.stdout);

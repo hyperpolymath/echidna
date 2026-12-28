@@ -24,8 +24,9 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -456,28 +457,18 @@ impl FramaCBackend {
         wp_prover: &str,
         wp_timeout: u32,
     ) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
+        let output = run_without_input(
+            "Frama-C",
             Command::new(&self.config.executable)
                 .arg("-wp")
                 .arg("-wp-prover")
                 .arg(wp_prover)
                 .arg("-wp-timeout")
                 .arg(format!("{}", wp_timeout))
-                .arg(path)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .output(),
+                .arg(path),
+            self.config.timeout + 10,
         )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "Frama-C WP verification timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to execute Frama-C")?;
+        .await?;
         let proved = Self::parse_wp_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("Frama-C", &output)?;

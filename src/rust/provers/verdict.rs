@@ -19,13 +19,14 @@
 //!
 //! When a verdict cannot be settled the answer is an error, never `true`.
 
+use super::process::run_without_input;
 use super::ProverKind;
 use crate::core::ProofState;
 use crate::verification::axiom_tracker::{AxiomTracker, DangerLevel};
 use anyhow::{bail, Context, Result};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Output, Stdio};
+use std::process::Output;
 use tokio::process::Command;
 
 /// Whether some line of `output`, trimmed, is exactly `verdict`.
@@ -267,13 +268,7 @@ pub(crate) async fn check_file(
     timeout_secs: u64,
     parse: impl Fn(&str) -> Result<bool>,
 ) -> Result<bool> {
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(timeout_secs),
-        command.stdin(Stdio::null()).kill_on_drop(true).output(),
-    )
-    .await
-    .with_context(|| format!("{prover} timed out"))?
-    .with_context(|| format!("Failed to run {prover}"))?;
+    let output = run_without_input(prover, command, timeout_secs).await?;
     confirmed(prover, &output, parse(&combined(&output)))
 }
 

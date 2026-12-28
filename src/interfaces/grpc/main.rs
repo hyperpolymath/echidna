@@ -587,6 +587,9 @@ fn core_kind_to_proto(kind: &CoreProverKind) -> i32 {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    tokio::spawn(echidna::provers::process::stop_provers_on_signal());
+
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();

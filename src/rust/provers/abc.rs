@@ -31,8 +31,9 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
@@ -214,19 +215,14 @@ impl AbcBackend {
         tokio::fs::write(&tmp_file, script)
             .await
             .context("Failed to write temporary ABC script file")?;
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
+        let output = run_without_input(
+            "ABC",
             Command::new(&self.config.executable)
                 .arg("-f")
-                .arg(&tmp_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .output(),
+                .arg(&tmp_file),
+            self.config.timeout,
         )
-        .await
-        .map_err(|_| anyhow!("ABC timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute ABC")?;
+        .await?;
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("ABC", &output)?;

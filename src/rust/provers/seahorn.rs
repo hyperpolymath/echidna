@@ -18,7 +18,7 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{run_without_input, version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
@@ -594,18 +594,7 @@ impl ProverBackend for SeaHornBackend {
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
 
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
-            cmd.kill_on_drop(true).output(),
-        )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "SeaHorn verification timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to execute SeaHorn (sea)")?;
+        let output = run_without_input("SeaHorn", &mut cmd, self.config.timeout + 10).await?;
 
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {

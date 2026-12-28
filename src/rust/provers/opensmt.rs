@@ -11,11 +11,12 @@
 
 #![allow(dead_code)]
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 use super::smt_verdict::script_verdict;
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
@@ -48,22 +49,12 @@ impl ProverBackend for OpenSmtBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(self.config.timeout.clamp(1, 30)),
-            Command::new(&self.config.executable)
-                .arg("--version")
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
+        let output = run_without_input(
+            "OpenSMT",
+            Command::new(&self.config.executable).arg("--version"),
+            self.config.timeout.clamp(1, 30),
         )
-        .await
-        .context("OpenSMT version probe timed out")?
-        .with_context(|| {
-            format!(
-                "Failed to execute OpenSMT at {}",
-                self.config.executable.display()
-            )
-        })?;
+        .await?;
         if !output.status.success() {
             bail!("OpenSMT version probe failed: {}", output.status);
         }

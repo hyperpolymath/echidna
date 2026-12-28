@@ -210,9 +210,15 @@ impl fmt::Display for ProverOutcome {
 pub fn classify_anyhow_error(err: &anyhow::Error, limit_secs: u64) -> ProverOutcome {
     let msg = format!("{}", err);
     let lower = msg.to_lowercase();
+    // A context such as "Failed to run coqc" hides the message of its cause.
+    let caused_by_timeout = err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+    });
 
     // 1. Timeout — highest priority, always retryable.
-    if lower.contains("timeout") || lower.contains("timed out") {
+    if caused_by_timeout || lower.contains("timeout") || lower.contains("timed out") {
         return ProverOutcome::Timeout { limit_secs };
     }
 
@@ -238,6 +244,7 @@ pub fn classify_anyhow_error(err: &anyhow::Error, limit_secs: u64) -> ProverOutc
 
     // 4. System errors — OS / spawn / file / permission.
     if lower.contains("failed to spawn")
+        || lower.contains("failed to execute")
         || lower.contains("no such file")
         || lower.contains("permission denied")
         || lower.contains("os error")
@@ -349,6 +356,16 @@ mod tests {
         } else {
             panic!("expected InvalidInput");
         }
+    }
+
+    #[test]
+    fn a_timeout_under_a_context_is_a_timeout() {
+        let timeout = std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out after 5s");
+        let e = anyhow::Error::new(timeout).context("Failed to run coqc");
+        assert!(matches!(
+            classify_anyhow_error(&e, 5),
+            ProverOutcome::Timeout { limit_secs: 5 }
+        ));
     }
 
     #[test]

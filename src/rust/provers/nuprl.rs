@@ -3,11 +3,12 @@
 #![allow(dead_code)]
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 pub struct NuprlBackend {
     config: ProverConfig,
 }
@@ -85,17 +86,12 @@ impl ProverBackend for NuprlBackend {
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true)
-                    .output(),
+            let output = run_without_input(
+                "Nuprl",
+                Command::new(&self.config.executable).arg(path),
+                self.config.timeout + 5,
             )
-            .await
-            .context("Nuprl timed out")??;
+            .await?;
             super::verdict::require_success("Nuprl", &output)?;
             return self.parse_result(&format!(
                 "{}\n{}",

@@ -24,8 +24,9 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 pub struct GNATproveBackend {
     config: ProverConfig,
@@ -112,21 +113,17 @@ impl GNATproveBackend {
 
     /// Run GNATprove on a project and read its messages and summary table.
     async fn run_project(&self, gpr: &std::path::Path) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
+        let output = run_without_input(
+            "GNATprove",
             Command::new(&self.config.executable)
                 .arg("-P")
                 .arg(gpr)
                 .arg("--mode=prove")
                 .arg("--report=fail")
-                .arg("--level=2")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .output(),
+                .arg("--level=2"),
+            self.config.timeout + 5,
         )
-        .await
-        .context("GNATprove timed out")??;
+        .await?;
         let mut text = verdict::combined(&output);
         // `Summary logged in <dir>/gnatprove.out`
         let summary = text

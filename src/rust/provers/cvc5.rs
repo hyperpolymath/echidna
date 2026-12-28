@@ -15,12 +15,12 @@ use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
 use tokio::fs;
+use tokio::process::Command;
+use tokio::sync::Mutex;
 
+use super::process::{run_without_input, Session};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use crate::provers::outcome::{classify_anyhow_error, ProverOutcome};
 use crate::provers::smt_verdict::{conjoin, script_verdict, ScriptVerdict};
@@ -56,15 +56,27 @@ impl Default for CVC5Config {
 /// CVC5 SMT solver backend
 pub struct CVC5Backend {
     config: CVC5Config,
-    process: Arc<Mutex<Option<CVC5Process>>>,
+    session: Mutex<Option<Session>>,
 }
 
-struct CVC5Process {
-    child: Child,
-    stdin: std::process::ChildStdin,
-    stdout: BufReader<std::process::ChildStdout>,
-    command_count: usize,
-    stack_depth: usize,
+/// Tells, line by line, when a response is whole: a symbol, or an S-expression
+/// whose parentheses are closed. SMT-LIB escapes a quote in a string by doubling
+/// it, and `|` quotes a symbol.
+fn whole_answer() -> impl FnMut(&str) -> bool {
+    let (mut depth, mut quote, mut blank) = (0_i64, None, true);
+    move |line| {
+        for c in line.chars() {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (None, '"' | '|') => quote = Some(c),
+                (None, '(') => depth += 1,
+                (None, ')') => depth -= 1,
+                _ => {},
+            }
+            blank &= c.is_whitespace();
+        }
+        quote.is_none() && depth == 0 && !blank
+    }
 }
 
 impl CVC5Backend {
@@ -104,24 +116,16 @@ impl CVC5Backend {
             .await
             .context("Failed to write CVC5 temp file")?;
 
-        // Killed when dropped, so a run abandoned at the time limit does not
-        // keep a core busy.
-        let limit = self.config.base.timeout;
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(limit),
-            tokio::process::Command::new(&self.config.base.executable)
+        let output = run_without_input(
+            "CVC5",
+            Command::new(&self.config.base.executable)
                 .arg("--lang=smt2")
-                .arg(&temp_file)
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
+                .arg(&temp_file),
+            self.config.base.timeout,
         )
         .await;
-
         let _ = fs::remove_file(&temp_file).await;
-        let output = output
-            .map_err(|_| anyhow!("CVC5 execution timeout after {limit} seconds"))?
-            .context("Failed to spawn CVC5")?;
+        let output = output?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -140,23 +144,24 @@ impl CVC5Backend {
                 base: config,
                 ..Default::default()
             },
-            process: Arc::new(Mutex::new(None)),
+            session: Mutex::new(None),
         }
     }
 
     pub fn with_config(config: CVC5Config) -> Self {
         CVC5Backend {
             config,
-            process: Arc::new(Mutex::new(None)),
+            session: Mutex::new(None),
         }
     }
 
-    fn start_process(&self) -> Result<CVC5Process> {
+    fn start_session(&self) -> std::io::Result<Session> {
         let mut cmd = Command::new(&self.config.base.executable);
-        cmd.arg("--interactive").arg("--lang=smt2");
+        // Without `--print-success` an `assert` or `push` answers nothing.
+        cmd.arg("--lang=smt2").arg("--print-success");
 
         if self.config.produce_proofs {
-            cmd.arg("--dump-proofs").arg("--proof-mode=full");
+            cmd.arg("--produce-proofs");
         }
         if self.config.produce_models {
             cmd.arg("--produce-models");
@@ -179,150 +184,31 @@ impl CVC5Backend {
             cmd.arg(arg);
         }
 
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().context("Failed to spawn CVC5 process")?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| anyhow!("Failed to open CVC5 stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow!("Failed to open CVC5 stdout"))?;
-
-        Ok(CVC5Process {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            command_count: 0,
-            stack_depth: 0,
-        })
+        Session::start(&mut cmd)
     }
 
-    fn get_process(&self) -> Result<std::sync::MutexGuard<'_, Option<CVC5Process>>> {
-        let mut guard = self
-            .process
-            .lock()
-            .map_err(|e| anyhow!("Failed to lock process: {}", e))?;
-        if guard.is_none() {
-            *guard = Some(self.start_process()?);
+    /// Send one command and read its whole answer.
+    async fn send_command(&self, command: &str) -> Result<String> {
+        let answer = super::process::ask(
+            "CVC5",
+            &self.session,
+            || self.start_session(),
+            command,
+            self.config.base.timeout,
+            whole_answer(),
+        )
+        .await?;
+        let answer = answer.trim();
+        if answer.starts_with("(error") {
+            // CVC5 ends the session after an error in what it was sent.
+            *self.session.lock().await = None;
+            return Err(anyhow!("CVC5 error: {answer}"));
         }
-        Ok(guard)
+        Ok(answer.to_string())
     }
 
-    fn send_command(&self, command: &str) -> Result<String> {
-        let mut guard = self.get_process()?;
-        let process = guard
-            .as_mut()
-            .ok_or_else(|| anyhow!("CVC5 process not initialized"))?;
-
-        writeln!(process.stdin, "{}", command).context("Failed to write to CVC5 stdin")?;
-        process
-            .stdin
-            .flush()
-            .context("Failed to flush CVC5 stdin")?;
-        process.command_count += 1;
-
-        let mut response = String::new();
-        let mut depth = 0;
-        let mut in_string = false;
-        let mut escape_next = false;
-
-        loop {
-            let mut line = String::new();
-            let bytes_read = process
-                .stdout
-                .read_line(&mut line)
-                .context("Failed to read from CVC5 stdout")?;
-            if bytes_read == 0 {
-                return Err(anyhow!("CVC5 process closed unexpectedly"));
-            }
-
-            response.push_str(&line);
-
-            for ch in line.chars() {
-                if escape_next {
-                    escape_next = false;
-                    continue;
-                }
-                match ch {
-                    '\\' if in_string => escape_next = true,
-                    '"' => in_string = !in_string,
-                    '(' if !in_string => depth += 1,
-                    ')' if !in_string => {
-                        depth -= 1;
-                        if depth == 0 && !response.trim().is_empty() {
-                            return Ok(response.trim().to_string());
-                        }
-                    },
-                    _ => {},
-                }
-            }
-
-            if depth == 0 && !response.trim().is_empty() {
-                let trimmed = response.trim();
-                if matches!(
-                    trimmed,
-                    "sat" | "unsat" | "unknown" | "success" | "unsupported"
-                ) {
-                    return Ok(trimmed.to_string());
-                }
-                if trimmed.starts_with("(error") {
-                    return Err(anyhow!("CVC5 error: {}", trimmed));
-                }
-            }
-        }
-    }
-
-    fn push_context(&self) -> Result<()> {
-        self.send_command("(push 1)")?;
-        let mut guard = self.get_process()?;
-        if let Some(process) = guard.as_mut() {
-            process.stack_depth += 1;
-        }
-        Ok(())
-    }
-
-    fn pop_context(&self) -> Result<()> {
-        let mut guard = self.get_process()?;
-        if let Some(process) = guard.as_mut() {
-            if process.stack_depth == 0 {
-                return Err(anyhow!("Cannot pop: stack is empty"));
-            }
-            drop(guard);
-            self.send_command("(pop 1)")?;
-            guard = self.get_process()?;
-            if let Some(process) = guard.as_mut() {
-                process.stack_depth -= 1;
-            }
-        }
-        Ok(())
-    }
-
-    fn check_sat(&self) -> Result<SmtResult> {
-        let response = self.send_command("(check-sat)")?;
-        match response.as_str() {
-            "sat" => Ok(SmtResult::Sat),
-            "unsat" => Ok(SmtResult::Unsat),
-            "unknown" => Ok(SmtResult::Unknown),
-            _ => Err(anyhow!("Unexpected check-sat response: {}", response)),
-        }
-    }
-
-    fn get_model(&self) -> Result<String> {
-        self.send_command("(get-model)")
-    }
-
-    fn get_proof(&self) -> Result<String> {
-        self.send_command("(get-proof)")
-    }
-
-    fn get_unsat_core(&self) -> Result<Vec<String>> {
-        let response = self.send_command("(get-unsat-core)")?;
-        Self::parse_unsat_core(&response)
+    async fn get_model(&self) -> Result<String> {
+        self.send_command("(get-model)").await
     }
 
     fn parse_unsat_core(response: &str) -> Result<Vec<String>> {
@@ -574,25 +460,6 @@ impl CVC5Backend {
 
         Ok(state)
     }
-
-    fn reset(&self) -> Result<()> {
-        let mut guard = self
-            .process
-            .lock()
-            .map_err(|e| anyhow!("Failed to lock process: {}", e))?;
-        if let Some(mut process) = guard.take() {
-            let _ = process.child.kill();
-            let _ = process.child.wait();
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SmtResult {
-    Sat,
-    Unsat,
-    Unknown,
 }
 
 #[async_trait]
@@ -646,13 +513,13 @@ impl ProverBackend for CVC5Backend {
                     format!("({} {})", command, args.join(" "))
                 };
 
-                let response = self.send_command(&full_command)?;
+                let response = self.send_command(&full_command).await?;
 
                 if command == "check-sat" {
                     match response.as_str() {
                         "unsat" => Ok(TacticResult::QED),
                         "sat" => {
-                            let model = self.get_model().ok();
+                            let model = self.get_model().await.ok();
                             let mut new_state = state.clone();
                             if let Some(m) = model {
                                 new_state
@@ -782,13 +649,7 @@ impl ProverBackend for CVC5Backend {
 
     fn set_config(&mut self, config: ProverConfig) {
         self.config.base = config;
-        let _ = self.reset();
-    }
-}
-
-impl Drop for CVC5Backend {
-    fn drop(&mut self) {
-        let _ = self.reset();
+        self.session = Mutex::new(None);
     }
 }
 
@@ -918,6 +779,90 @@ mod tests {
         assert_eq!(result.unwrap(), vec!["f", "(g x)", "y"]);
     }
 
+    /// A session that never answers, and one that answers too late.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_silent_session_ends_at_the_time_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("cvc5");
+        crate::provers::test_fixture::write_executable(
+            &executable,
+            "#!/bin/sh\n[ \"$1\" = --echidna-fixture-ready ] && exit 0\nexec sleep 60\n",
+        );
+        let backend = CVC5Backend::new(ProverConfig {
+            executable,
+            timeout: 1,
+            ..Default::default()
+        });
+        let check = Tactic::Custom {
+            prover: "cvc5".to_string(),
+            command: "(check-sat)".to_string(),
+            args: vec![],
+        };
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            backend.apply_tactic(&ProofState::default(), &check),
+        )
+        .await
+        .expect("the session waits for ever");
+        assert!(answer.unwrap_err().to_string().contains("timed out"));
+    }
+
+    #[test]
+    fn an_answer_is_whole_when_its_parentheses_close() {
+        for whole in [
+            "sat\n",
+            "success",
+            "(\n(define-fun p () Bool true)\n)\n",
+            "(error \"a \"\" ( b\")",
+            "(|)| x)",
+        ] {
+            let mut done = whole_answer();
+            let ends: Vec<bool> = whole.split_inclusive('\n').map(&mut done).collect();
+            assert!(
+                ends.ends_with(&[true]) && !ends[..ends.len() - 1].contains(&true),
+                "{whole}"
+            );
+        }
+        for partial in ["", "\n", "(\n", "(error \"a )", "(|)|"] {
+            assert!(!whole_answer()(partial), "{partial}");
+        }
+    }
+
+    /// On the real solver, when there is one: every command is answered, state
+    /// is kept between commands, and an error is an error.
+    #[tokio::test]
+    async fn a_real_session_answers_every_command() {
+        let backend = CVC5Backend::new(ProverConfig {
+            executable: PathBuf::from("cvc5"),
+            timeout: 20,
+            ..Default::default()
+        });
+        if backend.version().await.is_err() {
+            eprintln!("skipped: no cvc5 on PATH");
+            return;
+        }
+        for (command, answer) in [
+            ("(set-logic ALL)", "success"),
+            ("(declare-const p Bool)", "success"),
+            ("(assert p)", "success"),
+            ("(check-sat)", "sat"),
+            ("(push 1)", "success"),
+            ("(assert (not p))", "success"),
+            ("(check-sat)", "unsat"),
+            ("(pop 1)", "success"),
+            ("(check-sat)", "sat"),
+        ] {
+            assert_eq!(
+                backend.send_command(command).await.unwrap(),
+                answer,
+                "{command}"
+            );
+        }
+        assert!(backend.get_model().await.unwrap().contains("define-fun p"));
+        assert!(backend.send_command("(assert q)").await.is_err());
+        assert_eq!(backend.send_command("(check-sat)").await.unwrap(), "sat");
+    }
     #[test]
     fn test_unsat_core_parser() {
         let core = "(a b c)";

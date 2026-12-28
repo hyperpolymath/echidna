@@ -6,8 +6,9 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 pub struct ChuffedBackend {
     config: ProverConfig,
 }
@@ -34,15 +35,12 @@ impl ProverBackend for ChuffedBackend {
     async fn version(&self) -> Result<String> {
         // Upstream fzn-chuffed has no --version option. Require a successful
         // real process response instead of returning a constant without exec.
-        let limit = std::time::Duration::from_secs(self.config.timeout.clamp(1, 10));
-        let mut command = Command::new(&self.config.executable);
-        command.arg("--help");
-        command.stdin(Stdio::null());
-        command.kill_on_drop(true);
-        let output = tokio::time::timeout(limit, command.output())
-            .await
-            .with_context(|| format!("fzn-chuffed --help timed out after {}s", limit.as_secs()))?
-            .context("Failed to execute fzn-chuffed --help")?;
+        let output = run_without_input(
+            "fzn-chuffed --help",
+            Command::new(&self.config.executable).arg("--help"),
+            self.config.timeout.clamp(1, 10),
+        )
+        .await?;
         anyhow::ensure!(output.status.success(), "fzn-chuffed --help failed");
         let help = String::from_utf8_lossy(&output.stdout);
         let banner = help
@@ -147,6 +145,7 @@ impl ProverBackend for ChuffedBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Stdio;
     #[tokio::test]
     async fn test_chuffed_export() {
         let b = ChuffedBackend::new(ProverConfig {

@@ -15,7 +15,7 @@
 //! - Support for apply-style and Isar proofs
 //! - Term conversion between HOL and universal representation
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{version_limit, OutputWithin, Session};
 use crate::core::{Context, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term, Theorem};
 use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
@@ -23,10 +23,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child as TokioChild, Command as TokioCommand};
+use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
 // ---------------------------------------------------------------------------
@@ -350,7 +348,7 @@ pub enum IsabelleTerm {
 // PIDE server for interactive proof development
 #[derive(Debug)]
 pub struct PideServer {
-    process: Option<TokioChild>,
+    process: Option<Session>,
     port: u16,
 }
 
@@ -368,36 +366,20 @@ impl PideServer {
         }
     }
 
-    pub async fn start(&mut self, executable: &PathBuf) -> Result<()> {
+    pub async fn start(&mut self, executable: &PathBuf, limit_secs: u64) -> Result<()> {
         let mut cmd = TokioCommand::new(executable);
-        cmd.arg("server")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = cmd
-            .kill_on_drop(true)
-            .spawn()
-            .context("Failed to start Isabelle server")?;
-        if let Some(stdout) = child.stdout.take() {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            reader
-                .read_line(&mut line)
-                .await
-                .context("Failed to read server port")?;
-            if let Some(port_str) = line.split_whitespace().last() {
-                self.port = port_str.parse().context("Failed to parse server port")?;
-            }
+        cmd.arg("server");
+        let mut server = Session::start(&mut cmd).context("Failed to start Isabelle server")?;
+        let line = server.first_line("Isabelle server", limit_secs).await?;
+        if let Some(port_str) = line.split_whitespace().last() {
+            self.port = port_str.parse().context("Failed to parse server port")?;
         }
-        self.process = Some(child);
+        self.process = Some(server);
         Ok(())
     }
 
-    pub async fn stop(&mut self) -> Result<()> {
-        if let Some(mut process) = self.process.take() {
-            process.kill().await.context("Failed to kill server")?;
-        }
-        Ok(())
+    pub fn stop(&mut self) {
+        self.process = None;
     }
 }
 

@@ -6,8 +6,9 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 pub struct DafnyBackend {
     config: ProverConfig,
@@ -74,18 +75,14 @@ impl DafnyBackend {
 
     /// Run Dafny on one file and read its verdict.
     async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
+        let output = run_without_input(
+            "Dafny",
             Command::new(&self.config.executable)
                 .arg("verify")
-                .arg(path)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .output(),
+                .arg(path),
+            self.config.timeout + 5,
         )
-        .await
-        .context("Dafny timed out")??;
+        .await?;
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("Dafny", &output)?;

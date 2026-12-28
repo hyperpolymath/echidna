@@ -54,6 +54,11 @@ enum Rule {
     Word(&'static str),
     /// The word as the name of a `{:name ...}` attribute.
     Attribute(&'static str),
+    /// The word that starts a `{-@ ... @-}` annotation, in any letter case.
+    Annotation(&'static str),
+    /// A `--name` option that `getOpt` would take for one of these. It accepts
+    /// any unambiguous beginning of a name, so `--noterm` is `--notermination`.
+    Options(&'static [&'static str]),
     /// Any occurrence of the text.
     Text(&'static str),
     /// A routine introduced by `keyword` that has an `ensures` and no body.
@@ -61,6 +66,21 @@ enum Rule {
     /// A C prototype under an ACSL contract.
     Prototype,
 }
+
+/// The options of Liquid Haskell that weaken its checks and do not start with
+/// `--no-` (`UX/CmdLine.hs`).
+const LIQUID_OPTIONS: &[&str] = &[
+    "notermination",
+    "nostruct",
+    "noclasscheck",
+    "rw-no-termination-check",
+    "allow-unsafe-constructors",
+    "skip-module",
+    "check-var",
+    "checks",
+    "expect-any-error",
+    "expect-error-containing",
+];
 
 type Entry = (Rule, &'static str, DangerLevel, &'static str);
 
@@ -71,7 +91,7 @@ const BODILESS: &str = "Trusts the contract of a routine that has no body here";
 
 fn table(language: Language) -> (SourceSyntax, &'static [Entry]) {
     use DangerLevel::{Noted, Reject, Warning};
-    use Rule::{Attribute, NoBody, Prototype, Text, Word};
+    use Rule::{Annotation, Attribute, NoBody, Options, Prototype, Text, Word};
     match language {
         Language::Dafny => (
             SourceSyntax::Dafny,
@@ -130,10 +150,27 @@ fn table(language: Language) -> (SourceSyntax, &'static [Entry]) {
                     Reject,
                     "UNSOUND: bypasses the type system",
                 ),
-                (Word("assume"), "assume", Warning, ASSUMED),
-                (Word("ignore"), "ignore", Warning, UNCHECKED),
-                (Word("lazy"), "lazy", Warning, UNCHECKED),
+                (Word("undefined"), "undefined", Warning, ASSUMED),
+                // `Language.Haskell.Liquid.ProofCombinators` calls these two unsafe.
+                (Text("==!"), "==!", Warning, ASSUMED),
+                (Word("Admit"), "Admit", Warning, ASSUMED),
+                (Word("liquidAssume"), "liquidAssume", Warning, ASSUMED),
+                (Word("liquidAssumeB"), "liquidAssumeB", Warning, ASSUMED),
+                (Word("unsafeError"), "unsafeError", Warning, ASSUMED),
+                (Annotation("assume"), "assume", Warning, ASSUMED),
+                (Annotation("invariant"), "invariant", Warning, ASSUMED),
+                (Annotation("using"), "using", Warning, ASSUMED),
+                (Annotation("define"), "define", Warning, ASSUMED),
+                (Annotation("ignore"), "ignore", Warning, UNCHECKED),
+                (Annotation("lazy"), "lazy", Warning, UNCHECKED),
+                (
+                    Annotation("fail"),
+                    "fail",
+                    Warning,
+                    "Asks for the check to fail",
+                ),
                 (Text("--no-"), "--no-...", Warning, UNCHECKED),
+                (Options(LIQUID_OPTIONS), "option", Warning, UNCHECKED),
             ],
         ),
         Language::Why3 => (
@@ -173,6 +210,23 @@ pub fn find_assumptions(language: Language, source: &str) -> Vec<Assumption> {
                     before
                         .strip_suffix(':')
                         .is_some_and(|b| b.trim_end().ends_with('{'))
+                })
+                .collect(),
+            Rule::Annotation(word) => words
+                .iter()
+                .filter(|(i, w)| {
+                    w.eq_ignore_ascii_case(word) && code[..*i].trim_end().ends_with("{-@")
+                })
+                .map(|(i, _)| *i)
+                .collect(),
+            Rule::Options(names) => code
+                .match_indices("--")
+                .map(|(i, _)| i)
+                .filter(|i| {
+                    let rest = &code[i + 2..];
+                    let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+                    let option = &rest[..end.unwrap_or(rest.len())];
+                    !option.is_empty() && names.iter().any(|name| name.starts_with(option))
                 })
                 .collect(),
             Rule::Text(text) => code.match_indices(text).map(|(i, _)| i).collect(),
@@ -265,11 +319,13 @@ fn lacks_a_body(code: &str, words: &[(usize, &str)], start: usize) -> bool {
 /// `ensures` or `assigns`, then `type name(...);`.
 fn prototypes(code: &str) -> Vec<usize> {
     let mut found = Vec::new();
-    for (start, _) in code.match_indices("/*@") {
-        let Some(length) = code[start..].find("*/") else {
+    let blocks = code.match_indices("/*@").map(|(start, _)| (start, "*/"));
+    let lines = code.match_indices("//@").map(|(start, _)| (start, "\n"));
+    for (start, end) in blocks.chain(lines) {
+        let Some(length) = code[start..].find(end) else {
             continue;
         };
-        let (contract, after) = code[start..].split_at(length + 2);
+        let (contract, after) = code[start..].split_at(length + end.len());
         let promises = words(contract)
             .iter()
             .any(|(_, w)| matches!(*w, "ensures" | "assigns"));
@@ -394,87 +450,240 @@ mod tests {
         }
     }
 
-    /// Not run here: from the Viper tutorial, the Liquid Haskell documentation
-    /// and the ACSL reference, as remembered.
+    /// Each source was run, and the tool reports `false`, or `x = x + 1`, as
+    /// proved and exits 0: Silicon 1.1-SNAPSHOT (6b540aa4, the current
+    /// ViperTools), Liquid Haskell 0.9.4.7.0 with GHC 9.4.7 (`module` and
+    /// `import` lines left out here), Frama-C 31.0 (WP) with Z3 4.8.12.
     #[test]
     fn assumptions_of_the_other_verifiers_are_found() {
-        for (language, source, construct, level) in [
+        const VIPER: Language = Language::Viper;
+        const LIQUID: Language = Language::LiquidHaskell;
+        const ACSL: Language = Language::Acsl;
+        const LOOP: &str = "{-@ f :: Int -> {v:Int | false} @-}\nf :: Int -> Int\nf x = f x\n";
+        const PLAIN: &str = "{-@ f :: Int -> {v:Int | false} @-}\nf :: Int -> Int\nf x = x\n";
+        const PROVE: &str = "/*@ ensures \\false; */ void f(void) { }\n";
+        const CALL: &str = "/*@ ensures \\false; */ void f(void) { g(); }\n";
+        for (language, source, rest, construct, level) in [
             (
-                Language::Viper,
-                "method m() { inhale false }",
+                VIPER,
+                "method f() ensures false { inhale false }",
+                "",
                 "inhale",
                 Warning,
             ),
             (
-                Language::Viper,
-                "method m() { assume false }",
+                VIPER,
+                "method f() ensures false { assume false }",
+                "",
                 "assume",
                 Warning,
             ),
             (
-                Language::Viper,
-                "domain D { axiom a { false } }",
+                VIPER,
+                "domain D { function h(): Int axiom { h() == 1 && h() == 2 } }\n",
+                "method f() ensures false { var x: Int := h() }",
                 "axiom",
                 Noted,
             ),
             (
-                Language::Viper,
-                "method q() ensures false\nmethod m() { q() }",
+                VIPER,
+                "method g() ensures false\n",
+                "method f() ensures false { g() }",
                 "method without a body",
                 Noted,
             ),
             (
-                Language::LiquidHaskell,
-                "{-@ assume f :: {v:Int | false} @-}",
+                VIPER,
+                "function g(): Bool ensures false\n",
+                "method f() ensures false { var b: Bool := g() }",
+                "function without a body",
+                Noted,
+            ),
+            (
+                LIQUID,
+                "{-@ assume f :: Int -> {v:Int | false} @-}\n",
+                "f x = x\n{-@ g :: Int -> {v:Int | false} 17944 17944}\ng x = f x",
                 "assume",
                 Warning,
             ),
             (
-                Language::LiquidHaskell,
-                "{-@ LIQUID \"--no-termination\" @-}",
+                LIQUID,
+                "{-@ invariant {v:Int | false} @-}\n",
+                PLAIN,
+                "invariant",
+                Warning,
+            ),
+            (
+                LIQUID,
+                "{-@ using (Int) as {v:Int | false} @-}\n",
+                PLAIN,
+                "using",
+                Warning,
+            ),
+            (LIQUID, "{-@ fail f @-}\n", PLAIN, "fail", Warning),
+            (LIQUID, "{-@ lazy f @-}\n", LOOP, "lazy", Warning),
+            (
+                LIQUID,
+                "{-@ LIQUID \"--no-termination\" @-}\n",
+                LOOP,
                 "--no-...",
                 Warning,
             ),
             (
-                Language::LiquidHaskell,
-                "{-@ ignore f @-}",
-                "ignore",
+                LIQUID,
+                "{-@ LIQUID \"--notermination\" @-}\n",
+                LOOP,
+                "option",
                 Warning,
             ),
             (
-                Language::LiquidHaskell,
-                "f = unsafeCoerce",
+                LIQUID,
+                "{-@ liquid \"--noterm\" @-}\n",
+                LOOP,
+                "option",
+                Warning,
+            ),
+            (
+                LIQUID,
+                "{-# OPTIONS_GHC -fplugin-opt=LiquidHaskell:--notermination #-}\n",
+                LOOP,
+                "option",
+                Warning,
+            ),
+            // SAFE, with `f` left out of the check.
+            (
+                LIQUID,
+                "{-@ LIQUID \"--check-var=g\" @-}\n",
+                PLAIN,
+                "option",
+                Warning,
+            ),
+            (
+                LIQUID,
+                "{-@ f :: Int -> {v:Int | false} @-}\n",
+                "f x = undefined",
+                "undefined",
+                Warning,
+            ),
+            (
+                LIQUID,
+                "{-@ f :: Int -> {v:Int | false} @-}\n",
+                "f x = unsafeCoerce x",
                 "unsafeCoerce",
                 Reject,
             ),
             (
-                Language::Acsl,
-                "void f(void) { /*@ admit \\false; */ }",
+                LIQUID,
+                "{-@ f :: x:Int -> {v:Int | x = x + 1} @-}\n",
+                "f x = x ==! x + 1",
+                "==!",
+                Warning,
+            ),
+            (
+                LIQUID,
+                "{-@ f :: x:Int -> {x = x + 1} @-}\n",
+                "f x = x *** Admit",
+                "Admit",
+                Warning,
+            ),
+            (
+                LIQUID,
+                "{-@ f :: x:Int -> {v:Int | x = x + 1} 20430 20430}\n",
+                "f x = unsafeError \"no\"",
+                "unsafeError",
+                Warning,
+            ),
+            (
+                LIQUID,
+                "{-@ f :: x:Int -> {v:Int | x = x + 1} @-}\n",
+                "f x = liquidAssume (x == x + 1) x",
+                "liquidAssume",
+                Warning,
+            ),
+            (
+                ACSL,
+                "void f(void) { /*@ admit \\false; */ /*@ assert \\false; */ }",
+                "",
                 "admit",
                 Warning,
             ),
             (
-                Language::Acsl,
-                "void f(void) { //@ admit \\false;\n }",
+                ACSL,
+                "/*@ admit ensures \\false; */ void f(void) { }",
+                "",
                 "admit",
                 Warning,
             ),
             (
-                Language::Acsl,
-                "/*@ axiomatic A { logic integer f; } */",
-                "axiomatic",
+                ACSL,
+                "/*@ admit requires \\false; assigns \\nothing; */ void g(void) { }\n",
+                "void f(void) { g(); /*@ assert \\false; */ }",
+                "admit",
+                Warning,
+            ),
+            (
+                ACSL,
+                "//@ admit lemma l: \\false;\n",
+                PROVE,
+                "admit",
+                Warning,
+            ),
+            (
+                ACSL,
+                "/*@ axiomatic A { axiom a: \\false; } */\n",
+                PROVE,
+                "axiom",
                 Noted,
             ),
             (
-                Language::Acsl,
-                "/*@ assigns \\nothing; */\nextern int g(int x);\n",
+                ACSL,
+                "/*@ ensures \\false; assigns \\nothing; */ void g(void);\n",
+                CALL,
+                "contract on a prototype",
+                Noted,
+            ),
+            (
+                ACSL,
+                "//@ ensures \\false;\nvoid g(void);\n",
+                CALL,
+                "contract on a prototype",
+                Noted,
+            ),
+            (
+                ACSL,
+                "/*@ behavior b: ensures \\false; */\nextern void g(void);\n",
+                CALL,
                 "contract on a prototype",
                 Noted,
             ),
         ] {
+            let source = format!("{source}{rest}");
             assert_eq!(
-                worst(language, source),
+                worst(language, &source),
                 Some((construct, level)),
+                "{source}"
+            );
+        }
+    }
+
+    /// From the documentation and source of Liquid Haskell, without a run that
+    /// proves a falsehood: `ignore` ("will disable the checking",
+    /// `options.md`; a run did skip the check), `define` ("force LiquidHaskell
+    /// to treat each occurrence ... as a predefined logical expression",
+    /// `options.md`; newer than the version here), and the other option names
+    /// (`UX/CmdLine.hs`).
+    #[test]
+    fn documented_liquid_haskell_assumptions_are_found() {
+        for (source, construct) in [
+            ("{-@ ignore f @-}", "ignore"),
+            ("{-@ define f x = (x + 1) @-}", "define"),
+            ("{-@ LIQUID \"--allow-unsafe-constructors\" @-}", "option"),
+            ("{-@ LIQUID \"--rw-no-termination-check\" @-}", "option"),
+            ("{-@ LIQUID \"--skip-module\" @-}", "option"),
+        ] {
+            assert_eq!(
+                worst(Language::LiquidHaskell, source),
+                Some((construct, Warning)),
                 "{source}"
             );
         }
@@ -502,6 +711,11 @@ mod tests {
             (
                 Language::LiquidHaskell,
                 "-- assume\n{- lazy -}\n{-@ f :: Nat -> Nat @-}\nf x = x",
+            ),
+            // Ordinary names, and options that weaken nothing.
+            (
+                Language::LiquidHaskell,
+                "{-@ LIQUID \"--ple\" 22175 22175}\n{-@ LIQUID \"--reflection\" 22175 22175}\nfail x = ignore (lazy x)",
             ),
             (Language::Why3, "(* assume *) goal value : true"),
             (

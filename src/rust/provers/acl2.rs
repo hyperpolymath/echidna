@@ -15,7 +15,7 @@
 //! - Industrial strength (AMD, Intel, etc.)
 //! - Executable specifications
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{version_limit, KillGroup, OutputWithin};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -36,6 +36,8 @@ pub struct ACL2Backend {
 
 /// Active ACL2 session
 struct ACL2Session {
+    // Dropped before the child it guards.
+    _group: KillGroup,
     process: Child,
     ready: bool,
 }
@@ -350,12 +352,11 @@ impl ACL2Backend {
             cmd.arg(arg);
         }
 
-        let process = cmd
-            .kill_on_drop(true)
-            .spawn()
-            .context("Failed to start ACL2 process")?;
+        let (process, group) =
+            KillGroup::spawn(&mut cmd).context("Failed to start ACL2 process")?;
 
         Ok(ACL2Session {
+            _group: group,
             process,
             ready: false,
         })

@@ -16,7 +16,7 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{run_without_input, version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -138,26 +138,18 @@ impl CBMCBackend {
 
     /// Run CBMC on a C file and read the verdict.
     async fn run_cbmc(&self, program: &Path, unwind: u32) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
+        let output = run_without_input(
+            "CBMC",
             Command::new(&self.config.executable)
                 .arg("--unwind")
                 .arg(format!("{}", unwind))
                 // Without this a loop longer than the bound is cut short and
                 // assertions behind it hold vacuously. CBMC warns about it.
                 .arg("--unwinding-assertions")
-                .arg(program)
-                .kill_on_drop(true)
-                .output(),
+                .arg(program),
+            self.config.timeout + 10,
         )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "CBMC verification timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to execute CBMC")?;
+        .await?;
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("CBMC", &output)?;
