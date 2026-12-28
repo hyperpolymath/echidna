@@ -23,6 +23,7 @@
 //! - Interactive session management
 //! - Implementation time: ~2 weeks
 
+use super::process::KillGroup;
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -81,14 +82,14 @@ impl HolLightBackend {
         let hol_ml = hol_dir.join("hol.ml");
 
         // Start OCaml with HOL Light loaded
-        let mut child = Command::new(self.ocaml())
-            .current_dir(&hol_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Failed to start OCaml for HOL Light")?;
+        let (mut child, group) = KillGroup::spawn(
+            Command::new(self.ocaml())
+                .current_dir(&hol_dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+        .context("Failed to start OCaml for HOL Light")?;
 
         let stdin = child
             .stdin
@@ -100,6 +101,7 @@ impl HolLightBackend {
             .ok_or_else(|| anyhow!("Failed to capture stdout"))?;
 
         let mut session = HolLightSession {
+            _group: group,
             process: child,
             stdin,
             stdout: BufReader::new(stdout),
@@ -759,6 +761,8 @@ impl ProverBackend for HolLightBackend {
 // ============================================================================
 
 struct HolLightSession {
+    // Dropped before the child it guards.
+    _group: KillGroup,
     process: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,

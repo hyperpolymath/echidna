@@ -17,8 +17,9 @@
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -161,16 +162,12 @@ impl ProverBackend for SPASSBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(self.config.timeout.clamp(1, 30)),
-            Command::new(&self.config.executable)
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output(),
+        let output = run_without_input(
+            "SPASS",
+            &mut Command::new(&self.config.executable),
+            self.config.timeout.clamp(1, 30),
         )
-        .await
-        .context("SPASS version probe timed out")?
-        .context("Failed to run SPASS")?;
+        .await?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);

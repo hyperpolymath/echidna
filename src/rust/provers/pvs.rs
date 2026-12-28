@@ -13,7 +13,7 @@
 //! - Type Correctness Conditions (TCCs) generation
 //! - Decision procedures integration (Yices, Z3)
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{version_limit, KillGroup, OutputWithin};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -415,6 +415,8 @@ pub enum PVSReplaceDirection {
 /// PVS prover session state
 #[derive(Debug)]
 pub struct PVSSession {
+    // Dropped before the child it guards.
+    _group: KillGroup,
     process: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -1821,14 +1823,14 @@ impl PVSBackend {
     async fn start_session(&self) -> Result<PVSSession> {
         let pvs_path = self.config.executable.clone();
 
-        let mut process = Command::new(&pvs_path)
-            .arg("-batch")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Failed to start PVS")?;
+        let (mut process, group) = KillGroup::spawn(
+            Command::new(&pvs_path)
+                .arg("-batch")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )
+        .context("Failed to start PVS")?;
 
         let stdin = process
             .stdin
@@ -1840,6 +1842,7 @@ impl PVSBackend {
             .ok_or_else(|| anyhow::anyhow!("Failed to get PVS stdout"))?;
 
         Ok(PVSSession {
+            _group: group,
             process,
             stdin,
             stdout: BufReader::new(stdout),

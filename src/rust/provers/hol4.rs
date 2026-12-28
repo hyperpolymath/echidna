@@ -13,7 +13,7 @@
 //! - Large formalized mathematics library
 //! - Backward-style proof construction
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{version_limit, KillGroup, OutputWithin};
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -284,6 +284,8 @@ pub struct HOL4Theory {
 
 /// HOL4 interactive session
 pub struct HOL4Session {
+    // Dropped before the child it guards.
+    _group: KillGroup,
     process: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -1424,13 +1426,13 @@ impl Hol4Backend {
     async fn start_session(&self) -> Result<HOL4Session> {
         let hol4_path = self.config.executable.clone();
 
-        let mut process = Command::new(&hol4_path)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Failed to start HOL4")?;
+        let (mut process, group) = KillGroup::spawn(
+            Command::new(&hol4_path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )
+        .context("Failed to start HOL4")?;
 
         let stdin = process
             .stdin
@@ -1442,6 +1444,7 @@ impl Hol4Backend {
             .ok_or_else(|| anyhow::anyhow!("Failed to get HOL4 stdout"))?;
 
         let session = HOL4Session {
+            _group: group,
             process,
             stdin,
             stdout: BufReader::new(stdout),

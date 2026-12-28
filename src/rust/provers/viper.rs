@@ -22,6 +22,8 @@ use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+use super::process::run_without_input;
+
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
@@ -111,19 +113,16 @@ impl ViperBackend {
 
     /// Verify one Silver program and read the verdict.
     async fn run_program(&self, program: &Path) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
+        let output = run_without_input(
+            "Viper",
             Command::new(&self.config.executable)
                 .arg("--timeout")
                 .arg(format!("{}", self.config.timeout))
                 .args(&self.config.args)
-                .arg(program)
-                .kill_on_drop(true)
-                .output(),
+                .arg(program),
+            self.config.timeout + 5,
         )
-        .await
-        .context("Viper timed out")?
-        .context("Failed to run Viper")?;
+        .await?;
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("Viper", &output)?;

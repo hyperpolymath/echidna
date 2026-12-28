@@ -17,7 +17,7 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{run_without_input, version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -146,23 +146,15 @@ impl SpinBackend {
         let work_dir =
             tempfile::tempdir().context("Failed to create working directory for SPIN")?;
         let model = std::path::absolute(model).context("SPIN: model path")?;
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
+        let output = run_without_input(
+            "SPIN",
             Command::new(&self.config.executable)
                 .arg("-run")
                 .arg(&model)
-                .current_dir(work_dir.path())
-                .kill_on_drop(true)
-                .output(),
+                .current_dir(work_dir.path()),
+            self.config.timeout + 10,
         )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "SPIN verification timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to execute SPIN")?;
+        .await?;
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("SPIN", &output)?;

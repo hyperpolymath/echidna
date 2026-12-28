@@ -18,11 +18,10 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{run_without_input, version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
@@ -400,24 +399,14 @@ impl ProverBackend for TamarinBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 10),
+            let output = run_without_input(
+                "Tamarin",
                 Command::new(&self.config.executable)
                     .arg("--prove")
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true)
-                    .output(),
+                    .arg(path),
+                self.config.timeout + 10,
             )
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "Tamarin verification timed out after {} seconds",
-                    self.config.timeout
-                )
-            })?
-            .context("Failed to execute tamarin-prover")?;
+            .await?;
             return self.verdict_of(&output);
         }
         let spthy_code = if let Some(src) = state
@@ -440,24 +429,14 @@ impl ProverBackend for TamarinBackend {
             .context("Failed to write temporary .spthy file")?;
 
         // Run tamarin-prover --prove which attempts automatic proof of all lemmas
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
+        let output = run_without_input(
+            "Tamarin",
             Command::new(&self.config.executable)
                 .arg("--prove")
-                .arg(&tmp_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .output(),
+                .arg(&tmp_file),
+            self.config.timeout + 10,
         )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "Tamarin verification timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to execute tamarin-prover")?;
+        .await?;
 
         self.verdict_of(&output)
     }

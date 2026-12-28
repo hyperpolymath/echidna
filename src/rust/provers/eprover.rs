@@ -17,8 +17,9 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -154,22 +155,18 @@ impl ProverBackend for EProverBackend {
         // stashed it.  `to_tptp(state)` round-trips through the generic
         // Term IR and silently mangles anything beyond toy axioms.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 5),
+            let output = run_without_input(
+                "E Prover",
                 Command::new(&self.config.executable)
                     .arg("--auto")
                     .arg("--tptp3-format")
                     .arg("--cpu-limit")
                     .arg(format!("{}", self.config.timeout))
                     .arg("--proof-object=0")
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true)
-                    .output(),
+                    .arg(path),
+                self.config.timeout + 5,
             )
-            .await
-            .context("E Prover timed out")??;
+            .await?;
             let stdout = String::from_utf8_lossy(&output.stdout);
             return self.parse_result(&stdout);
         }

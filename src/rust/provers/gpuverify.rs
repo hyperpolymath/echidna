@@ -23,8 +23,9 @@
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
@@ -132,13 +133,7 @@ impl GpuVerifyBackend {
     async fn run_kernel(&self, kernel: &Path) -> Result<bool> {
         let mut cmd = Command::new(self.binary());
         cmd.arg(kernel).args(&self.config.args);
-        let out = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
-            cmd.kill_on_drop(true).output(),
-        )
-        .await
-        .map_err(|_| anyhow!("GPUVerify timed out after {} s", self.config.timeout))?
-        .context("GPUVerify: binary not runnable")?;
+        let out = run_without_input("GPUVerify", &mut cmd, self.config.timeout + 10).await?;
         let proved = self.parse_output(
             &String::from_utf8_lossy(&out.stdout),
             &String::from_utf8_lossy(&out.stderr),
@@ -158,16 +153,12 @@ impl ProverBackend for GpuVerifyBackend {
 
     async fn version(&self) -> Result<String> {
         // Version discovery is a short availability probe, not a proof run.
-        let limit = std::time::Duration::from_secs(self.config.timeout.min(10));
-        let mut command = Command::new(self.binary());
-        command
-            .arg("--version")
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(limit, command.output())
-            .await
-            .with_context(|| format!("GPUVerify: --version timed out after {}s", limit.as_secs()))?
-            .context("GPUVerify: failed to execute --version")?;
+        let output = run_without_input(
+            "GPUVerify: --version",
+            Command::new(self.binary()).arg("--version"),
+            self.config.timeout.min(10),
+        )
+        .await?;
         if !output.status.success() {
             return Err(anyhow!(
                 "GPUVerify: --version exited with {}",
@@ -345,6 +336,7 @@ impl ProverBackend for GpuVerifyBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Stdio;
 
     #[tokio::test]
     async fn version_rejects_a_missing_executable() {
@@ -355,7 +347,9 @@ mod tests {
             ..ProverConfig::default()
         });
         let error = backend.version().await.unwrap_err();
-        assert!(error.to_string().contains("failed to execute --version"));
+        assert!(error
+            .to_string()
+            .contains("Failed to execute GPUVerify: --version"));
     }
 
     #[cfg(unix)]
@@ -410,7 +404,9 @@ mod tests {
         let (_directory, backend) = version_fixture("printf 'fixture version 1.2\\n'", 5);
         std::fs::set_permissions(backend.binary(), std::fs::Permissions::from_mode(0o600)).unwrap();
         let error = backend.version().await.unwrap_err();
-        assert!(error.to_string().contains("failed to execute --version"));
+        assert!(error
+            .to_string()
+            .contains("Failed to execute GPUVerify: --version"));
     }
 
     #[cfg(unix)]

@@ -28,8 +28,9 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
@@ -457,23 +458,12 @@ impl ProverBackend for ProVerifBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let output = tokio::time::timeout(
-                tokio::time::Duration::from_secs(self.config.timeout + 10),
-                Command::new(&self.config.executable)
-                    .arg(path)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true)
-                    .output(),
+            let output = run_without_input(
+                "ProVerif",
+                Command::new(&self.config.executable).arg(path),
+                self.config.timeout + 10,
             )
-            .await
-            .map_err(|_| {
-                anyhow!(
-                    "ProVerif verification timed out after {} seconds",
-                    self.config.timeout
-                )
-            })?
-            .context("Failed to execute proverif")?;
+            .await?;
             return self.verdict_of(&output);
         }
         let pv_code = if let Some(src) = state
@@ -496,23 +486,12 @@ impl ProverBackend for ProVerifBackend {
             .context("Failed to write temporary .pv file")?;
 
         // Run proverif on the .pv file
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 10),
-            Command::new(&self.config.executable)
-                .arg(&tmp_file)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .output(),
+        let output = run_without_input(
+            "ProVerif",
+            Command::new(&self.config.executable).arg(&tmp_file),
+            self.config.timeout + 10,
         )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "ProVerif verification timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to execute proverif")?;
+        .await?;
 
         self.verdict_of(&output)
     }

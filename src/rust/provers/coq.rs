@@ -8,15 +8,13 @@
 //! Integrates with Coq via SerAPI (sertop) for programmatic interaction.
 //! Supports parsing .v files, executing tactics, and proof verification.
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{ask, version_limit, OutputWithin, Session};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use std::path::{Path, PathBuf};
+use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::core::{
@@ -68,14 +66,7 @@ pub(super) fn coq_refusal(source: &str) -> Option<String> {
 /// Coq theorem prover backend
 pub struct CoqBackend {
     config: ProverConfig,
-    session: Mutex<Option<CoqSession>>,
-}
-
-/// Active Coq session with sertop process
-struct CoqSession {
-    process: Child,
-    state_id: usize,
-    cmd_counter: usize,
+    session: Mutex<Option<Session>>,
 }
 
 /// S-expression representation for SerAPI
@@ -213,88 +204,35 @@ impl CoqBackend {
     }
 
     /// Start a new sertop session
-    async fn start_session(&self) -> Result<CoqSession> {
+    fn start_session(&self) -> std::io::Result<Session> {
         let exe = if self.config.executable.as_os_str().is_empty() {
-            "sertop"
+            Path::new("sertop")
         } else {
-            self.config.executable.to_str().unwrap_or("coqtop")
+            &self.config.executable
         };
-
-        let mut cmd = Command::new(exe);
-        cmd.arg("--printer=sertop")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        for arg in &self.config.args {
-            cmd.arg(arg);
-        }
-
-        let process = cmd
-            .kill_on_drop(true)
-            .spawn()
-            .context("Failed to start sertop process")?;
-
-        Ok(CoqSession {
-            process,
-            state_id: 0,
-            cmd_counter: 0,
-        })
-    }
-
-    /// Get or create session
-    async fn get_session(&self) -> Result<()> {
-        let mut session_lock = self.session.lock().await;
-        if session_lock.is_none() {
-            *session_lock = Some(self.start_session().await?);
-        }
-        Ok(())
+        Session::start(
+            Command::new(exe)
+                .arg("--printer=sertop")
+                .args(&self.config.args),
+        )
     }
 
     /// Send command to sertop and get response
-    async fn send_command(&self, session: &mut CoqSession, cmd: SExp) -> Result<SExp> {
-        let cmd_str = format!("{}\n", cmd.to_string_repr());
-
-        // Get stdin and stdout from process
-        let stdin = session
-            .process
-            .stdin
-            .as_mut()
-            .ok_or_else(|| anyhow!("No stdin"))?;
-        let stdout = session
-            .process
-            .stdout
-            .as_mut()
-            .ok_or_else(|| anyhow!("No stdout"))?;
-
-        // Write command
-        stdin
-            .write_all(cmd_str.as_bytes())
-            .await
-            .context("Failed to write command")?;
-        stdin.flush().await.context("Failed to flush")?;
-
-        // Read response
-        let mut reader = BufReader::new(stdout);
-        let mut response_line = String::new();
-        reader
-            .read_line(&mut response_line)
-            .await
-            .context("Failed to read response")?;
-
-        SExp::parse(&response_line)
+    async fn send_command(&self, cmd: SExp) -> Result<SExp> {
+        let response = ask(
+            "sertop",
+            &self.session,
+            || self.start_session(),
+            &cmd.to_string_repr(),
+            self.config.timeout,
+            |answer| !answer.is_empty(),
+        )
+        .await?;
+        SExp::parse(&response)
     }
 
     /// Execute a Coq command
     async fn exec_coq(&self, cmd: &str) -> Result<String> {
-        self.get_session().await?;
-        let mut session_lock = self.session.lock().await;
-        let session = session_lock
-            .as_mut()
-            .ok_or_else(|| anyhow!("No active session"))?;
-
-        session.cmd_counter += 1;
-
         // Build SerAPI Add command
         let add_cmd = SExp::list(vec![
             SExp::atom("Add"),
@@ -302,7 +240,7 @@ impl CoqBackend {
             SExp::atom(&format!("\"{}\"", cmd.replace('"', "\\\""))),
         ]);
 
-        let response = self.send_command(session, add_cmd).await?;
+        let response = self.send_command(add_cmd).await?;
 
         // Parse response to extract any output or state info
         self.parse_add_response(response)
@@ -719,12 +657,6 @@ impl CoqBackend {
 
     /// Extract goals from current state
     async fn get_goals(&self) -> Result<Vec<Goal>> {
-        self.get_session().await?;
-        let mut session_lock = self.session.lock().await;
-        let session = session_lock
-            .as_mut()
-            .ok_or_else(|| anyhow!("No active session"))?;
-
         // Send Query command to get goals
         let query_cmd = SExp::list(vec![
             SExp::atom("Query"),
@@ -732,7 +664,7 @@ impl CoqBackend {
             SExp::atom("Goals"),
         ]);
 
-        let response = self.send_command(session, query_cmd).await?;
+        let response = self.send_command(query_cmd).await?;
 
         // Parse response to extract goals
         self.parse_goals_response(response)

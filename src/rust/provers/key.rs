@@ -33,7 +33,7 @@
 
 #![allow(dead_code)]
 
-use super::process::{version_limit, OutputWithin};
+use super::process::{run_without_input, version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -182,18 +182,15 @@ impl KeyBackend {
 
     /// Run KeY's automatic strategy on a problem file and read the verdict.
     async fn run_problem(&self, problem: &Path) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout + 5),
+        let output = run_without_input(
+            "KeY",
             Command::new(&self.config.executable)
                 .args(["--auto", "--no-gui"])
                 .args(["--max-steps", &self.max_steps.to_string()])
-                .arg(problem)
-                .kill_on_drop(true)
-                .output(),
+                .arg(problem),
+            self.config.timeout + 5,
         )
-        .await
-        .context("KeY verification timed out")?
-        .context("Failed to run KeY — is it installed and on PATH?")?;
+        .await?;
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("KeY", &output)?;

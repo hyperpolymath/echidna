@@ -30,6 +30,8 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use tokio::process::Command;
 
+use super::process::run_without_input;
+
 use crate::core::{
     Context as ProofContext, Definition, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
     Theorem,
@@ -282,13 +284,7 @@ impl LeanBackend {
             cmd.env("LEAN_PATH", joined);
         }
 
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(self.config.timeout),
-            cmd.kill_on_drop(true).output(),
-        )
-        .await
-        .map_err(|_| anyhow!("Lean command timed out"))?
-        .context("Failed to run Lean")?;
+        let output = run_without_input("Lean", &mut cmd, self.config.timeout).await?;
 
         Ok(LeanRun {
             success: output.status.success(),
@@ -325,13 +321,7 @@ impl LeanBackend {
             cmd.current_dir(dir);
         }
 
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(self.config.timeout * 2), // Lake can be slow
-            cmd.kill_on_drop(true).output(),
-        )
-        .await
-        .map_err(|_| anyhow!("Lake command timed out"))?
-        .context("Failed to run Lake")?;
+        let output = run_without_input("Lake", &mut cmd, self.config.timeout * 2).await?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);

@@ -4,13 +4,13 @@
 //!
 //! This runner returns the actual process status and output. Each backend keeps
 //! its own interpretation of that response; this is not a proof result.
-//! Cancellation terminates the direct child. Tokio owns its eventual reaping.
+//! Cancellation terminates it (see `process`).
 
-use anyhow::{Context, Result};
-use std::process::{Output, Stdio};
-use std::time::Duration;
+use anyhow::Result;
+use std::process::Output;
 use tokio::process::Command;
 
+use super::process::run_without_input;
 use super::ProverConfig;
 
 /// Run a version probe with closed stdin and a one-to-ten-second deadline.
@@ -18,24 +18,13 @@ use super::ProverConfig;
 /// Keep this separate from proof execution: a version query must not block the
 /// async runtime or consume the caller's input, even with a misbehaving binary.
 pub(super) async fn run(config: &ProverConfig, args: &[&str]) -> Result<Output> {
-    let limit = Duration::from_secs(config.timeout.clamp(1, 10));
-    let mut command = Command::new(&config.executable);
-    command.args(args).stdin(Stdio::null()).kill_on_drop(true);
-    tokio::time::timeout(limit, command.output())
-        .await
-        .with_context(|| {
-            format!(
-                "Version probe at {} timed out after {}s",
-                config.executable.display(),
-                limit.as_secs()
-            )
-        })?
-        .with_context(|| {
-            format!(
-                "Failed to execute version probe at {}",
-                config.executable.display()
-            )
-        })
+    let program = config.executable.display();
+    run_without_input(
+        &format!("Version probe at {program}"),
+        Command::new(&config.executable).args(args),
+        config.timeout.clamp(1, 10),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -45,6 +34,8 @@ mod tests {
         use super::super::*;
         use crate::provers::{ProverFactory, ProverKind};
         use std::os::unix::fs::PermissionsExt;
+        use std::process::Stdio;
+        use std::time::Duration;
         use tokio::io::AsyncWriteExt;
 
         const CHILD_BACKEND: &str = "ECHIDNA_VERSION_PROBE_TEST_BACKEND";

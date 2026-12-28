@@ -26,6 +26,9 @@ use schema::{MutationRoot, QueryRoot};
 /// Panics if logging cannot be initialised.
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    tokio::spawn(echidna::provers::process::stop_provers_on_signal());
+
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();

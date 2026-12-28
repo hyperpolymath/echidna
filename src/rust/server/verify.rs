@@ -8,6 +8,7 @@ use anyhow::Result;
 use axum::extract::State;
 use axum::Json;
 use echidna::dispatch::IntegrityCheck;
+use echidna::provers::process::output_within;
 use echidna::provers::smt_verdict::{script_verdict, ScriptVerdict};
 use echidna::ProverKind;
 use serde::{Deserialize, Serialize};
@@ -239,19 +240,19 @@ pub(super) async fn verify_raw_handler(
     cmd.arg(&filename);
 
     let limit = app_state.dispatcher.time_limit();
-    let output_result = run_limited(&mut cmd, limit).await;
+    let output_result = output_within(&mut cmd, limit).await;
     // Best-effort cleanup; ignore errors.
     drop(tmp);
 
     match output_result {
-        Ok(None) => Ok(Json(VerifyRawResponse {
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(Json(VerifyRawResponse {
             timed_out: true,
             ..VerifyRawResponse::no_answer(format!(
                 "stopped at the time limit of {} s",
                 limit.as_secs()
             ))
         })),
-        Ok(Some(output)) => {
+        Ok(output) => {
             let exit_code = output.status.code().unwrap_or(-1);
             let stdout = String::from_utf8_lossy(&output.stdout).to_string();
             let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -266,68 +267,10 @@ pub(super) async fn verify_raw_handler(
             }))
         },
         Err(e) => Ok(Json(VerifyRawResponse::no_answer(format!(
-            "spawn failed: {} ({})",
+            "solver run failed: {} ({})",
             e,
             program.display()
         )))),
-    }
-}
-
-/// Run `cmd` for at most `limit`. `None` means it was stopped at the limit.
-///
-/// The solver leads a process group of its own, and the whole group is killed
-/// at the limit or when this future is dropped (the client went away), so
-/// helpers it started do not outlive it. A process that moves itself to
-/// another group or session is not reached.
-async fn run_limited(
-    cmd: &mut tokio::process::Command,
-    limit: std::time::Duration,
-) -> std::io::Result<Option<std::process::Output>> {
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    cmd.process_group(0);
-    let child = cmd.spawn()?;
-    #[cfg(unix)]
-    let pid = child.id();
-    let run = child.wait_with_output();
-    tokio::pin!(run);
-    // Declared after `run`, so dropped before it: the group is signalled while
-    // its leader is unreaped or a helper still holds a pipe, so the id is still
-    // this group's.
-    #[cfg(unix)]
-    let mut group = KillGroup(pid);
-    match tokio::time::timeout(limit, &mut run).await {
-        Ok(output) => {
-            #[cfg(unix)]
-            group.disarm();
-            output.map(Some)
-        },
-        Err(_) => Ok(None),
-    }
-}
-
-/// Kills the process group led by this process id when dropped.
-#[cfg(unix)]
-struct KillGroup(Option<u32>);
-
-#[cfg(unix)]
-impl KillGroup {
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-#[cfg(unix)]
-impl Drop for KillGroup {
-    fn drop(&mut self) {
-        use nix::{sys::signal, unistd::Pid};
-        if let Some(pid) = self.0.and_then(|p| i32::try_from(p).ok()) {
-            // It fails only when the whole group has already gone.
-            let _ = signal::killpg(Pid::from_raw(pid), signal::Signal::SIGKILL);
-        }
     }
 }
 

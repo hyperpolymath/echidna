@@ -63,6 +63,8 @@ use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+use super::process::run_without_input;
+
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 
@@ -154,19 +156,16 @@ impl StormBackend {
 
     /// Check one property of a model file and read the verdict.
     async fn check_property(&self, model: &Path, jani: bool, property: &str) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
+        let output = run_without_input(
+            "STORM",
             Command::new(&self.config.executable)
                 .arg(if jani { "--jani" } else { "--prism" })
                 .arg(model)
                 .arg("--prop")
-                .arg(property)
-                .kill_on_drop(true)
-                .output(),
+                .arg(property),
+            self.config.timeout,
         )
-        .await
-        .map_err(|_| anyhow::anyhow!("STORM timed out after {} seconds", self.config.timeout))?
-        .context("Failed to run storm")?;
+        .await?;
         let proved = Self::parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("STORM", &output)?;

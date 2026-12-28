@@ -12,10 +12,12 @@
 
 #![allow(dead_code)]
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
+
+use super::process::run_without_input;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
@@ -40,22 +42,12 @@ impl UppaalStrategoBackend {
 
     /// Run Stratego on a model and read the verdict.
     async fn run_model(&self, model: &Path) -> Result<bool> {
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
-            Command::new(&self.config.executable)
-                .arg("-q")
-                .arg(model)
-                .kill_on_drop(true)
-                .output(),
+        let output = run_without_input(
+            "UPPAAL Stratego",
+            Command::new(&self.config.executable).arg("-q").arg(model),
+            self.config.timeout,
         )
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "UPPAAL Stratego timed out after {} seconds",
-                self.config.timeout
-            )
-        })?
-        .context("Failed to run UPPAAL Stratego")?;
+        .await?;
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("UPPAAL Stratego", &output)?;

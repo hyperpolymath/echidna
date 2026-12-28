@@ -25,6 +25,8 @@ use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+use super::process::run_without_input;
+
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
 
@@ -134,18 +136,15 @@ impl AlloyBackend {
         // `alloy exec` writes its solutions to a directory; `-f` lets it use
         // one that exists.
         let solutions = tempfile::tempdir().context("Alloy: output directory")?;
-        let output = tokio::time::timeout(
-            tokio::time::Duration::from_secs(self.config.timeout),
+        let output = run_without_input(
+            "Alloy",
             Command::new(&self.config.executable)
                 .args(["exec", "-f", "-o"])
                 .arg(solutions.path())
-                .arg(model)
-                .kill_on_drop(true)
-                .output(),
+                .arg(model),
+            self.config.timeout,
         )
-        .await
-        .map_err(|_| anyhow!("Alloy timed out after {} seconds", self.config.timeout))?
-        .context("Failed to execute Alloy")?;
+        .await?;
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("Alloy", &output)?;

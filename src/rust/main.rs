@@ -21,6 +21,10 @@ use output::OutputFormatter;
 /// Run the selected CLI command after configuring tracing, colours and output.
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Its own task: a command that blocks this one can still be interrupted.
+    #[cfg(unix)]
+    tokio::spawn(echidna::provers::process::stop_provers_on_signal());
+
     // Parse CLI arguments
     let cli = Cli::parse();
 
