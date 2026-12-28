@@ -169,11 +169,10 @@ pub struct ProverConfig {
 
     /// Sandbox mode for prover invocation (safe-learning b, 2026-04-26).
     ///
-    /// `None` (the default) preserves backwards-compatible behaviour and
-    /// runs the prover as a plain subprocess. `Bwrap` and `Podman` route
-    /// through `crate::executor::sandbox::SandboxConfig` and run the
-    /// prover under the named isolation layer. The wiring uses the
-    /// existing executor module — we do not reimplement sandboxing here.
+    /// `None` (the default) runs the prover as a plain subprocess, with the
+    /// rights of echidna itself. `Bwrap` and `Podman` are refused by
+    /// `ProverFactory::create`: `crate::executor::sandbox` can isolate a
+    /// process, but no backend uses it.
     pub sandbox: SandboxMode,
 }
 
@@ -186,9 +185,9 @@ pub enum SandboxMode {
     /// No sandbox — direct subprocess. Backwards-compatible default.
     #[default]
     None,
-    /// Bubblewrap namespace isolation (lightweight, no daemon required).
+    /// Bubblewrap namespace isolation. Not implemented, so refused.
     Bwrap,
-    /// Podman container isolation (full-featured, requires podman daemon).
+    /// Podman container isolation. Not implemented, so refused.
     Podman,
 }
 
@@ -411,6 +410,16 @@ impl ProverFactory {
         kind: ProverKind,
         config: ProverConfig,
     ) -> anyhow::Result<Box<dyn ProverBackend>> {
+        // No backend starts its prover through the executor yet. Running it
+        // unconfined for a caller who asked for a sandbox would be worse than
+        // not running it.
+        anyhow::ensure!(
+            config.sandbox == SandboxMode::None,
+            "sandbox mode {:?} is not implemented: {kind:?} would run without isolation, \
+             so it was not started",
+            config.sandbox
+        );
+
         // Fill in default executable if not specified
         let config = if config.executable.as_os_str().is_empty() {
             ProverConfig {

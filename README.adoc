@@ -131,11 +131,11 @@ Coq)
 ** *Reject*: Known unsound constructs (`+--type-in-type+`, `+mk_thm+`,
 `+believe_me+`) Comments are not flagged.
 
-* *Solver Sandboxing* (`+executor/sandbox.rs+`): Runs solvers in
-isolated environments. Three modes: Podman containers (preferred,
-`+--network=none+`, read-only, memory/CPU/disk limits), bubblewrap
-namespaces (fallback), or unsandboxed (development only, requires
-explicit opt-in). Auto-detection selects the strongest available option.
+* *Solver Sandboxing* (`+executor/sandbox.rs+`): *not in use yet.* Solvers run
+as ordinary processes with the rights of echidna itself, so do not give echidna
+input you do not trust outside a container of your own. The module can isolate a
+process with Podman or bubblewrap, but no backend starts its solver through it.
+Until one does, `+--sandbox bwrap+` and `+--sandbox podman+` are refused.
 
 * *5-Level Trust Hierarchy* (`+verification/confidence.rs+`): Every
 proof result receives a trust level:
@@ -216,7 +216,7 @@ https://github.com/hyperpolymath/affinescript[affinescript].
 * *Rust* nightly (managed via asdf or rustup)
 * *Just* command runner (`+cargo+` `+install+` `+just+`)
 * *pkg-config* + *openssl-devel* / *libssl-dev* (system)
-* *Podman* (NOT Docker) — recommended for solver sandboxing
+* *Podman* (NOT Docker) — for the container images
 
 Optional, by component:
 
@@ -313,7 +313,7 @@ src/rust/
     dempster_shafer.rs   # Dempster-Shafer mass-function arbiter
     statistics.rs   # Per-prover statistical tracking
   integrity/        # Solver binary integrity (SHAKE3-512, BLAKE3)
-  executor/         # Sandboxed solver execution (Podman, bubblewrap)
+  executor/         # Sandboxed solver execution (Podman, bubblewrap); not in use yet
   exchange/         # Cross-prover proof exchange (OpenTheory, Dedukti, TPTP, SMT-LIB, SMTCoq, Lambdapi — 6 formats)
   dispatch.rs       # Full trust-hardening dispatch pipeline
   agent/            # Agentic proof search (actor model)
@@ -550,9 +550,10 @@ link:docs/ROADMAP.adoc[`+docs/ROADMAP.adoc+`].
 
 Headline shape (as of the most recent on-main work):
 
-* *Trust pipeline*: solver-integrity, certificate-checking,
-axiom-tracking, sandboxing, mutation-testing, Pareto ranking, Bayesian
-confidence — all wired into `+dispatch.rs+`.
+* *Trust pipeline*: solver integrity, axiom tracking, the cross-check between
+provers and the trust level are wired into `+dispatch.rs+`. Certificate
+checking, sandboxing, mutation testing, Pareto ranking and statistical
+confidence are modules that the dispatcher does not use yet.
 * *Idris2 ABI*: `+EchidnaABI.TacticRecord+` (fixed-point confidence,
 total-order proofs, in-range round-trip lemmas), `+Provers+`,
 `+AxiomTracker+`, `+Gnn+`, `+CapnSchemas+` — type-checked on every push.

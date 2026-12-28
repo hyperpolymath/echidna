@@ -470,6 +470,18 @@ bash scripts/ci/check-proven-coverage.sh 2>&1 | grep -c 'expected a covered'   #
 grep -c planned .proven/coverage.tsv   # 35
 ----
 
+==== C9. The dispatcher leaves out steps that the documents promised
+
+Provers run with the rights of echidna itself: `+executor::sandbox+` can isolate a
+process, but no backend starts its prover through it. Until 2026-12-28 the
+`+--sandbox+` option was accepted and ignored; it is refused now. The dispatcher
+also checks no certificate (`+has_certificate+` is always false) and does not use
+the mutation, Pareto or statistics modules, although Trustfile contracts T032 to
+T034 say it does and T040 passes because it only looks for a word in the source.
+
+To close it, start every prover through one isolating runner
+(`+provers::process+` is the one place), and wire in or withdraw the other steps.
+
 '''''
 
 === Routing and verification claims (recon 2026-11-01)

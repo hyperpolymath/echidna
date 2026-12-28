@@ -8,6 +8,13 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — a sandbox that was not one, 2026-12-28
+
+* `+--sandbox bwrap+` and `+--sandbox podman+` were accepted and ignored: the
+prover ran without isolation and nothing said so. They are now refused, until a
+backend can start its prover through `+executor+`. The README said that provers
+are sandboxed by default; they are not, and never were.
+
 ==== Fixed — process groups, output limits and more assumptions, 2026-12-28
 
 * A prover leads a process group of its own, and the whole group is killed when a

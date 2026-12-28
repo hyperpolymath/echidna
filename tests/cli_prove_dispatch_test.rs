@@ -91,3 +91,45 @@ fn cli_prove_and_verify_need_the_pinned_binary() {
     assert_eq!(r.trust.level, Some(2), "{r:?}");
     assert_eq!(code, Some(0));
 }
+
+/// A caller who asks for a sandbox does not get an unprotected run instead.
+#[test]
+fn a_sandbox_that_cannot_be_had_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    std::fs::write(file("p.smt2"), "(assert false)\n(check-sat)\n").unwrap();
+    std::fs::write(file("m.toml"), "").unwrap();
+    // Stands for Z3 and leaves a mark when it is started.
+    let fake = format!(
+        "#!/bin/sh\necho > '{}'\necho unsat\n",
+        file("ran").display()
+    );
+    std::fs::write(file("z3"), fake).unwrap();
+    let made = Command::new("chmod").arg("755").arg(file("z3")).status();
+    assert!(made.unwrap().success());
+    let prove = |sandbox: &str| {
+        let proof = file("p.smt2");
+        let out = Command::new(env!("CARGO_BIN_EXE_echidna"))
+            .env("ECHIDNA_SOLVER_MANIFEST", file("m.toml"))
+            .args([
+                "prove",
+                "--prover",
+                "z3",
+                "--sandbox",
+                sandbox,
+                "--executable",
+            ])
+            .args([file("z3"), proof])
+            .output()
+            .unwrap();
+        (String::from_utf8(out.stderr).unwrap(), out.status.code())
+    };
+    for sandbox in ["bwrap", "podman"] {
+        let (stderr, code) = prove(sandbox);
+        assert_eq!(code, Some(1), "{sandbox}: {stderr}");
+        assert!(stderr.contains("is not implemented"), "{sandbox}: {stderr}");
+        assert!(!file("ran").exists(), "{sandbox}: the prover was started");
+    }
+    prove("none");
+    assert!(file("ran").exists(), "the fake prover works");
+}
