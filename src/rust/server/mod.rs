@@ -360,7 +360,8 @@ fn build_dispatcher(manifest: &std::path::Path) -> Result<ProverDispatcher> {
 
 /// Server state for handler tests: `z3` is the only pinned solver, and the
 /// solver time limit is `limit_secs`.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
+#[cfg(target_os = "linux")]
 fn state_for_tests(z3: &std::path::Path, limit_secs: u64) -> AppState {
     use echidna::dispatch::DispatchConfig;
     use echidna::integrity::solver_integrity::{SolverManifest, SolverManifestEntry};

@@ -137,7 +137,7 @@ impl SeaHornBackend {
     /// Verdict of a `sea pf` run.
     ///
     /// SeaHorn asks whether an error state is reachable: "The result of
-    /// `sea-pf` is `unsat` if all assertions hold, an[d] `sat` if any of the
+    /// `sea-pf` is `unsat` if all assertions hold, and `sat` if any of the
     /// assertions are violated" (its README). HornSolver.cc prints `Result
     /// TRUE` with `unsat` and `Result FALSE` with `sat`.
     fn parse_result(&self, output: &str) -> Result<bool> {

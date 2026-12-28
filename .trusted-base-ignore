@@ -24,6 +24,9 @@
 # axiom-tracker — they're proof infrastructure, not proof escapes.
 src/rust/verification/axiom_tracker.rs
 crates/echidna-core-creusot/src/axiom_tracker.rs
+# The rules for assumptions stated in Dafny, Boogie, Viper, Liquid Haskell,
+# Why3 and Frama-C sources, read by both trackers.
+crates/echidna-core-creusot/src/assumptions.rs
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Hazard-classification helpers in the corpus extractor (NOT uses)
