@@ -776,15 +776,23 @@ impl World {
                     Hazard::BelieveMe => "believe_me x",
                 };
                 let text = format!("module Zigzag\n\nf : Nat -> Nat\nf x = {body}\n");
-                let want = self.expect(P::Idris2, &Problem(vec![]));
+                // The backend refuses a hazardous source itself, whatever the
+                // solver would have said, so the solver never runs: a missing
+                // or crashing one changes nothing, and none can swap itself.
+                let hazard = *h != Hazard::None;
+                let want = if hazard {
+                    NO_PROOF
+                } else {
+                    self.expect(P::Idris2, &Problem(vec![]))
+                };
                 let r = self
                     .dispatcher
                     .verify_proof(ProverKind::Idris2, &text)
                     .await
                     .map_err(|e| (Aspect::Dispatch, format!("dispatch errored: {e:#}")))?;
                 record(&mut self.tallies, P::Idris2, want);
-                let trusted = self.after_run(P::Idris2);
-                self.check_single(P::Idris2, r, want, trusted, *h != Hazard::None)?;
+                let trusted = !hazard && self.after_run(P::Idris2);
+                self.check_single(P::Idris2, r, want, trusted, hazard)?;
             },
             Step::CrossCheck(p, others, f, policy) => {
                 self.cross_check(*p, others, f, *policy).await?;

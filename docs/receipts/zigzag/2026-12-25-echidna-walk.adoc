@@ -266,3 +266,14 @@ report.
 * Corpus files are written in place. A crash during the write is modelled only
   as a file cut inside its last record; one cut exactly between octad lines
   would load as a shorter corpus with no error.
+
+== 11. Rerun on the merged main, 2026-12-28
+
+Merging #601 and #603 after this test made it fail on `main` (a04f4e0). The
+Idris 2 backend now refuses a source with `assert_total` or `believe_me` before
+it runs the solver, where the model expected the solver's answer, capped at
+Level 1. The model now expects the refusal.
+
+* 130 routes, 5,809 steps, 93 inapplicable, no violation. All controls caught.
+* Lost by this: no route now reaches the dispatcher's own cap on a hazardous
+  source that a backend accepted. The cap keeps its unit tests.
