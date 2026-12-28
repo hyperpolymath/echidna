@@ -225,7 +225,7 @@ impl CoqBackend {
             || self.start_session(),
             &cmd.to_string_repr(),
             self.config.timeout,
-            |answer| !answer.is_empty(),
+            |_| true,
         )
         .await?;
         SExp::parse(&response)

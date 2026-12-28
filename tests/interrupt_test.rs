@@ -27,7 +27,7 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-fn end_with(signal: &str, code: i32) {
+fn end_with(ignored: Option<&str>, signal: &str, code: i32) {
     let dir = tempfile::tempdir().unwrap();
     let file = |name: &str| dir.path().join(name);
     let (z3, pids) = (file("z3"), file("pids"));
@@ -47,7 +47,11 @@ fn end_with(signal: &str, code: i32) {
     assert!(copy.success());
     std::fs::write(file("p.smt2"), "(assert false)\n(check-sat)\n").unwrap();
 
-    let mut echidna = Command::new(env!("CARGO_BIN_EXE_echidna"))
+    // `exec` keeps the process id, and a new program keeps what is ignored.
+    let trap = ignored.map_or(String::new(), |signal| format!("trap '' {signal}; "));
+    let mut echidna = Command::new("/bin/sh")
+        .args(["-c", &format!("{trap}exec \"$0\" \"$@\"")])
+        .arg(env!("CARGO_BIN_EXE_echidna"))
         .args(["prove", "--prover", "z3", "--timeout", "50", "--executable"])
         .args([z3.as_path(), Path::new("p.smt2")])
         .current_dir(dir.path())
@@ -63,11 +67,19 @@ fn end_with(signal: &str, code: i32) {
     let started = std::fs::read_to_string(&pids).unwrap();
     let started: Vec<&str> = started.split_whitespace().collect();
     assert_eq!(started.len(), 2);
-    let sent = Command::new("kill")
-        .args([signal, &echidna.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(sent.success());
+    let send = |signal: &str| {
+        let sent = Command::new("kill")
+            .args(["-s", signal, &echidna.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    };
+    if let Some(ignored) = ignored {
+        send(ignored);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(echidna_still_running(echidna.id()), "{ignored} ended it");
+    }
+    send(signal);
     assert_eq!(echidna.wait().unwrap().code(), Some(code));
     wait_for("the prover and its helper end", || {
         !started.iter().any(|pid| alive(pid))
@@ -80,10 +92,17 @@ fn echidna_still_running(id: u32) -> bool {
 
 #[test]
 fn ctrl_c_ends_the_prover() {
-    end_with("-INT", 130);
+    end_with(None, "INT", 130);
 }
 
 #[test]
 fn a_terminate_signal_ends_the_prover() {
-    end_with("-TERM", 143);
+    end_with(None, "TERM", 143);
+}
+
+#[test]
+fn a_hang_up_ends_the_prover_unless_it_is_ignored() {
+    end_with(None, "HUP", 129);
+    // As `nohup` starts a program.
+    end_with(Some("HUP"), "TERM", 143);
 }

@@ -63,20 +63,41 @@ fn kill_group(leader: nix::unistd::Pid) {
 }
 
 /// Wait for a signal that ends this program (interrupt, terminate, hang-up),
-/// then kill the running provers and exit as the signal would have.
+/// then kill the running provers and exit as the signal would have. A signal
+/// that was ignored when the program started, as under `nohup`, stays ignored.
 #[cfg(unix)]
 pub async fn stop_provers_on_signal() -> std::io::Result<()> {
-    use tokio::signal::unix::{signal, SignalKind};
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut hangup = signal(SignalKind::hangup())?;
+    use tokio::signal::unix::SignalKind;
     let number = tokio::select! {
-        _ = interrupt.recv() => SignalKind::interrupt().as_raw_value(),
-        _ = terminate.recv() => SignalKind::terminate().as_raw_value(),
-        _ = hangup.recv() => SignalKind::hangup().as_raw_value(),
+        number = received(SignalKind::interrupt()) => number?,
+        number = received(SignalKind::terminate()) => number?,
+        number = received(SignalKind::hangup()) => number?,
     };
     live().iter().copied().for_each(kill_group);
     std::process::exit(128 + number)
+}
+
+#[cfg(unix)]
+async fn received(kind: tokio::signal::unix::SignalKind) -> std::io::Result<i32> {
+    let number = kind.as_raw_value();
+    if is_ignored(number) {
+        std::future::pending::<()>().await;
+    }
+    tokio::signal::unix::signal(kind)?.recv().await;
+    Ok(number)
+}
+
+/// Whether this process ignores a signal. Known only where there is a `/proc`
+/// like Linux's; elsewhere the answer is no.
+#[cfg(unix)]
+fn is_ignored(signal: i32) -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:"))?;
+            u64::from_str_radix(mask.trim(), 16).ok()
+        })
+        .is_some_and(|mask| mask >> (signal - 1) & 1 == 1)
 }
 
 impl KillGroup {
@@ -153,7 +174,7 @@ async fn run_group(
     let run = async {
         let ((), stdout, stderr) =
             tokio::try_join!(feed, read_at_most(stdout, most), read_at_most(stderr, most))?;
-        // Only now, so that the guard never outlives an unreaped leader.
+        // Only now: until here the leader is unreaped, so its id is its group's.
         let status = child.wait().await?;
         Ok(Output {
             status,
@@ -280,14 +301,15 @@ impl Session {
     async fn exchange(
         &mut self,
         command: &str,
-        complete: impl Fn(&str) -> bool,
+        mut complete: impl FnMut(&str) -> bool,
     ) -> std::io::Result<String> {
         self.stdin.write_all(command.as_bytes()).await?;
         self.stdin.write_all(b"\n").await?;
         self.stdin.flush().await?;
         let mut answer = String::new();
         let mut stdout = (&mut self.stdout).take(MAX_OUTPUT_BYTES);
-        while !complete(&answer) {
+        loop {
+            let start = answer.len();
             if stdout.read_line(&mut answer).await? == 0 {
                 return Err(Error::other(if stdout.limit() == 0 {
                     format!("wrote more than {MAX_OUTPUT_BYTES} bytes")
@@ -295,13 +317,15 @@ impl Session {
                     "ended without answering".to_string()
                 }));
             }
+            if complete(&answer[start..]) {
+                return Ok(answer);
+            }
         }
-        Ok(answer)
     }
 }
 
 /// Send `command` to the session in `slot`, started with `start` when there is
-/// none, and read lines until `complete` holds for the whole answer.
+/// none, and read lines until `complete` holds; it is given each new line.
 ///
 /// A session that misses the deadline, fails, or whose caller goes away is
 /// killed, not kept: its answer could still arrive and be read as the answer
@@ -312,7 +336,7 @@ pub(crate) async fn ask(
     start: impl FnOnce() -> std::io::Result<Session>,
     command: &str,
     limit_secs: u64,
-    complete: impl Fn(&str) -> bool,
+    complete: impl FnMut(&str) -> bool,
 ) -> Result<String> {
     let mut slot = slot.lock().await;
     let mut session = match slot.take() {
@@ -531,9 +555,7 @@ mod tests {
         let slot = tokio::sync::Mutex::new(None);
         let say = |command: &'static str, limit| {
             let start = || Session::start(&mut Command::new(&executable));
-            ask("P", &slot, start, command, limit, |answer| {
-                answer.ends_with('\n')
-            })
+            ask("P", &slot, start, command, limit, |_| true)
         };
         assert_eq!(say("a", 10).await.unwrap(), "to a\n");
         let error = say("slow", 1).await.unwrap_err();

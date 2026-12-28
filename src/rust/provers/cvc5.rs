@@ -59,21 +59,24 @@ pub struct CVC5Backend {
     session: Mutex<Option<Session>>,
 }
 
-/// Whether `answer` is a whole response: a symbol, or an S-expression whose
-/// parentheses are closed. SMT-LIB escapes a quote in a string by doubling it,
-/// and `|` quotes a symbol.
-fn is_whole_answer(answer: &str) -> bool {
-    let (mut depth, mut quote) = (0_i64, None);
-    for c in answer.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (None, '"' | '|') => quote = Some(c),
-            (None, '(') => depth += 1,
-            (None, ')') => depth -= 1,
-            _ => {},
+/// Tells, line by line, when a response is whole: a symbol, or an S-expression
+/// whose parentheses are closed. SMT-LIB escapes a quote in a string by doubling
+/// it, and `|` quotes a symbol.
+fn whole_answer() -> impl FnMut(&str) -> bool {
+    let (mut depth, mut quote, mut blank) = (0_i64, None, true);
+    move |line| {
+        for c in line.chars() {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (None, '"' | '|') => quote = Some(c),
+                (None, '(') => depth += 1,
+                (None, ')') => depth -= 1,
+                _ => {},
+            }
+            blank &= c.is_whitespace();
         }
+        quote.is_none() && depth == 0 && !blank
     }
-    quote.is_none() && depth == 0 && !answer.trim().is_empty()
 }
 
 impl CVC5Backend {
@@ -192,7 +195,7 @@ impl CVC5Backend {
             || self.start_session(),
             command,
             self.config.base.timeout,
-            is_whole_answer,
+            whole_answer(),
         )
         .await?;
         let answer = answer.trim();
@@ -814,10 +817,15 @@ mod tests {
             "(error \"a \"\" ( b\")",
             "(|)| x)",
         ] {
-            assert!(is_whole_answer(whole), "{whole}");
+            let mut done = whole_answer();
+            let ends: Vec<bool> = whole.split_inclusive('\n').map(&mut done).collect();
+            assert!(
+                ends.ends_with(&[true]) && !ends[..ends.len() - 1].contains(&true),
+                "{whole}"
+            );
         }
         for partial in ["", "\n", "(\n", "(error \"a )", "(|)|"] {
-            assert!(!is_whole_answer(partial), "{partial}");
+            assert!(!whole_answer()(partial), "{partial}");
         }
     }
 
