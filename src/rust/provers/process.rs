@@ -113,6 +113,7 @@ impl KillGroup {
         let leader = child
             .id()
             .and_then(|id| i32::try_from(id).ok())
+            // hypatia: allow code_safety/from_raw -- wraps a process id, not a pointer
             .map(nix::unistd::Pid::from_raw);
         #[cfg(unix)]
         live().extend(leader);
