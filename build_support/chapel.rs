@@ -364,9 +364,25 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// Write an executable script through a child process. If this process
+    /// wrote it, a command another test starts at that moment could inherit the
+    /// open descriptor, and running the script would fail with "Text file busy".
+    fn install_script(path: &Path, script: &str) {
+        use std::io::Write;
+        let mut writer = Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = writer.stdin.take().unwrap();
+        input.write_all(script.as_bytes()).unwrap();
+        drop(input);
+        assert!(writer.wait().unwrap().success());
+    }
+
     #[test]
     fn actual_helper_receives_every_compiler_selected_directory() {
-        use std::os::unix::fs::PermissionsExt;
         use std::time::{SystemTime, UNIX_EPOCH};
 
         struct TemporaryDirectory(PathBuf);
@@ -406,8 +422,7 @@ mod tests {
             "printf '%s\\n' \"-L$CHPL_RUNTIME_LIB -lchpl ",
             "-L$CHPL_RUNTIME_INCL -L$CHPL_THIRD_PARTY -L$CHPL_HOME\"\n",
         );
-        std::fs::write(&helper, script).unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        install_script(&helper, script);
         assert_eq!(
             compiler_runtime_flags(&layout).unwrap(),
             vec![
@@ -423,7 +438,7 @@ mod tests {
             "#!/bin/sh\nprintf '%s\\n' '-L/valid-looking -lchpl'; exit 2\n",
             "#!/bin/sh\nexit 0\n",
         ] {
-            std::fs::write(&helper, failed_script).unwrap();
+            install_script(&helper, failed_script);
             assert!(compiler_runtime_flags(&layout).is_err());
         }
         std::fs::remove_file(&helper).unwrap();
