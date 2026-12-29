@@ -3,13 +3,13 @@
 # This workflow is managed by gh actions-lock.
 # This workflow is managed by gh actions-lock.
 # This workflow is managed by gh actions-lock.
-name: GitHub Pages (Ddraig SSG)
+name: GitHub Pages
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
-# The build job compiles and runs another repository's code, so it gets no
-# write token: only deploy may publish.
+# The site is one static page plus the playground, copied as they are. Only
+# deploy may publish.
 permissions:
   contents: read
 concurrency:
@@ -19,26 +19,29 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    container:
-      image: ghcr.io/stefan-hoeck/idris2-pack@sha256:f0758996a931fb35d9ecb1de273c4d59dabe2a09b433afc7e357f65a08b7e1ff
     steps:
       - name: Checkout Site
         uses: actions/checkout@v7.0.1
-      - name: Checkout Ddraig SSG
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: hyperpolymath/ddraig-ssg
-          ref: 6781191131583d94a5e86d640c1d9e3af84cf280 # main 2026-12-24
-          path: .ddraig-ssg
-      - name: Compile Ddraig
-        working-directory: .ddraig-ssg
-        run: idris2 Ddraig.idr -o ddraig
-      - name: Build site
-        run: ./.ddraig-ssg/build/exec/ddraig build site _site https://nesy-prover.dev
-      - name: Add playground
+      - name: Assemble site
         run: |
+          set -euo pipefail
           mkdir -p _site/playground
+          cp site/index.html site/style.css _site/
           cp echidna-playground/index.html echidna-playground/styles.css _site/playground/
+      - name: Check site
+        run: |
+          set -euo pipefail
+          for f in index.html style.css playground/index.html playground/styles.css; do
+            test -s "_site/$f" || { echo "::error::_site/$f is missing or empty"; exit 1; }
+          done
+          page=_site/index.html
+          grep -q '<html lang="en">' "$page" || { echo "::error::$page has no language"; exit 1; }
+          grep -q '<title>.' "$page" || { echo "::error::$page has no title"; exit 1; }
+          [ "$(grep -o '<h1[ >]' "$page" | wc -l)" -eq 1 ] || { echo "::error::$page needs exactly one h1"; exit 1; }
+          links=$(grep -o 'href="[^"]*"' "$page" | cut -d'"' -f2 | grep -v '^https://')
+          for l in $links; do
+            test -f "_site/$l" || { echo "::error::$page links to $l, which is not in the site"; exit 1; }
+          done
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5.0.1
         with:

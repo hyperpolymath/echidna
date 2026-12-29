@@ -12,7 +12,7 @@ keep the two in step.
 |===
 |Surface |Host |Built by |Source
 |`+nesy-prover.dev+` — website |*Cloudflare Pages*
-|`+.github/workflows/pages.yml+` (Ddraig SSG) |link:../site[`+site/+`] +
+|`+.github/workflows/pages.yml+` (static copy) |link:../site[`+site/+`] +
 link:../echidna-playground[`+echidna-playground/+`]
 
 |`+api.nesy-prover.dev+` — HTTP API |*Hetzner*, rootless podman behind
@@ -27,37 +27,20 @@ DNS for the zone is on Cloudflare.
 
 === Website
 
-Content lives in link:../site[`+site/+`] as Markdown and is rendered by
-*Ddraig SSG* (an Idris2 static site generator) inside `+pages.yml+`. The
-playground is copied in as static assets afterwards.
+The site is one static page, `+site/index.html+` with `+site/style.css+`,
+plus the playground. `+pages.yml+` copies them into `+_site+` with `+cp+`;
+there is no site generator. The AsciiDoc pages under `+site/docs/+` are not
+published: the landing page links to them on GitHub.
 
-Two properties of the generator matter when editing:
-
-* It *hard-fails the build* on any accessibility violation — more than
-one `+<h1>+` per page, a skipped heading level, or a missing `+alt+`. A
-page that fails prints `+[a11y FAIL]+` and the workflow exits non-zero.
-Every page must print `+[a11y ok]+`.
-* Its internal `+copyTree+` is *text-only and corrupts binary files*.
-Anything binary must be copied with `+cp+` in the workflow, never placed
-where the SSG will walk it. This is why the playground has its own copy
-step.
-
-Build it locally exactly as CI does:
-
-[source,bash]
-----
-ddraig build site _site https://nesy-prover.dev
-----
-
-Links between pages are authored with `+.html+` extensions, because the
-SSG renders `+foo.md+` to `+foo.html+` at the same path and does not
-rewrite link targets.
+Before upload the workflow fails if a file is missing or empty, if the
+landing page lacks a language or title, does not have exactly one `+<h1>+`,
+or has a relative link to a file that is not in the site. That is not a full
+accessibility audit.
 
 ==== Publishing target
 
-The apex is served by *Cloudflare Pages*. The build must stay in GitHub
-Actions because it requires Idris2, which managed build images do not
-provide; CI produces `+_site+` and publishes that directory.
+The apex is served by *Cloudflare Pages*. CI produces `+_site+` and
+publishes that directory.
 
 ____
 *Current state:* the content is merged and `+pages.yml+` is enabled, but
