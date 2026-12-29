@@ -18,23 +18,15 @@ provider = "cloudflare"
 hostname = "nesy-prover.dev"
 host = "cloudflare-pages"
 built-by = ".github/workflows/pages.yml"
-generator = "ddraig-ssg"
-generator-language = "idris2"
+generator = "none"
 content-root = "site/"
 extra-assets = "echidna-playground/"
 output-dir = "_site"
 status = "content-merged-not-live"
-# The build must remain in GitHub Actions: it requires Idris2, which managed
-# build images do not provide. CI produces _site and publishes that directory.
-build-must-stay-in-ci = true
 
 [surfaces.website.constraints]
-# The SSG hard-fails the build on any accessibility violation.
-a11y-gate = "hard-fail"
-a11y-rules = ["exactly-one-h1-per-page", "no-skipped-heading-levels", "alt-required"]
-# Its copyTree is text-only and corrupts binaries; binary assets need `cp`.
-copytree-is-text-only = true
-link-extension = "html"
+# Checked by pages.yml before upload; not a full accessibility audit.
+checks = ["files-present", "lang", "title", "exactly-one-h1", "local-links-resolve"]
 
 [surfaces.api]
 hostname = "api.nesy-prover.dev"
