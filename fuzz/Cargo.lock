@@ -619,6 +619,7 @@ dependencies = [
 name = "echidna-fuzz"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "arbitrary",
  "echidna",
  "libfuzzer-sys",

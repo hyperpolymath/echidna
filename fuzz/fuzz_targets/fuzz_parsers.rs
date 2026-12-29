@@ -15,13 +15,16 @@ use std::sync::LazyLock;
 use strum::IntoEnumIterator;
 use tokio::runtime::{Builder, Runtime};
 
-static BACKENDS: LazyLock<Vec<Box<dyn ProverBackend>>> = LazyLock::new(|| {
-    ProverKind::iter()
-        .map(|kind| ProverFactory::create(kind, ProverConfig::default()).unwrap())
-        .collect()
+/// Every prover, and the runtime their parsers run on.
+struct Provers(Vec<Box<dyn ProverBackend>>, Runtime);
+
+static PROVERS: LazyLock<anyhow::Result<Provers>> = LazyLock::new(|| {
+    let backends = ProverKind::iter()
+        .map(|kind| ProverFactory::create(kind, ProverConfig::default()))
+        .collect::<anyhow::Result<_>>()?;
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    Ok(Provers(backends, runtime))
 });
-static RUNTIME: LazyLock<Runtime> =
-    LazyLock::new(|| Builder::new_current_thread().enable_all().build().unwrap());
 
 fuzz_target!(|data: &[u8]| -> Corpus {
     let Some((&prover, text)) = data.split_first() else {
@@ -30,13 +33,18 @@ fuzz_target!(|data: &[u8]| -> Corpus {
     let Ok(text) = std::str::from_utf8(text) else {
         return Corpus::Reject;
     };
-    let backend = &BACKENDS[prover as usize % BACKENDS.len()];
-    if let Ok(state) = RUNTIME.block_on(backend.parse_string(text)) {
-        serde_json::to_string(&state).expect("a parsed state serialises");
+    let Provers(backends, runtime) = match &*PROVERS {
+        Ok(provers) => provers,
+        Err(error) => panic!("a prover cannot be created: {error}"),
+    };
+    let backend = &backends[prover as usize % backends.len()];
+    if let Ok(state) = runtime.block_on(backend.parse_string(text)) {
+        let json = serde_json::to_string(&state);
+        assert!(json.is_ok(), "a parsed state does not serialise: {json:?}");
         for goal in &state.goals {
             let _ = goal.target.to_string();
         }
-        let _ = RUNTIME.block_on(backend.export(&state));
+        let _ = runtime.block_on(backend.export(&state));
     }
     Corpus::Keep
 });
