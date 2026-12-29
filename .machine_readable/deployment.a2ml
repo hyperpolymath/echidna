@@ -23,7 +23,6 @@ extra-assets = "echidna-playground/"
 output-dir = "_site"
 status = "content-merged-not-live"
 
-
 [surfaces.api]
 hostname = "api.nesy-prover.dev"
 host = "hetzner"
