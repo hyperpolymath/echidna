@@ -8,6 +8,27 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — copies of the prover list that disagreed, 2026-12-28
+
+* The GraphQL server ran another prover than the one that was asked for, for some
+sixty provers: its own table of FFI codes had drifted from the real one. The
+three API servers no longer have such tables and use the one in `+ffi+`.
+* The REST server called every prover it has no name for `+vampire+`, and the gRPC
+server listed them as unspecified. Both now leave them out of the list, and
+`+GET /api/v1/provers/{kind}+` answers 404 for them.
+* `+--prover MizAR+` ran Mizar, and `+UppaalStratego+` was not a known name. The
+name of a prover, as it is printed, now selects that prover.
+* `+/api/search+` accepts every prover name, not twelve.
+* `+echidna_version()+` and the three API servers report the version of the
+release; they said 1.6.0 and 0.1.0.
+* In the interactive session, `+:verify+` checked a re-exported proof instead of
+the loaded file when a tactic had been applied to an earlier one.
+* An exported Z3 or CVC5 script no longer asks for a model after `+unsat+`, which
+the solver reports as an error, so an exported proof could not be verified.
+* `+EchidnaABI.ProverCode+` proves that the 141 prover codes are distinct. It
+replaces a proof about an old list of 107. `+tests/drift_test.rs+` compares every
+copy of the prover, status, term and tactic codes.
+
 ==== Fixed — a sandbox that was not one, 2026-12-28
 
 * `+--sandbox bwrap+` and `+--sandbox podman+` were accepted and ignored: the

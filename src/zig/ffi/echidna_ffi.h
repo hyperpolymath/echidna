@@ -39,7 +39,7 @@ typedef void* EchidnaProofStateHandle;
 /** Opaque handle to a term */
 typedef void* EchidnaTermHandle;
 
-/** Prover kind enumeration */
+/** Prover kind enumeration: the first thirteen codes, checked by tests/drift_test.rs */
 typedef enum {
     ECHIDNA_PROVER_AGDA = 0,
     ECHIDNA_PROVER_COQ = 1,

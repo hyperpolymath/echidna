@@ -979,7 +979,7 @@ pub extern "C" fn echidna_init() -> c_int {
     }
 }
 
-/// Create a prover backend by kind (0-48). Returns handle > 0 on success, negative on error.
+/// Create a prover backend by kind (the codes of [`kind_from_u8`]). Returns handle > 0 on success, negative on error.
 #[no_mangle]
 pub extern "C" fn echidna_create_prover(kind: u8) -> c_int {
     let prover_kind = match kind_from_u8(kind) {
@@ -1162,7 +1162,7 @@ pub extern "C" fn echidna_last_error() -> *const u8 {
 /// Get ECHIDNA version string.
 #[no_mangle]
 pub extern "C" fn echidna_version() -> *const u8 {
-    c"1.6.0".as_ptr().cast()
+    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr()
 }
 
 /// Map ProverKind to u8 for FFI (reverse of kind_from_u8)
@@ -1431,137 +1431,8 @@ mod tests {
 
     #[test]
     fn test_kind_roundtrip_all() {
-        // Verify that kind_to_u8 and kind_from_u8 are inverses for every
-        // registered prover — the 49 classic backends plus the 40 HP
-        // ecosystem TypeDiscipline variants (codes 49–88).
-        let all_kinds = [
-            // Classic backends (0–48).
-            ProverKind::Agda,
-            ProverKind::Coq,
-            ProverKind::Lean,
-            ProverKind::Isabelle,
-            ProverKind::Z3,
-            ProverKind::CVC5,
-            ProverKind::Metamath,
-            ProverKind::HOLLight,
-            ProverKind::Mizar,
-            ProverKind::PVS,
-            ProverKind::ACL2,
-            ProverKind::HOL4,
-            ProverKind::Idris2,
-            ProverKind::Vampire,
-            ProverKind::EProver,
-            ProverKind::SPASS,
-            ProverKind::AltErgo,
-            ProverKind::FStar,
-            ProverKind::Dafny,
-            ProverKind::Why3,
-            ProverKind::TLAPS,
-            ProverKind::Twelf,
-            ProverKind::Nuprl,
-            ProverKind::Minlog,
-            ProverKind::Imandra,
-            ProverKind::GLPK,
-            ProverKind::SCIP,
-            ProverKind::MiniZinc,
-            ProverKind::Chuffed,
-            ProverKind::ORTools,
-            ProverKind::TypedWasm,
-            ProverKind::SPIN,
-            ProverKind::CBMC,
-            ProverKind::SeaHorn,
-            ProverKind::CaDiCaL,
-            ProverKind::Kissat,
-            ProverKind::MiniSat,
-            ProverKind::NuSMV,
-            ProverKind::TLC,
-            ProverKind::Alloy,
-            ProverKind::Prism,
-            ProverKind::UPPAAL,
-            ProverKind::FramaC,
-            ProverKind::Viper,
-            ProverKind::Tamarin,
-            ProverKind::ProVerif,
-            ProverKind::KeY,
-            ProverKind::DReal,
-            ProverKind::ABC,
-            // HP ecosystem: original 12 (49–60).
-            ProverKind::TypeLL,
-            ProverKind::KatagoriaVerifier,
-            ProverKind::TropicalTypeChecker,
-            ProverKind::ChoreographicTypeChecker,
-            ProverKind::EpistemicTypeChecker,
-            ProverKind::EchoTypeChecker,
-            ProverKind::SessionTypeChecker,
-            ProverKind::ModalTypeChecker,
-            ProverKind::QTTTypeChecker,
-            ProverKind::EffectRowTypeChecker,
-            ProverKind::DependentTypeChecker,
-            ProverKind::RefinementTypeChecker,
-            // HP ecosystem: TypeDiscipline transition (61–88).
-            ProverKind::OrdinaryTypeChecker,
-            ProverKind::PhantomTypeChecker,
-            ProverKind::PolymorphicTypeChecker,
-            ProverKind::ExistentialTypeChecker,
-            ProverKind::HigherKindedTypeChecker,
-            ProverKind::RowTypeChecker,
-            ProverKind::SubtypingTypeChecker,
-            ProverKind::IntersectionTypeChecker,
-            ProverKind::UnionTypeChecker,
-            ProverKind::GradualTypeChecker,
-            ProverKind::HoareTypeChecker,
-            ProverKind::IndexedTypeChecker,
-            ProverKind::LinearTypeChecker,
-            ProverKind::AffineTypeChecker,
-            ProverKind::RelevantTypeChecker,
-            ProverKind::OrderedTypeChecker,
-            ProverKind::UniquenessTypeChecker,
-            ProverKind::ImmutableTypeChecker,
-            ProverKind::CapabilityTypeChecker,
-            ProverKind::BunchedTypeChecker,
-            ProverKind::TemporalTypeChecker,
-            ProverKind::ProvabilityTypeChecker,
-            ProverKind::ImpureTypeChecker,
-            ProverKind::CoeffectTypeChecker,
-            ProverKind::ProbabilisticTypeChecker,
-            ProverKind::DyadicTypeChecker,
-            ProverKind::HomotopyTypeChecker,
-            ProverKind::CubicalTypeChecker,
-            // Nominal-logic / HOAS family.
-            ProverKind::NominalTypeChecker,
-            ProverKind::Abella,
-            // Classical sibling provers (post-HP-band).
-            ProverKind::Lean3,
-            // Phase 4 acquisition batch (2026-04-18).
-            ProverKind::Dedukti,
-            ProverKind::Cameleer,
-            ProverKind::ACL2s,
-            ProverKind::IsabelleZF,
-            ProverKind::Boogie,
-            // Phase 4 "variety" batch (2026-04-18).
-            ProverKind::Naproche,
-            ProverKind::Matita,
-            ProverKind::Arend,
-            ProverKind::Athena,
-            ProverKind::LambdaProlog,
-            ProverKind::Mercury,
-            ProverKind::Nitpick,
-            ProverKind::Nunchaku,
-        ];
-        assert_eq!(
-            all_kinds.len(),
-            105,
-            "expected 105 total ProverKind variants"
-        );
-        for kind in &all_kinds {
-            let u8_val = kind_to_u8(*kind);
-            let roundtripped = kind_from_u8(u8_val)
-                .unwrap_or_else(|| panic!("kind_from_u8({u8_val}) returned None for {kind:?}"));
-            assert_eq!(
-                *kind, roundtripped,
-                "Roundtrip failed for {:?} -> {} -> {:?}",
-                kind, u8_val, roundtripped
-            );
+        for kind in <ProverKind as strum::IntoEnumIterator>::iter() {
+            assert_eq!(kind_from_u8(kind_to_u8(kind)), Some(kind));
         }
     }
 
@@ -1602,6 +1473,6 @@ mod tests {
         assert!(!version.is_null());
         // SAFETY: echidna_version returns a static string.
         let version_str = unsafe { std::ffi::CStr::from_ptr(version as *const i8) };
-        assert_eq!(version_str.to_str().unwrap(), "1.6.0");
+        assert_eq!(version_str.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
     }
 }

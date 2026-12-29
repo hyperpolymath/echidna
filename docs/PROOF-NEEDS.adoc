@@ -73,8 +73,8 @@ ConfidenceLattice.lean left untouched.*
 compatibility; linear logic ↛ first-order ATP |I2
 
 |E6 ProverKind discriminant injectivity
-|`+verification/proofs/idris2/ProverKindInjectivity.idr+` |105 variants,
-no collisions in kind_to_u8 |I2
+|`+src/abi/EchidnaABI/ProverCode.idr+` |All 141 codes of `+kind_to_u8+`, no
+collisions; `+tests/drift_test.rs+` holds the table to the Rust one |I2
 
 |E7 GNN embedding faithfulness |`+src/abi/EchidnaABI/Gnn.idr+`
 |Structural properties, feature bounds, score normalisation |I2
@@ -252,13 +252,13 @@ the EQUIV-shape data instantiated at the wire-encoding map. Losslessness
 is concrete-prover (Idris2 over wire `+SExpr+`); echo-types’ is abstract
 (Agda, K-free). Same content, different stratum.
 
-|`+kind_to_u8_injective+`
-(`+verification/proofs/idris2/ProverKindInjectivity.idr+`, E6)
+|`+backendToU8Injective+`
+(`+src/abi/EchidnaABI/ProverCode.idr+`, E6)
 |`+inj-fibre-proj-unique+` (INJ case re-export from
 `+EchoImageFactorization+` in `+proofs/agda/EchoLossTaxonomy.agda+`)
 |Injectivity of the discriminant map IS the INJ-case
-projection-uniqueness statement at the concrete domain `+ProverKind+`
-(105 variants) → `+Nat+`. Echidna does the concrete case split (no
+projection-uniqueness statement at the concrete domain `+Backend+`
+(141 variants) → `+Bits8+`. Echidna does the concrete case split (no
 `+believe_me+`); echo-types names + classifies the shape.
 |===
 

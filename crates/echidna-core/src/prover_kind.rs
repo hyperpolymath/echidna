@@ -378,6 +378,10 @@ impl std::str::FromStr for ProverKind {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
+        // Mizar and MizAR differ in case only, which is ignored below.
+        if s == "MizAR" {
+            return Ok(ProverKind::MizAR);
+        }
         match s.to_lowercase().as_str() {
             "agda" => Ok(ProverKind::Agda),
             "coq" => Ok(ProverKind::Coq),
@@ -566,7 +570,7 @@ impl std::str::FromStr for ProverKind {
             "opensmt" | "open-smt" => Ok(ProverKind::OpenSmt),
             "smtrat" | "smt-rat" => Ok(ProverKind::SmtRat),
             "rocq" | "rocq-compile" => Ok(ProverKind::Rocq),
-            "uppaal-stratego" | "stratego" => Ok(ProverKind::UppaalStratego),
+            "uppaalstratego" | "uppaal-stratego" | "stratego" => Ok(ProverKind::UppaalStratego),
             "mizar-ar" | "mizatp" | "mizar-atp" => Ok(ProverKind::MizAR),
             _ => Err(anyhow::anyhow!("Unknown prover: {}", s)),
         }
@@ -598,7 +602,9 @@ impl ProverKind {
         ]
     }
 
-    /// All provers including extended coverage
+    /// The provers that are offered in listings. This is not every variant: the
+    /// type-discipline kinds and the placeholder backends are left out
+    /// (docs/PROVER_COUNT.adoc). `ProverKind::iter()` gives them all.
     pub fn all() -> Vec<ProverKind> {
         let mut provers = Self::all_core();
         provers.extend_from_slice(&[

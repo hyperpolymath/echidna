@@ -104,7 +104,6 @@ impl ProverBackend for FfiProverBackend {
 /// Helper trait to convert between GraphQL and core types
 pub trait ProverKindExt {
     fn from_core(kind: CoreProverKind) -> Self;
-    #[allow(dead_code)]
     fn to_core(&self) -> CoreProverKind;
 }
 

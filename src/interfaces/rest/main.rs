@@ -43,7 +43,7 @@ pub struct AppState {
 /// A proof session
 pub struct ProofSession {
     pub id: String,
-    pub prover_kind: echidna::ProverKind,
+    pub prover_kind: ProverKind,
     pub prover: Box<dyn ProverBackend>,
     pub state: Option<ProofState>,
     pub goal: String,

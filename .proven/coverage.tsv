@@ -1,20 +1,23 @@
 # SPDX-License-Identifier: MPL-2.0
-# Checked by scripts/ci/check-proven-coverage.sh. Every listed ID must be covered.
+# Checked by scripts/ci/check-proven-coverage.sh. Every listed ID must be covered
+# by a file of this repository.
 # id	status	language	ref
 UT	covered	rust	src/rust/dispatch.rs
 UT	covered	rust	tests/sanity_suite.rs
 P2P	covered	rust	tests/p2p_property_tests.rs
 SMK	covered	rust	tests/proven_smoke.rs
 BLD	covered	rust	tests/proven_build.rs
-E2E	planned	-	s2 echidna sweep 2 (rest of CRG C)
-EXE	planned	-	s2 echidna sweep 2 (rest of CRG C)
-REF	planned	-	s2 echidna sweep 2 (rest of CRG C)
-LCY	planned	-	s2 echidna sweep 2 (rest of CRG C)
-REG	planned	-	s2 echidna sweep 2 (rest of CRG C)
-CTR	planned	-	s2 echidna sweep 2 (rest of CRG C)
-PRF	planned	-	s2 echidna sweep 2 (rest of CRG C)
-TSF	planned	-	s2 echidna sweep 2 (rest of CRG C)
-CDF	planned	-	s2 echidna sweep 2 (rest of CRG C)
+E2E	covered	rust	tests/live_service_regressions.rs
+EXE	covered	rust	tests/repl_verify_test.rs
+REF	covered	rust	tests/reflexive_test.rs
+LCY	covered	rust	tests/interrupt_test.rs
+REG	covered	rust	tests/live_service_regressions.rs
+REG	covered	rust	tests/arbitration_regression_test.rs
+CTR	planned	-	s2 the Must and Trust contracts are not run by any gate, and several fail as written
+PRF	covered	idris2	.github/workflows/idris2-abi-ci.yml
+PRF	covered	agda	.github/workflows/agda-meta-checker.yml
+TSF	covered	idris2	scripts/abi-fixtures.sh
+CDF	covered	rust	tests/drift_test.rs
 PBT	planned	-	s3 echidna sweep 3 (B grade)
 MUT	planned	-	s3 echidna sweep 3 (B grade)
 FUZ	planned	-	s3 echidna sweep 3 (B grade)

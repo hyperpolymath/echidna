@@ -535,11 +535,6 @@ impl ProverBackend for Z3Backend {
         }
 
         output.push_str("(check-sat)\n");
-        // A proved claim has no model, and Z3 reports asking for one as an
-        // error.
-        if state.metadata.contains_key("z3_source") {
-            output.push_str("(get-model)\n");
-        }
 
         Ok(output)
     }

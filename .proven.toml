@@ -77,16 +77,16 @@ p2p = "enforced"
 build = "enforced"
 smoke = "enforced"
 proof-regression = "enforced"
-e2e = { planned = "2027-01-31" }
-reflexive = { planned = "2027-01-31" }
+e2e = "enforced"
+reflexive = "enforced"
 regression = "enforced"
-drift = { planned = "2027-02-28" }
+drift = "enforced"
 contract = { planned = "2027-02-28" }
-lifecycle = { planned = "2027-02-28" }
+lifecycle = "enforced"
 property = "enforced"
 mutation = { planned = "2027-03-31" }
 fuzz = "enforced"
 compatibility = { planned = "2027-03-31" }
-type-safe = { planned = "2027-03-31" }
-execution-runtime = { na = "batch prover orchestration; no interpreter/VM runtime surface" }
+type-safe = "enforced"
+execution-runtime = "enforced" # the REPL is an interpreter
 chaos = { planned = "2027-03-31" }

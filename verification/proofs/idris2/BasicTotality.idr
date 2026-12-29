@@ -2,8 +2,8 @@
 -- BasicTotality.idr — small, correct totality proofs that compile
 -- cleanly under `idris2 --source-dir . --check`. Exists to populate
 -- the totality obligation_class alongside DispatchCorrectness.idr
--- while the larger generated proofs (AxiomCompleteness, DispatchOrdering,
--- ProverKindInjectivity) are being repaired.
+-- while the larger generated proofs (AxiomCompleteness, DispatchOrdering)
+-- are being repaired.
 
 module BasicTotality
 

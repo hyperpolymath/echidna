@@ -259,21 +259,8 @@ pub async fn start_server(port: u16, host: String, enable_cors: bool) -> Result<
 
 /// Parse prover kind from string
 fn parse_prover_kind(s: &str) -> Result<ProverKind, AppError> {
-    match s.to_lowercase().as_str() {
-        "agda" => Ok(ProverKind::Agda),
-        "coq" => Ok(ProverKind::Coq),
-        "lean" => Ok(ProverKind::Lean),
-        "isabelle" => Ok(ProverKind::Isabelle),
-        "z3" => Ok(ProverKind::Z3),
-        "cvc5" => Ok(ProverKind::CVC5),
-        "metamath" => Ok(ProverKind::Metamath),
-        "hollight" => Ok(ProverKind::HOLLight),
-        "mizar" => Ok(ProverKind::Mizar),
-        "pvs" => Ok(ProverKind::PVS),
-        "acl2" => Ok(ProverKind::ACL2),
-        "hol4" => Ok(ProverKind::HOL4),
-        _ => Err(AppError::BadRequest(format!("Unknown prover: {}", s))),
-    }
+    s.parse()
+        .map_err(|_| AppError::BadRequest(format!("Unknown prover: {}", s)))
 }
 
 /// Parse tactic from JSON string (simplified)

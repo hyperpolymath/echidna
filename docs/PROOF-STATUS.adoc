@@ -421,7 +421,12 @@ unused type; `+BasicTotality+` is filler by its own header;
 exist in Rust (the real `+clamp_trust+` is a three-argument range clamp);
 `+ProverKindInjectivity+` encodes 79 of 107 variants differently from
 `+src/rust/ffi/mod.rs+`, so it is about a different function. Retire or
-re-title them; do not count them as evidence.
+re-title them; do not count them as evidence. *2026-12-28:*
+`+ProverKindInjectivity+` is deleted. `+EchidnaABI.ProverCode+` in the ABI
+package proves that no two of the 141 codes of `+kind_to_u8+` collide, and
+`+tests/drift_test.rs+` fails when its table and the Rust one differ. That test
+is a comparison of the two texts, not a proof about the Rust. The first run of
+the ABI job on `+main+` with this module is its receipt; there is none yet.
 
 |===
 

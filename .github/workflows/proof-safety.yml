@@ -34,4 +34,4 @@ jobs:
           command -v z3
           command -v cvc5
       - name: Require accepted and rejected proofs through the live service
-        run: cargo test --locked --features live-provers --test live_service_regressions -- --nocapture
+        run: cargo test --locked --features live-provers --test live_service_regressions --test repl_verify_test -- --nocapture

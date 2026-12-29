@@ -5,7 +5,7 @@
 -- These modules formalise properties of ECHIDNA's verification pipeline
 -- (axiom completeness/policy ordering, trust-kernel monotonicity, dispatch
 -- correctness/ordering, clamp bounds, proof-state serialisation round-trips,
--- prover-kind injectivity, trust-level soundness).
+-- trust-level soundness).
 --
 -- Type-check the whole corpus:  idris2 --typecheck echidna-verif-proofs.ipkg
 --
@@ -27,5 +27,4 @@ modules = AxiomCompleteness
         , DispatchOrdering
         , NatLte
         , ProofStateSerialisation
-        , ProverKindInjectivity
         , TrustLevelSoundness

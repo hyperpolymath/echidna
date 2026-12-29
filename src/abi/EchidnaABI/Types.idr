@@ -45,11 +45,11 @@ CSize WASM = Bits32
 CSize _    = Bits64
 
 --------------------------------------------------------------------------------
--- ProverKind (30 variants across 8 tiers)
+-- ProverKind (the 30 backends that have a tier, a category and a logic here)
 --------------------------------------------------------------------------------
 
-||| All 30 supported theorem prover backends.
-||| Matches src/rust/provers/mod.rs ProverKind enum exactly.
+||| The first thirty backends of the Rust ProverKind enum, which has more.
+||| EchidnaABI.ProverCode lists all of them and proves their codes distinct.
 public export
 data ProverKind
   -- Tier 1: Original + SMT solvers
@@ -72,8 +72,8 @@ data ProverKind
   | GLPK | SCIP | MiniZinc | Chuffed | ORTools
 
 ||| Convert ProverKind to its C-compatible u8 discriminant.
-||| Matches the kind_from_u8 mapping in src/rust/ffi/mod.rs, extended
-||| for the full 30 provers.
+||| Matches the kind_from_u8 mapping in src/rust/ffi/mod.rs, as
+||| tests/drift_test.rs checks.
 public export
 proverKindToU8 : ProverKind -> Bits8
 proverKindToU8 Agda     = 0
@@ -272,7 +272,6 @@ data FfiStatus
   | FfiErrorOutOfMemory
   | FfiErrorTimeout
   | FfiErrorNotImplemented
-  | FfiErrorNotInitialized
   | FfiErrorUnknown
 
 ||| Convert FfiStatus to its C-compatible i32 value.
@@ -289,7 +288,6 @@ ffiStatusToI32 FfiErrorVerificationFailure = -6
 ffiStatusToI32 FfiErrorOutOfMemory        = -7
 ffiStatusToI32 FfiErrorTimeout            = -8
 ffiStatusToI32 FfiErrorNotImplemented     = -9
-ffiStatusToI32 FfiErrorNotInitialized     = -10
 ffiStatusToI32 FfiErrorUnknown            = -99
 
 ||| Parse an i32 back to FfiStatus
@@ -305,7 +303,6 @@ ffiStatusFromI32 (-6) = Just FfiErrorVerificationFailure
 ffiStatusFromI32 (-7) = Just FfiErrorOutOfMemory
 ffiStatusFromI32 (-8) = Just FfiErrorTimeout
 ffiStatusFromI32 (-9) = Just FfiErrorNotImplemented
-ffiStatusFromI32 (-10) = Just FfiErrorNotInitialized
 ffiStatusFromI32 (-99) = Just FfiErrorUnknown
 ffiStatusFromI32 _    = Nothing
 

@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MPL-2.0
 -- Copyright (c) 2026 Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>
+-- refused: Mismatch between: True and False.
 
 ||| Reject fixture: a synonym collision (two kernel translations of
 ||| different terms) must not type-check as Sound. Identical to

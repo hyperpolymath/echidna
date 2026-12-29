@@ -423,8 +423,8 @@ fn aspect_trust_computation_deterministic() {
 /// If this fails, a new backend was added without updating the all() method.
 #[test]
 fn aspect_prover_kind_all_count() {
+    // `all()` is the listed provers, not every variant (docs/PROVER_COUNT.adoc).
     let kinds = ProverKind::all();
-    // The manifest and CLAUDE.md both state 48 prover backends
     assert!(
         kinds.len() >= 30,
         "Expected at least 30 ProverKind variants, got {}",

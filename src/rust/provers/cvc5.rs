@@ -603,9 +603,6 @@ impl ProverBackend for CVC5Backend {
             output.push_str(&format!("(assert (not {goals}))\n"));
         }
         output.push_str("\n(check-sat)\n");
-        if self.config.produce_models && state.metadata.contains_key("cvc5_source") {
-            output.push_str("(get-model)\n");
-        }
         output.push_str("(exit)\n");
         Ok(output)
     }
