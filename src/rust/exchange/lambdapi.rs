@@ -122,16 +122,16 @@ impl LambdapiExchange {
             rules: vec![],
         };
 
-        for raw_stmt in split_statements(content) {
+        for raw_stmt in split_statements(content)? {
             let stmt = raw_stmt.trim();
             if stmt.is_empty() {
                 continue;
             }
-            if let Some(rest) = stmt.strip_prefix("require open ") {
-                module.requires.push(rest.trim().to_string());
-                module.opens.push(rest.trim().to_string());
-            } else if let Some(rest) = stmt.strip_prefix("require ") {
-                module.requires.push(rest.trim().to_string());
+            if let Some(rest) = stmt.strip_prefix("require ") {
+                let rest = rest.trim();
+                let opened = rest.strip_prefix("open ").map(str::trim);
+                module.requires.push(opened.unwrap_or(rest).to_string());
+                module.opens.extend(opened.map(str::to_string));
             } else if let Some(rest) = stmt.strip_prefix("open ") {
                 module.opens.push(rest.trim().to_string());
             } else if let Some(rest) = stmt.strip_prefix("rule ") {
@@ -246,7 +246,7 @@ impl LambdapiExchange {
     /// definitions in the output.
     pub fn translate_to_dedukti(lp: &str) -> Result<String, ExchangeError> {
         let mut out = String::new();
-        for stmt in split_statements(lp) {
+        for stmt in split_statements(lp)? {
             let trimmed = stmt.trim();
             if trimmed.is_empty() {
                 continue;
@@ -287,36 +287,46 @@ impl LambdapiExchange {
     }
 }
 
-/// Split a Lambdapi source file on `;` at depth 0.
-fn split_statements(s: &str) -> Vec<String> {
+/// Split a Lambdapi source file on `;` at depth 0, without its comments.
+fn split_statements(s: &str) -> Result<Vec<String>, ExchangeError> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut buf = String::new();
-    for c in s.chars() {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
-            '(' | '[' => {
-                depth += 1;
-                buf.push(c);
+            '/' if chars.next_if_eq(&'/').is_some() => {
+                while chars.next_if(|&c| c != '\n').is_some() {}
+                buf.push(' ');
+                continue;
             },
-            ')' | ']' => {
-                depth -= 1;
-                buf.push(c);
-            },
-            ';' if depth == 0 => {
-                let t = buf.trim().to_string();
-                if !t.is_empty() {
-                    out.push(t);
+            '/' if chars.next_if_eq(&'*').is_some() => {
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if (last, c) == ('*', '/') {
+                        break;
+                    }
+                    last = c;
                 }
-                buf.clear();
+                buf.push(' ');
+                continue;
             },
-            _ => buf.push(c),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ';' if depth == 0 => {
+                out.push(std::mem::take(&mut buf));
+                continue;
+            },
+            _ => {},
         }
+        buf.push(c);
     }
-    let tail = buf.trim().to_string();
-    if !tail.is_empty() {
-        out.push(tail);
+    if depth != 0 {
+        return Err(ExchangeError::ParseError("unbalanced brackets".into()));
     }
-    out
+    out.push(buf);
+    out.retain(|statement| !statement.trim().is_empty());
+    Ok(out)
 }
 
 fn parse_symbol(stmt: &str) -> Result<LambdapiSymbol, ExchangeError> {
@@ -361,6 +371,11 @@ fn parse_symbol(stmt: &str) -> Result<LambdapiSymbol, ExchangeError> {
         },
         None => (after_name, None),
     };
+    if name.is_empty() || type_expr.is_empty() || body.as_deref() == Some("") {
+        return Err(ExchangeError::ParseError(format!(
+            "incomplete symbol: {stmt}"
+        )));
+    }
     Ok(LambdapiSymbol {
         name,
         kind,
@@ -371,9 +386,9 @@ fn parse_symbol(stmt: &str) -> Result<LambdapiSymbol, ExchangeError> {
 
 fn parse_rule(stmt: &str) -> Result<LambdapiRule, ExchangeError> {
     let parts: Vec<&str> = stmt.splitn(2, '↪').collect();
-    if parts.len() != 2 {
+    if parts.len() != 2 || parts.iter().any(|side| side.trim().is_empty()) {
         return Err(ExchangeError::ParseError(format!(
-            "rule missing '↪': {}",
+            "rule without '↪' and two sides: {}",
             stmt
         )));
     }

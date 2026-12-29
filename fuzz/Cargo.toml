@@ -10,16 +10,26 @@ edition = "2021"
 cargo-fuzz = true
 
 [dependencies]
+anyhow = "1"
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 serde_json = "1"
+strum = "0.28"
+tokio = { version = "1", features = ["rt", "io-util", "net", "time"] }
 
 [dependencies.echidna]
 path = ".."
 
 [[bin]]
-name = "fuzz_input"
-path = "fuzz_targets/fuzz_input.rs"
+name = "fuzz_parsers"
+path = "fuzz_targets/fuzz_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_exchange"
+path = "fuzz_targets/fuzz_exchange.rs"
 test = false
 doc = false
 bench = false

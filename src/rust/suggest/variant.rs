@@ -104,23 +104,11 @@ fn replace_word_first(text: &str, word: &str, replacement: &str) -> String {
 
 /// Find the start position of the first whole-word occurrence of `word` in `text`.
 fn find_word_boundary(text: &str, word: &str) -> Option<usize> {
-    let mut start = 0;
-    while start + word.len() <= text.len() {
-        if let Some(pos) = text[start..].find(word) {
-            let abs_pos = start + pos;
-            let before_ok = abs_pos == 0 || !is_ident_char(text.as_bytes()[abs_pos - 1] as char);
-            let after_pos = abs_pos + word.len();
-            let after_ok =
-                after_pos >= text.len() || !is_ident_char(text.as_bytes()[after_pos] as char);
-            if before_ok && after_ok {
-                return Some(abs_pos);
-            }
-            start = abs_pos + 1;
-        } else {
-            break;
-        }
-    }
-    None
+    text.match_indices(word).map(|(at, _)| at).find(|&at| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !before.is_some_and(is_ident_char) && !after.is_some_and(is_ident_char)
+    })
 }
 
 fn is_ident_char(c: char) -> bool {

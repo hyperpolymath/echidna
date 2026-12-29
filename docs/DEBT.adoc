@@ -488,6 +488,17 @@ T034 say it does and T040 passes because it only looks for a word in the source.
 To close it, start every prover through one isolating runner
 (`+provers::process+` is the one place), and wire in or withdraw the other steps.
 
+==== C10. The translators between SMT-LIB and TPTP change the meaning of a formula
+
+`+SmtLibExchange::translate_to_tptp_fof+`, `+TptpExchange::translate_from_smtlib+`
+and `+TptpExchange::translate_to_smtlib+` replace words in the text. `+(and p q)+`
+becomes `+(p q)+`, so the connective is gone, and `+p & q+` becomes `+p  and  q+`,
+which no SMT solver reads. Nothing in echidna calls them, so no verdict rests on
+them, but they are public.
+
+To close it, translate the parsed formula, with a test that Z3 and Vampire answer
+the same on both forms, or remove the three functions.
+
 '''''
 
 === Routing and verification claims (recon 2026-11-01)

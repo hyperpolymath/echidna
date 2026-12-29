@@ -5,3 +5,10 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc e7ecdc6f11c90289acade80e3c7bb5795357e21824b0539197b62c36479bf473 # shrinks to s = "a"
+cc 81547aac9549c9a3d3b8a9d278c55e4db6311350b99bdd5d2a1f96d059f2f557 # shrinks to text = "require open require open require open ("
+cc bd3aaef91b77ff905bf3f8464cb2bb6b3bf6075032690eff72e87b6e85e16ed1 # shrinks to text = "fof(a, axiom, fof(fof("
+cc e84ddfc017adc22f7f18e4bc737f88e4eb01b5ad5399a6a5ee77eff9a7064d20 # shrinks to text = "(declare-sort )"
+cc 84eaf81b84fb5de1161102600dfb9e0611c110a521ad957f448c4121ddaf1e0a # shrinks to (attempts, shuffled) = ([ProverAttempt { prover: Z3, outcome: NoProofFound { elapsed_ms: 5, reason: None }, elapsed_ms: 251, fidelity: None }, ProverAttempt { prover: CVC5, outcome: Proved { elapsed_ms: 5 }, elapsed_ms: 468, fidelity: None }, ProverAttempt { prover: Coq, outcome: Proved { elapsed_ms: 5 }, elapsed_ms: 472, fidelity: None }], [ProverAttempt { prover: CVC5, outcome: Proved { elapsed_ms: 5 }, elapsed_ms: 468, fidelity: None }, ProverAttempt { prover: Coq, outcome: Proved { elapsed_ms: 5 }, elapsed_ms: 472, fidelity: None }, ProverAttempt { prover: Z3, outcome: NoProofFound { elapsed_ms: 5, reason: None }, elapsed_ms: 251, fidelity: None }]), policy = Portfolio
+cc 201c6785c49cc48cbcad2ef7a3dd4bc73bfd1a01da384c50fe6b68605a507c6c # shrinks to proofs/lean/Nat.lean cut off after an opening bracket
+cc 57af81855bd5e0ee5d4309ddcb5bd4a9965bf81fc31000fb1162d8c9cb8f4411 # shrinks to text = "require  open ()"
+cc 261fd9809bc324d91bf61151ecfbf01b0e861ec2dbc399291e2f75f4e9dbf4b9 # shrinks to text = "(step t1 (step t1 "
