@@ -317,8 +317,8 @@ fn parse_command(expr: &str) -> Result<SmtLibCommand, ExchangeError> {
             name: name.to_string(),
             params: list(params)
                 .ok_or_else(malformed)?
-                .iter()
-                .map(|p| p.to_string())
+                .into_iter()
+                .map(str::to_string)
                 .collect(),
             ret: ret.to_string(),
         },

@@ -27,7 +27,7 @@ use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{
     Context as CoreContext, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
 };
-use crate::nesting::{deepen, nested};
+use crate::nesting::{deepen, nested, operand};
 
 // ============================================================================
 // HOL4 AST Types
@@ -485,6 +485,10 @@ impl HOL4Parser {
     }
 
     fn parse_term_or(&mut self) -> Result<HOL4Term> {
+        operand(|| self.parse_term_or_step())
+    }
+
+    fn parse_term_or_step(&mut self) -> Result<HOL4Term> {
         let mut left = self.parse_term_and()?;
 
         while self.try_consume("\\/") || self.try_consume("∨") {
@@ -501,6 +505,10 @@ impl HOL4Parser {
     }
 
     fn parse_term_and(&mut self) -> Result<HOL4Term> {
+        operand(|| self.parse_term_and_step())
+    }
+
+    fn parse_term_and_step(&mut self) -> Result<HOL4Term> {
         let mut left = self.parse_term_impl()?;
 
         while self.try_consume("/\\") || self.try_consume("∧") {
@@ -532,6 +540,10 @@ impl HOL4Parser {
     }
 
     fn parse_term_eq(&mut self) -> Result<HOL4Term> {
+        operand(|| self.parse_term_eq_step())
+    }
+
+    fn parse_term_eq_step(&mut self) -> Result<HOL4Term> {
         let mut left = self.parse_term_rel()?;
 
         // The first `=` of `==>` is no equation.
@@ -549,6 +561,10 @@ impl HOL4Parser {
     }
 
     fn parse_term_rel(&mut self) -> Result<HOL4Term> {
+        operand(|| self.parse_term_rel_step())
+    }
+
+    fn parse_term_rel_step(&mut self) -> Result<HOL4Term> {
         let mut left = self.parse_term_add()?;
 
         loop {
@@ -581,6 +597,10 @@ impl HOL4Parser {
     }
 
     fn parse_term_add(&mut self) -> Result<HOL4Term> {
+        operand(|| self.parse_term_add_step())
+    }
+
+    fn parse_term_add_step(&mut self) -> Result<HOL4Term> {
         let mut left = self.parse_term_mul()?;
 
         loop {
@@ -611,6 +631,10 @@ impl HOL4Parser {
     }
 
     fn parse_term_mul(&mut self) -> Result<HOL4Term> {
+        operand(|| self.parse_term_mul_step())
+    }
+
+    fn parse_term_mul_step(&mut self) -> Result<HOL4Term> {
         let mut left = self.parse_term_unary()?;
 
         loop {
@@ -659,6 +683,10 @@ impl HOL4Parser {
     }
 
     fn parse_term_app(&mut self) -> Result<HOL4Term> {
+        operand(|| self.parse_term_app_step())
+    }
+
+    fn parse_term_app_step(&mut self) -> Result<HOL4Term> {
         let mut term = self.parse_term_atom()?;
 
         loop {
@@ -2580,6 +2608,8 @@ mod tests {
             assert!(error.contains("levels deep"), "{error}");
         }
         assert!(HOL4Parser::new("(x /\\ y) ==> ~z").parse_term().is_ok());
+        let wide = vec!["(x + y) * z = x * z + y * z"; 200].join(" /\\ ");
+        HOL4Parser::new(&wide).parse_term().unwrap();
     }
 
     /// Output of a real HOL4 (Trindemossen 1, standard kernel).

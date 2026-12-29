@@ -172,6 +172,7 @@ mod untrusted_text {
             pvs(format!("{}x", row("FORALL (x:int): "))),
             pvs(format!("x{}", row(" AND x"))),
             pvs(format!("x{}", row(" + x"))),
+            pvs(format!("{}x{r}", row("x = -("))),
             format!("t: THEORY BEGIN\n x: VAR {tl}x{tr}\nEND t\n"),
             hol4(format!("{l}x{r}")),
             hol4(format!("x{}", row(" /\\ x"))),
@@ -242,6 +243,19 @@ mod untrusted_text {
                 refused.contains(kind),
                 "no tower reached {kind}: {refused:?}"
             );
+        }
+    }
+
+    /// Only height counts: a wide formula of many operators is shallow.
+    #[test]
+    fn a_wide_formula_is_read() {
+        let product = ["x"; 20].join(" * ");
+        let sum = vec![product; 20].join(" + ");
+        let equations = vec!["(x + y) * z = x * z + y * z"; 200].join(" AND ");
+        for goal in [sum, equations] {
+            let text = format!("t: THEORY BEGIN\n a: THEOREM {goal}\nEND t\n");
+            let state = parse(&*backend(ProverKind::PVS), &text).unwrap();
+            assert!(state.goals.len() + state.context.theorems.len() > 0);
         }
     }
 

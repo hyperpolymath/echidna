@@ -27,7 +27,7 @@ use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{
     Context as CoreContext, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
 };
-use crate::nesting::{deepen, nested, with_room};
+use crate::nesting::{deepen, nested, operand, with_room};
 
 // ============================================================================
 // PVS AST Types
@@ -646,6 +646,10 @@ impl<'a> PVSParser<'a> {
     }
 
     fn parse_implies_expr(&mut self) -> Result<PVSExpr> {
+        operand(|| self.parse_implies_expr_step())
+    }
+
+    fn parse_implies_expr_step(&mut self) -> Result<PVSExpr> {
         let mut expr = self.parse_or_expr()?;
 
         while self.try_consume("=>") || self.try_consume("IMPLIES") {
@@ -670,6 +674,10 @@ impl<'a> PVSParser<'a> {
     }
 
     fn parse_or_expr(&mut self) -> Result<PVSExpr> {
+        operand(|| self.parse_or_expr_step())
+    }
+
+    fn parse_or_expr_step(&mut self) -> Result<PVSExpr> {
         let mut expr = self.parse_and_expr()?;
 
         while self.try_consume("OR") || self.try_consume("\\/") {
@@ -685,6 +693,10 @@ impl<'a> PVSParser<'a> {
     }
 
     fn parse_and_expr(&mut self) -> Result<PVSExpr> {
+        operand(|| self.parse_and_expr_step())
+    }
+
+    fn parse_and_expr_step(&mut self) -> Result<PVSExpr> {
         let mut expr = self.parse_not_expr()?;
 
         while self.try_consume("AND") || self.try_consume("&") || self.try_consume("/\\") {
@@ -712,6 +724,10 @@ impl<'a> PVSParser<'a> {
     }
 
     fn parse_relational_expr(&mut self) -> Result<PVSExpr> {
+        operand(|| self.parse_relational_expr_step())
+    }
+
+    fn parse_relational_expr_step(&mut self) -> Result<PVSExpr> {
         let left = self.parse_additive_expr()?;
 
         let op = if self.try_consume("<=") {
@@ -732,6 +748,7 @@ impl<'a> PVSParser<'a> {
 
         if let Some(operator) = op {
             let right = self.parse_additive_expr()?;
+            deepen()?;
             Ok(PVSExpr::Application {
                 function: Box::new(PVSExpr::Name(operator.to_string())),
                 arguments: vec![left, right],
@@ -742,6 +759,10 @@ impl<'a> PVSParser<'a> {
     }
 
     fn parse_additive_expr(&mut self) -> Result<PVSExpr> {
+        operand(|| self.parse_additive_expr_step())
+    }
+
+    fn parse_additive_expr_step(&mut self) -> Result<PVSExpr> {
         let mut expr = self.parse_multiplicative_expr()?;
 
         loop {
@@ -769,6 +790,10 @@ impl<'a> PVSParser<'a> {
     }
 
     fn parse_multiplicative_expr(&mut self) -> Result<PVSExpr> {
+        operand(|| self.parse_multiplicative_expr_step())
+    }
+
+    fn parse_multiplicative_expr_step(&mut self) -> Result<PVSExpr> {
         let mut expr = self.parse_unary_expr()?;
 
         loop {
@@ -798,6 +823,7 @@ impl<'a> PVSParser<'a> {
     fn parse_unary_expr(&mut self) -> Result<PVSExpr> {
         if self.try_consume("-") {
             let expr = self.parse_primary_expr()?;
+            deepen()?;
             Ok(PVSExpr::Application {
                 function: Box::new(PVSExpr::Name("-".to_string())),
                 arguments: vec![expr],

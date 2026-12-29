@@ -11,7 +11,8 @@
 //! A tree grows tall in two ways, and both count. A parser that calls itself
 //! wraps its body in [`nested`]. A loop that wraps what it has built so far
 //! in another node (`a + b + c` becomes `(a + b) + c`) recurses nowhere, and
-//! calls [`deepen`] once for each node.
+//! calls [`deepen`] once for each node. Only the tallest branch counts, so a
+//! function with such a loop runs in [`operand`].
 
 use anyhow::{bail, Result};
 use std::cell::Cell;
@@ -31,32 +32,38 @@ const GROWTH: usize = 4 * 1024 * 1024;
 thread_local! {
     /// Calls to [`nested`] that have not returned.
     static DEPTH: Cell<usize> = const { Cell::new(0) };
-    /// Height of the tallest tree the innermost of them has built.
+    /// Height of the tallest tree the innermost part has built.
     static HEIGHT: Cell<usize> = const { Cell::new(0) };
 }
 
-struct Level {
-    /// `HEIGHT` of the call around this one.
-    outer: usize,
+/// A part of the tree under construction, from when its parser starts until
+/// it returns.
+struct Part {
+    /// Height of the parts built beside it so far.
+    beside: usize,
+    /// Levels it adds around what it builds: 1 for a nested step, 0 for an
+    /// operand.
+    levels: usize,
 }
 
-impl Level {
-    fn enter() -> Self {
-        DEPTH.set(DEPTH.get() + 1);
-        Level {
-            outer: HEIGHT.replace(0),
+impl Part {
+    fn enter(levels: usize) -> Self {
+        DEPTH.set(DEPTH.get() + levels);
+        Part {
+            beside: HEIGHT.replace(0),
+            levels,
         }
     }
 }
 
-impl Drop for Level {
+impl Drop for Part {
     fn drop(&mut self) {
-        let depth = DEPTH.get() - 1;
+        let depth = DEPTH.get() - self.levels;
         DEPTH.set(depth);
         HEIGHT.set(if depth == 0 {
             0
         } else {
-            self.outer.max(HEIGHT.get() + 1)
+            self.beside.max(HEIGHT.get() + self.levels)
         });
     }
 }
@@ -70,9 +77,16 @@ fn check() -> Result<()> {
 
 /// Run one recursive step of a parser, or refuse it at [`MAX_NESTING`].
 pub fn nested<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
-    let _level = Level::enter();
+    let _part = Part::enter(1);
     check()?;
     with_room(step)
+}
+
+/// Run the parser of an operand, whose height is not that of its siblings:
+/// `a * b + c * d` is three levels tall, not four.
+pub fn operand<T>(step: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _part = Part::enter(0);
+    step()
 }
 
 /// Run one recursive step of a walk over a parsed tree whose stack frames are
@@ -133,6 +147,21 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn the_operands_of_a_chain_do_not_add_up() {
+        let product = || operand(|| (0..100).try_for_each(|_| deepen()));
+        nested(|| {
+            for _ in 0..100 {
+                product()?;
+                deepen()?;
+            }
+            assert_eq!(HEIGHT.get(), 200);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((DEPTH.get(), HEIGHT.get()), (0, 0));
     }
 
     #[test]
