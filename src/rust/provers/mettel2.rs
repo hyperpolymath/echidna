@@ -56,7 +56,6 @@ use super::process::{version_limit, OutputWithin};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -139,7 +138,9 @@ impl ProverBackend for MetTeL2Backend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("-version")
             .output_within(version_limit(self.config.timeout))
             .await
@@ -207,7 +208,8 @@ impl ProverBackend for MetTeL2Backend {
         for goal in &verdict::single_goal_states("MetTeL2", state)? {
             let output = super::process::run(
                 "MetTeL2",
-                Command::new(&self.config.executable)
+                self.config
+                    .command(&self.config.executable)
                     .arg("-logic")
                     .arg(&logic),
                 &self.to_mettel(goal)?,

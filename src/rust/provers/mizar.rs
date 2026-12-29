@@ -21,9 +21,7 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use tokio::fs;
-use tokio::process::Command;
 
 use crate::core::{
     Context as ProofContext, Definition, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
@@ -95,11 +93,11 @@ impl MizarBackend {
             .unwrap_or_else(|| Path::new("/usr/local/bin"))
             .join("mizf");
 
-        let output = Command::new(&mizf_path)
+        let output = self
+            .config
+            .command(&mizf_path)
             .arg(path)
             .env("MIZFILES", &self.mml_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .output_within(self.config.timeout)
             .await
             .context("Failed to run mizf")?;
@@ -134,11 +132,11 @@ impl MizarBackend {
             _ => {},
         }
 
-        let output = Command::new(&verifier_path)
+        let output = self
+            .config
+            .command(&verifier_path)
             .arg(path)
             .env("MIZFILES", &self.mml_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .output_within(self.config.timeout)
             .await
             .context("Failed to run verifier")?;
@@ -412,7 +410,9 @@ impl ProverBackend for MizarBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("--version")
             .output_within(version_limit(self.config.timeout))
             .await

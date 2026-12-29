@@ -478,15 +478,18 @@ grep -c planned .proven/coverage.tsv   # 27
 
 ==== C9. The dispatcher leaves out steps that the documents promised
 
-Provers run with the rights of echidna itself: `+executor::sandbox+` can isolate a
-process, but no backend starts its prover through it. Until 2026-12-28 the
-`+--sandbox+` option was accepted and ignored; it is refused now. The dispatcher
-also checks no certificate (`+has_certificate+` is always false) and does not use
-the mutation, Pareto or statistics modules, although Trustfile contracts T032 to
-T034 say it does and T040 passes because it only looks for a word in the source.
+Since 2026-12-29 a prover can be confined (`+provers::sandbox+`), but only when
+`+--sandbox bwrap+` or `+ECHIDNA_SANDBOX+` asks for it, and the result does not say
+whether it was. Ruling D-D (ULTRAPLAN) makes the sandbox the default, once it
+is shown to work in the production container. The coprocessors and
+`+drat-trim+` start their programs without it. The dispatcher checks no
+certificate (`+has_certificate+` is always false) and does not use the mutation,
+Pareto or statistics modules, although Trustfile contracts T032 to T034 say it
+does.
 
-To close it, start every prover through one isolating runner
-(`+provers::process+` is the one place), and wire in or withdraw the other steps.
+To close it, run the sandbox tests in the production image, make the sandbox the
+default and record an opt-out in the result, start the coprocessors through
+`+provers::sandbox::Command+`, and wire in or withdraw the other steps.
 
 ==== C10. The translators between SMT-LIB and TPTP change the meaning of a formula
 

@@ -22,8 +22,6 @@ use super::process::OutputWithin;
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
@@ -53,7 +51,7 @@ impl ProverBackend for CameleerBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        Ok(super::process::version_or_note(&self.binary(), "cameleer", self.config.timeout).await)
+        Ok(super::process::version_or_note(&self.binary(), "cameleer", &self.config).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -97,17 +95,14 @@ impl ProverBackend for CameleerBackend {
         tokio::fs::write(&input, source.as_bytes())
             .await
             .context("Cameleer: writing input")?;
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         // Without `--batch` Cameleer opens the Why3 IDE, and closing that
         // window exits 0 whatever was proved.
         cmd.arg("--batch");
         if !self.config.args.iter().any(|a| a == "--prover") {
             cmd.args(["--prover", "alt-ergo"]);
         }
-        cmd.args(&self.config.args)
-            .arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.args(&self.config.args).arg(&input);
         let output = cmd
             .output_within(self.config.timeout)
             .await

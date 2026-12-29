@@ -15,7 +15,6 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::smt_verdict::script_verdict;
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
@@ -66,7 +65,7 @@ impl ProverBackend for SmtRatBackend {
         let source = verdict::required_source("SMT-RAT", state, "smtrat_source")?;
         tptp_output::check_source(
             "SMT-RAT",
-            &mut Command::new(&self.config.executable),
+            &mut self.config.command(&self.config.executable),
             source,
             ".smt2",
             self.config.timeout + 5,

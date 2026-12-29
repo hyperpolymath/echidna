@@ -10,9 +10,9 @@ a single dispatch pipeline, with neural premise selection and tactic
 prediction provided by a Julia ML layer.
 
 Every proof result passes through a trust-hardening pipeline before it
-is reported: solver-binary integrity verification, portfolio
-cross-checking, proof-certificate checking, axiom-usage tracking,
-sandboxed execution, and statistical confidence scoring.
+is reported: solver-binary integrity verification, axiom-usage tracking and
+a trust level. Cross-checking by several provers and running them in a sandbox
+are available when asked for.
 
 === Explore
 

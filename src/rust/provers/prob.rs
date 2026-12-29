@@ -56,7 +56,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -136,7 +135,7 @@ impl ProBBackend {
 
     /// Model-check a B machine without a limit on states and read the verdict.
     async fn run_probcli(&self, machine: &Path, text: &str) -> Result<bool> {
-        let mut cmd = Command::new(&self.config.executable);
+        let mut cmd = self.config.command(&self.config.executable);
         cmd.arg(machine).arg("-model_check");
         // A machine without operations stops after initialisation by design.
         if !text.contains("OPERATIONS") && !text.contains("EVENTS") {

@@ -15,7 +15,6 @@ use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResul
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 pub struct NunchakuBackend {
     config: ProverConfig,
@@ -54,7 +53,7 @@ impl ProverBackend for NunchakuBackend {
         ProverKind::Nunchaku
     }
     async fn version(&self) -> Result<String> {
-        Ok(version_or_note(&self.binary(), "nunchaku", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "nunchaku", &self.config).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -88,7 +87,7 @@ impl ProverBackend for NunchakuBackend {
     // Nunchaku found a counter-example (the input goal is shown false).
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let src = verdict::required_source("Nunchaku", state, "nunchaku_source")?;
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         let out = check_text("Nunchaku", &mut cmd, "check.nun", src, &self.config).await?;
         refutation(&String::from_utf8_lossy(&out.stdout))
     }

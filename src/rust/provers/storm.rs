@@ -61,7 +61,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -158,7 +157,8 @@ impl StormBackend {
     async fn check_property(&self, model: &Path, jani: bool, property: &str) -> Result<bool> {
         let output = run_without_input(
             "STORM",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg(if jani { "--jani" } else { "--prism" })
                 .arg(model)
                 .arg("--prop")

@@ -15,7 +15,6 @@ use super::process::version_or_note;
 use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
@@ -45,7 +44,7 @@ impl ProverBackend for Acl2sBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        Ok(version_or_note(&self.binary(), "acl2s", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "acl2s", &self.config).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -83,7 +82,7 @@ impl ProverBackend for Acl2sBackend {
         // An ACL2s image reads events from standard input as ACL2 does, and
         // like ACL2 exits 0 after a failed event.
         let source = super::verdict::required_source("ACL2s", state, "acl2s_source")?;
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         cmd.args(&self.config.args);
         super::acl2::run_acl2_events("ACL2s", cmd, source, self.config.timeout).await
     }

@@ -77,7 +77,7 @@ trust-axiom-tracker:
     grep -q 'AxiomTracker\|axiom_tracker' src/rust/dispatch.rs
 
 trust-sandbox-enforced:
-    grep -qE 'podman|bubblewrap|bwrap' src/rust/executor/*.rs
+    cargo test --locked --lib every_backend_uses_a_limited_run && ECHIDNA_REQUIRE_SANDBOX=1 cargo test --locked --test sandbox_test
 
 trust-totality-enforced:
     grep -q '%default total' src/abi/echidnaabi.ipkg

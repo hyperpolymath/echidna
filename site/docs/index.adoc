@@ -78,7 +78,7 @@ hashes. Reported plainly rather than implied.
 . *Proof Certificate Checking* — Alethe, DRAT/LRAT, TSTP
 . *Axiom Usage Tracking* — 4 danger levels (Safe, Noted, Warning,
 Reject)
-. *Solver Sandboxing* — Podman, bubblewrap, or none
+. *Solver Sandboxing* — bubblewrap, when asked for
 . *Confidence Scoring* — 5-level trust hierarchy
 . *Mutation Testing* — specification robustness testing
 

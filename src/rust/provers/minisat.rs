@@ -18,7 +18,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -257,7 +256,8 @@ impl ProverBackend for MiniSatBackend {
         // Run MiniSat: minisat <input> <output>
         let output = run_without_input(
             "MiniSat",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg(&input_file)
                 .arg(&output_file),
             self.config.timeout,

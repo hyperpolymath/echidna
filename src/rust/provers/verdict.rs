@@ -20,6 +20,7 @@
 //! When a verdict cannot be settled the answer is an error, never `true`.
 
 use super::process::run_without_input;
+use super::sandbox::Command;
 use super::ProverKind;
 use crate::core::ProofState;
 use crate::verification::axiom_tracker::{AxiomTracker, DangerLevel};
@@ -27,7 +28,6 @@ use anyhow::{bail, Context, Result};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Output;
-use tokio::process::Command;
 
 /// Whether some line of `output`, trimmed, is exactly `verdict`.
 pub(crate) fn has_line(output: &str, verdict: &str) -> bool {

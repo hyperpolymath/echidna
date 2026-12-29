@@ -20,7 +20,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -115,7 +114,8 @@ impl ViperBackend {
     async fn run_program(&self, program: &Path) -> Result<bool> {
         let output = run_without_input(
             "Viper",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg("--timeout")
                 .arg(format!("{}", self.config.timeout))
                 .args(&self.config.args)

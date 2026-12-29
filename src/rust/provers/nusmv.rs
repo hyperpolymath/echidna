@@ -22,7 +22,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -145,7 +144,7 @@ impl NuSMVBackend {
     async fn run_model(&self, model: &Path) -> Result<bool> {
         let output = run_without_input(
             "NuSMV",
-            Command::new(&self.config.executable).arg(model),
+            self.config.command(&self.config.executable).arg(model),
             self.config.timeout,
         )
         .await?;

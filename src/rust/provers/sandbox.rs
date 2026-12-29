@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Running a prover where it can do no harm.
+//!
+//! A prover reads files that anyone may have written, and many of them can
+//! run programs. [`Command`] is the only command that `process` starts. When
+//! its configuration asks for it, it runs under bubblewrap, in namespaces of
+//! its own, where a prover
+//!
+//! * reaches no network and sees no process outside;
+//! * finds no file but the system's programs and libraries, the directories where
+//!   provers are installed for one user, and what its command names: the proof
+//!   file with its directory, the library paths, the project root. All of these
+//!   are read-only, except directories below the temporary directory. That is
+//!   where echidna puts what it makes for a run, but a proof that a user keeps
+//!   in one can be changed too;
+//! * has a home directory and a `/tmp` that are empty otherwise and vanish with
+//!   it;
+//! * is given the environment variables that provers use and no others, so
+//!   that no token or password reaches it;
+//! * is killed with everything it started when the run is abandoned.
+//!
+//! Memory and processor time are not limited.
+//!
+//! There is no podman mode: a container goes on when the client that started
+//! it is killed.
+
+use super::{ProverConfig, SandboxMode};
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
+use std::io::{Error, ErrorKind, Result};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Set to `bwrap`, it confines every prover of this process, whatever its
+/// configuration says. Any value but `none`, `off` and nothing counts.
+pub const SANDBOX_VARIABLE: &str = "ECHIDNA_SANDBOX";
+
+/// What every prover may read: programs, libraries and their data.
+const SYSTEM: [&str; 9] = [
+    "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/nix", "/gnu",
+];
+
+/// The directories of `/etc` that hold settings of programs, by how their names
+/// begin. Of the files there a prover sees those that every user may read.
+const SETTINGS: [&str; 9] = [
+    "alternatives",
+    "ld.so.conf.d",
+    "java",
+    "fonts",
+    "ocamlfind",
+    "opam",
+    "mono",
+    "ghc",
+    "why3",
+];
+
+/// Where provers installed for one user keep their programs and libraries, in the
+/// home directory.
+const INSTALLED: [&str; 12] = [
+    ".idris2",
+    ".agda",
+    ".config/agda",
+    ".local/share/agda",
+    ".cabal/store",
+    ".cabal/share",
+    ".ghcup",
+    ".opam",
+    ".elan",
+    ".isabelle",
+    ".dotnet",
+    ".nix-profile",
+];
+
+/// Environment variables a prover is given, by how their names begin.
+const VARIABLES: [&str; 32] = [
+    "PATH",
+    "LANG",
+    "LC_",
+    "TZ",
+    "USER",
+    "LOGNAME",
+    "TERM",
+    "LD_LIBRARY_PATH",
+    "OPAM",
+    "OCAML",
+    "CAML_LD_LIBRARY_PATH",
+    "COQ",
+    "ROCQ",
+    "LEAN",
+    "LAKE_HOME",
+    "ELAN",
+    "AGDA",
+    "IDRIS2_",
+    "ISABELLE_",
+    "HOL",
+    "MIZFILES",
+    "ACL2",
+    "PVS",
+    "FSTAR_HOME",
+    "DAFNY",
+    "DOTNET_ROOT",
+    "JAVA_HOME",
+    "GHC",
+    "Z3",
+    "CVC5",
+    "WHY3",
+    "CRYPTOVERIF_LIB",
+];
+
+/// A prover's command line, with how it is to be confined.
+#[derive(Debug)]
+pub struct Command {
+    command: std::process::Command,
+    mode: SandboxMode,
+    /// Paths to show because the configuration has them, or because the
+    /// prover's input names them.
+    configured: Vec<PathBuf>,
+    in_input: Vec<PathBuf>,
+}
+
+impl Command {
+    /// The command `program`, confined as `config` says.
+    pub fn new(program: impl AsRef<OsStr>, config: &ProverConfig) -> Self {
+        let configured = config.library_paths.iter().chain(&config.project_root);
+        Self {
+            command: std::process::Command::new(program),
+            mode: config.sandbox.or_forced(),
+            configured: configured.cloned().collect(),
+            in_input: Vec::new(),
+        }
+    }
+
+    pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
+        self.command.arg(arg);
+        self
+    }
+
+    pub fn args(&mut self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> &mut Self {
+        self.command.args(args);
+        self
+    }
+
+    pub fn env(&mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> &mut Self {
+        self.command.env(name, value);
+        self
+    }
+
+    /// Say that the prover's input names `path`, which no argument does. In a
+    /// sandbox it would not find it otherwise.
+    pub fn input_names(&mut self, path: impl Into<PathBuf>) -> &mut Self {
+        self.in_input.push(path.into());
+        self
+    }
+
+    pub fn current_dir(&mut self, dir: impl AsRef<Path>) -> &mut Self {
+        self.command.current_dir(dir);
+        self
+    }
+
+    /// The command to start.
+    pub(crate) fn build(&self) -> Result<tokio::process::Command> {
+        Ok(match self.mode {
+            SandboxMode::None => copy(&self.command),
+            SandboxMode::Bwrap => confine(self, bwrap()?)?,
+        }
+        .into())
+    }
+
+    /// Whether a run that ended like this was never the prover's: its sandbox
+    /// could not be made. That says nothing about the proof.
+    pub(crate) fn sandbox_failure(&self, output: &std::process::Output) -> Option<Error> {
+        let first = String::from_utf8_lossy(&output.stderr);
+        let first = first.lines().next().unwrap_or_default();
+        (self.mode == SandboxMode::Bwrap
+            && !output.status.success()
+            && first.starts_with("bwrap: "))
+        .then(|| {
+            Error::other(format!(
+                "was not started, because its sandbox failed: {first}"
+            ))
+        })
+    }
+}
+
+/// `std::process::Command` has no `clone`.
+fn copy(command: &std::process::Command) -> std::process::Command {
+    let mut copy = std::process::Command::new(command.get_program());
+    copy.args(command.get_args());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => copy.env(name, value),
+            None => copy.env_remove(name),
+        };
+    }
+    if let Some(dir) = command.get_current_dir() {
+        copy.current_dir(dir);
+    }
+    copy
+}
+
+/// Bubblewrap, if this machine lets it confine a program. Asked once.
+fn bwrap() -> Result<&'static Path> {
+    static FOUND: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let bwrap = find(OsStr::new("bwrap"), Path::new("/"))
+                .map_err(|_| "bubblewrap (bwrap) is not installed".to_string())?;
+            let probe = confine(&Command::new("true", &ProverConfig::default()), &bwrap)
+                .and_then(|mut probe| probe.output())
+                .map_err(|e| e.to_string())?;
+            if probe.status.success() {
+                Ok(bwrap)
+            } else {
+                Err(String::from_utf8_lossy(&probe.stderr).trim().to_string())
+            }
+        })
+        .as_deref()
+        .map_err(|why| Error::other(format!("no sandbox can be made here: {why}")))
+}
+
+/// Refuse a mode that this machine does not offer.
+pub(crate) fn require(mode: SandboxMode) -> Result<()> {
+    match mode.or_forced() {
+        SandboxMode::None => Ok(()),
+        SandboxMode::Bwrap => bwrap().map(drop),
+    }
+}
+
+/// `program` as a path, found as the system would find it.
+fn find(program: &OsStr, cwd: &Path) -> Result<PathBuf> {
+    let missing = || {
+        Error::new(
+            ErrorKind::NotFound,
+            format!("{} not found", program.display()),
+        )
+    };
+    let path = Path::new(program);
+    if path.components().count() > 1 {
+        let path = cwd.join(path);
+        return path.exists().then_some(path).ok_or_else(missing);
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join(path))
+        .find(|path| {
+            nix::unistd::access(path, nix::unistd::AccessFlags::X_OK).is_ok() && path.is_file()
+        })
+        .ok_or_else(missing)
+}
+
+/// The files and directories a prover is shown, and whether it may write
+/// there. In order, a directory comes before what is in it.
+struct Shown {
+    views: BTreeMap<PathBuf, bool>,
+    home: PathBuf,
+    temp: PathBuf,
+}
+
+impl Shown {
+    /// Too much to show because one file in it was named.
+    fn is_broad(&self, dir: &Path) -> bool {
+        self.home.starts_with(dir)
+            || self.temp.starts_with(dir)
+            || Path::new("/tmp").starts_with(dir)
+    }
+
+    fn add(&mut self, path: &Path) {
+        if SYSTEM.iter().any(|dir| path.starts_with(dir)) {
+            return;
+        }
+        // Where echidna puts what it makes for a run.
+        let scratch = path.starts_with(&self.temp) && path != self.temp;
+        self.views.insert(path.to_path_buf(), scratch);
+    }
+
+    /// Show what an argument names: a directory, or a file with the files
+    /// beside it, which it may import.
+    fn name(&mut self, path: &Path) {
+        let Ok(real) = path.canonicalize() else {
+            // A file that the prover is to write.
+            if let Some(dir) = path
+                .parent()
+                .filter(|dir| dir.is_dir() && !self.is_broad(dir))
+            {
+                self.add(dir);
+            }
+            return;
+        };
+        for path in [path, &real] {
+            if path.is_dir() {
+                if !self.is_broad(path) {
+                    self.add(path);
+                }
+            } else if let Some(dir) = path.parent() {
+                self.add(if self.is_broad(dir) { path } else { dir });
+            }
+        }
+    }
+
+    fn installed(&mut self, dir: &Path) {
+        if let Ok(real) = dir.canonicalize() {
+            self.add(dir);
+            self.add(&real);
+        }
+    }
+
+    /// Show a program with its installation: for `<prefix>/bin/prover`, all of
+    /// `<prefix>`. Not where programs of all kinds share a prefix with other
+    /// things: `~/.cargo` holds the token for crates.io.
+    fn program(&mut self, program: &Path) {
+        let real = program.canonicalize().unwrap_or_else(|_| program.into());
+        for path in [program, &real] {
+            let Some(dir) = path.parent() else { continue };
+            let prefix = dir.parent().filter(|prefix| {
+                dir.ends_with("bin")
+                    && !self.is_broad(prefix)
+                    && !prefix.ends_with(".local")
+                    && !prefix.ends_with(".cargo")
+            });
+            self.name(path);
+            if let Some(prefix) = prefix {
+                self.add(prefix);
+            } else if dir.ends_with(".local/bin") {
+                self.add(&dir.with_file_name("lib"));
+            }
+        }
+    }
+}
+
+/// Whether an entry of `/etc` is shown.
+fn is_setting(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(entry) = path.metadata() else {
+        return false;
+    };
+    let everyone = entry.permissions().mode() & 0o004 != 0;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    everyone && (entry.is_file() || SETTINGS.iter().any(|known| name.starts_with(known)))
+}
+
+/// The paths in an argument such as `file`, `-I/dir`, `--lib=dir` or `a:/b`.
+fn paths_in(argument: &OsStr, cwd: &Path) -> Vec<PathBuf> {
+    let text = argument.to_string_lossy();
+    let after_equals = text.split_once('=').map(|(_, value)| value);
+    let from_slash = text.find('/').map(|at| &text[at..]);
+    [Some(&*text), after_equals, from_slash]
+        .into_iter()
+        .flatten()
+        .flat_map(|part| part.split(':').chain([part]))
+        .filter(|part| !part.is_empty())
+        .map(|part| cwd.join(part))
+        .collect()
+}
+
+fn confine(run: &Command, bwrap: &Path) -> Result<std::process::Command> {
+    let command = &run.command;
+    let cwd = match command.get_current_dir() {
+        Some(dir) => std::path::absolute(dir)?,
+        None => std::env::current_dir()?,
+    };
+    let program = find(command.get_program(), &cwd)?;
+    let home = std::env::var_os("HOME").map_or_else(|| "/nonexistent".into(), PathBuf::from);
+    let mut shown = Shown {
+        views: BTreeMap::new(),
+        temp: std::env::temp_dir(),
+        home: home.clone(),
+    };
+
+    // The environment: what provers use, and what this command sets.
+    let mut variables: BTreeMap<OsString, OsString> = std::env::vars_os()
+        .filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            VARIABLES.iter().any(|known| name.starts_with(known))
+        })
+        .collect();
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => variables.insert(name.into(), value.into()),
+            None => variables.remove(name),
+        };
+    }
+    for (name, value) in &variables {
+        // Not `PATH`: only the prover itself was asked for.
+        if name != "PATH" {
+            for path in
+                std::env::split_paths(value).filter(|path| path.is_absolute() && path.exists())
+            {
+                shown.name(&path);
+            }
+        }
+    }
+    variables.insert("HOME".into(), home.clone().into());
+    variables.insert("TMPDIR".into(), "/tmp".into());
+
+    shown.program(&program);
+    for dir in INSTALLED {
+        shown.installed(&home.join(dir));
+    }
+    if command.get_current_dir().is_some() {
+        shown.name(&cwd);
+    }
+    for argument in command.get_args() {
+        for path in paths_in(argument, &cwd) {
+            if path.exists()
+                || path
+                    .parent()
+                    .is_some_and(|dir| dir.starts_with(&shown.temp))
+            {
+                shown.name(&path);
+            }
+        }
+    }
+    for path in &run.in_input {
+        shown.name(&cwd.join(path));
+    }
+    for path in &run.configured {
+        let path = std::path::absolute(path)?;
+        shown.add(&path);
+        shown.add(&path.canonicalize().unwrap_or(path));
+    }
+
+    let mut confined = std::process::Command::new(bwrap);
+    confined.env_clear().envs(&variables);
+    confined.args(["--unshare-all", "--die-with-parent", "--new-session"]);
+    for dir in SYSTEM {
+        confined.args(["--ro-bind-try", dir, dir]);
+    }
+    for entry in std::fs::read_dir("/etc").into_iter().flatten().flatten() {
+        if is_setting(&entry.path()) {
+            confined
+                .arg("--ro-bind-try")
+                .arg(entry.path())
+                .arg(entry.path());
+        }
+    }
+    confined.args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
+    confined.arg("--dir").arg(&home).arg("--dir").arg(&cwd);
+    for (path, writable) in &shown.views {
+        confined.arg(if *writable {
+            "--bind-try"
+        } else {
+            "--ro-bind-try"
+        });
+        confined.arg(path).arg(path);
+    }
+    confined.arg("--chdir").arg(&cwd).arg("--").arg(&program);
+    confined.args(command.get_args());
+    Ok(confined)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is shown of a home directory with `program` in it.
+    fn shown_for(program: &str) -> Vec<String> {
+        let home = tempfile::tempdir().unwrap();
+        // As if it were no directory for temporary files.
+        let real = home.path().canonicalize().unwrap();
+        let program = real.join(program);
+        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+        std::fs::write(&program, "").unwrap();
+        let mut shown = Shown {
+            views: BTreeMap::new(),
+            home: real.clone(),
+            temp: "/nonexistent".into(),
+        };
+        shown.program(&program);
+        assert!(shown.views.values().all(|writable| !writable));
+        let below = |path: &PathBuf| path.strip_prefix(&real).unwrap().display().to_string();
+        shown.views.keys().map(below).collect()
+    }
+
+    #[test]
+    fn a_program_is_shown_with_its_installation_only() {
+        assert_eq!(shown_for("z3-4.13/bin/z3"), ["z3-4.13", "z3-4.13/bin"]);
+        assert_eq!(shown_for(".local/bin/z3"), [".local/bin", ".local/lib"]);
+        // Its parent holds `credentials.toml`.
+        assert_eq!(shown_for(".cargo/bin/splr"), [".cargo/bin"]);
+        // Its parent is the home directory.
+        assert_eq!(shown_for("bin/z3"), ["bin"]);
+    }
+
+    #[test]
+    fn an_argument_may_hold_a_path() {
+        let cwd = Path::new("/w");
+        let has = |argument: &str, path: &str| {
+            paths_in(OsStr::new(argument), cwd).contains(&PathBuf::from(path))
+        };
+        assert!(has("a.v", "/w/a.v"));
+        assert!(has("-I/lib/x", "/lib/x"));
+        assert!(has("--lib=dir", "/w/dir"));
+        assert!(has("a:/b", "/w/a") && has("a:/b", "/b"));
+    }
+}

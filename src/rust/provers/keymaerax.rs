@@ -59,8 +59,6 @@ use super::process::OutputWithin;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -160,12 +158,11 @@ impl KeYmaeraXBackend {
 
     /// Run KeYmaera X on one archive file and read its verdict.
     async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("-prove")
             .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .output_within(self.config.timeout)
             .await
             .context("Failed to run keymaerax")?;

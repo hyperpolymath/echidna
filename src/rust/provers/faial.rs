@@ -24,7 +24,6 @@
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -120,7 +119,7 @@ impl FaialBackend {
     /// Run Faial on a kernel file and require a verdict for every kernel the
     /// state names.
     async fn run_kernels(&self, state: &ProofState, input: &Path) -> Result<bool> {
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         cmd.arg(input).args(&self.config.args);
         let out = run_without_input("Faial", &mut cmd, self.config.timeout + 10).await?;
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -152,7 +151,7 @@ impl ProverBackend for FaialBackend {
         // Version discovery is a short availability probe, not a proof run.
         let output = run_without_input(
             "Faial: --version",
-            Command::new(self.binary()).arg("--version"),
+            self.config.command(self.binary()).arg("--version"),
             self.config.timeout.min(10),
         )
         .await?;

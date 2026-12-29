@@ -177,7 +177,7 @@ interface crates build clean as of 2026-04-26.
 . SMT portfolio solving / cross-checking.
 . Proof certificate checking (Alethe, DRAT/LRAT, TSTP).
 . Axiom usage tracking (4 danger levels).
-. Solver sandboxing (Podman, bubblewrap).
+. Solver sandboxing (bubblewrap, when asked for).
 . 5-level trust hierarchy for confidence scoring.
 . Mutation testing for specifications.
 . Prover dispatch pipeline.

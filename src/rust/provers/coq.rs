@@ -14,7 +14,6 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::core::{
@@ -208,6 +207,30 @@ impl CoqBackend {
         }
     }
 
+    /// Run `coqc` on a file. What it compiles goes to a directory of its own and
+    /// not beside the source, which is read-only in a sandbox and the user's
+    /// everywhere.
+    async fn compile(&self, source: &Path) -> Result<std::process::Output> {
+        let dir = tempfile::Builder::new()
+            .prefix("echidna-coq-")
+            .tempdir()
+            .context("Failed to create Coq temp dir")?;
+        // The object file must be named after the source.
+        let object = dir
+            .path()
+            .join(source.file_name().context("Coq: the source has no name")?)
+            .with_extension("vo");
+        self.config
+            .command(self.coqc())
+            .args(&self.config.args)
+            .args(["-noglob", "-o"])
+            .arg(object)
+            .arg(source)
+            .output_within(self.config.timeout)
+            .await
+            .context("Failed to run coqc")
+    }
+
     /// Start a new sertop session
     fn start_session(&self) -> std::io::Result<Session> {
         let exe = if self.config.executable.as_os_str().is_empty() {
@@ -216,7 +239,8 @@ impl CoqBackend {
             &self.config.executable
         };
         Session::start(
-            Command::new(exe)
+            self.config
+                .command(exe)
                 .arg("--printer=sertop")
                 .args(&self.config.args),
         )
@@ -806,7 +830,9 @@ impl ProverBackend for CoqBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.coqc())
+        let output = self
+            .config
+            .command(self.coqc())
             .arg("--version")
             .output_within(version_limit(self.config.timeout))
             .await
@@ -946,12 +972,7 @@ impl ProverBackend for CoqBackend {
                 );
                 return Ok(false);
             }
-            let output = Command::new(self.coqc())
-                .args(&self.config.args)
-                .arg(path)
-                .output_within(self.config.timeout)
-                .await
-                .context("Failed to run coqc")?;
+            let output = self.compile(Path::new(path)).await?;
             return Ok(output.status.success());
         }
         if state.metadata.contains_key("coq_source") {
@@ -968,12 +989,7 @@ impl ProverBackend for CoqBackend {
             tokio::fs::write(&temp_file, source)
                 .await
                 .context("Failed to write temp file")?;
-            let output = Command::new(self.coqc())
-                .args(&self.config.args)
-                .arg(&temp_file)
-                .output_within(self.config.timeout)
-                .await
-                .context("Failed to run coqc")?;
+            let output = self.compile(&temp_file).await?;
             let _ = tokio::fs::remove_file(&temp_file).await;
             return Ok(output.status.success());
         }
@@ -999,12 +1015,7 @@ impl ProverBackend for CoqBackend {
             .await
             .context("Failed to write temp file")?;
 
-        let output = Command::new(self.coqc())
-            .args(&self.config.args)
-            .arg(&temp_file)
-            .output_within(self.config.timeout)
-            .await
-            .context("Failed to run coqc")?;
+        let output = self.compile(&temp_file).await?;
         let _ = tokio::fs::remove_file(&temp_file).await;
 
         Ok(output.status.success())

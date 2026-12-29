@@ -15,7 +15,6 @@ use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResul
 use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 pub struct MercuryBackend {
     config: ProverConfig,
@@ -39,7 +38,7 @@ impl ProverBackend for MercuryBackend {
         ProverKind::Mercury
     }
     async fn version(&self) -> Result<String> {
-        Ok(version_or_note(&self.binary(), "mercury", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "mercury", &self.config).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -71,7 +70,7 @@ impl ProverBackend for MercuryBackend {
     }
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let src = super::verdict::required_source("Mercury", state, "mercury_source")?;
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         cmd.arg("--check");
         let out = check_text("Mercury", &mut cmd, "check.m", src, &self.config).await?;
         Ok(out.status.success())

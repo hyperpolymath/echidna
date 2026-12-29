@@ -23,7 +23,6 @@ use nom::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::core::{
@@ -762,11 +761,18 @@ impl ProverBackend for Idris2Backend {
         // from the Term IR and loses most of Idris 2's QTT structure.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let p = std::path::Path::new(path);
-            let mut cmd = Command::new(&self.config.executable);
+            // Beside the source nothing is written: it is read-only in a sandbox and
+            // the user's everywhere.
+            let build = tempfile::Builder::new()
+                .prefix("echidna-idris2-")
+                .tempdir()?;
+            let mut cmd = self.config.command(&self.config.executable);
             if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
                 cmd.current_dir(parent);
             }
             let output = cmd
+                .arg("--build-dir")
+                .arg(build.path())
                 .arg("--check")
                 .arg(p.file_name().map(std::path::Path::new).unwrap_or(p))
                 .output_within(self.config.timeout)
@@ -779,7 +785,9 @@ impl ProverBackend for Idris2Backend {
             tokio::fs::create_dir_all(&temp_dir).await?;
             let temp_file = temp_dir.join("Verify.idr");
             tokio::fs::write(&temp_file, source).await?;
-            let output = Command::new(&self.config.executable)
+            let output = self
+                .config
+                .command(&self.config.executable)
                 .arg("--check")
                 .arg(&temp_file)
                 .current_dir(&temp_dir)

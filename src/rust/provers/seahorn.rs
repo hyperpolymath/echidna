@@ -19,11 +19,10 @@
 #![allow(dead_code)]
 
 use super::process::{run_without_input, version_limit, OutputWithin};
+use super::sandbox::Command;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -291,7 +290,7 @@ impl SeaHornBackend {
     /// sub-command, including mode selection, BMC bound, and any extra
     /// arguments from the configuration.
     fn build_command(&self, input_path: &PathBuf) -> Command {
-        let mut cmd = Command::new(&self.config.executable);
+        let mut cmd = self.config.command(&self.config.executable);
 
         // SeaHorn uses the `pf` sub-command for verification
         cmd.arg("pf");
@@ -315,9 +314,6 @@ impl SeaHornBackend {
         // Input file (C source or LLVM bitcode)
         cmd.arg(input_path);
 
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-
         cmd
     }
 }
@@ -329,7 +325,9 @@ impl ProverBackend for SeaHornBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("--version")
             .output_within(version_limit(self.config.timeout))
             .await
@@ -565,7 +563,7 @@ impl ProverBackend for SeaHornBackend {
             .unwrap_or(self.bmc_bound);
 
         // Build and run the SeaHorn command
-        let mut cmd = Command::new(&self.config.executable);
+        let mut cmd = self.config.command(&self.config.executable);
         cmd.arg("pf");
 
         match effective_mode {
@@ -591,8 +589,6 @@ impl ProverBackend for SeaHornBackend {
         }
 
         cmd.arg(&input_path);
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
 
         let output = run_without_input("SeaHorn", &mut cmd, self.config.timeout + 10).await?;
 

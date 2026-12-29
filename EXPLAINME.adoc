@@ -38,8 +38,8 @@ ____
   axiom_tracker, confidence, mutation, pareto, statistics) and
   `src/rust/dispatch.rs`.
 * Integrity hashing: `src/rust/integrity/` (SHAKE3-512, BLAKE3).
-* Sandboxed execution: `src/rust/executor/` (Podman / bubblewrap /
-  unsandboxed-with-opt-in).
+* Sandboxed execution: `src/rust/provers/sandbox.rs` (bubblewrap, when asked
+  for).
 * Cross-prover exchange: `src/rust/exchange/` (OpenTheory, Dedukti,
   TPTP, SMT-LIB, SMTCoq, Lambdapi — six formats; see
   link:src/rust/exchange/mod.rs[`src/rust/exchange/mod.rs:11`]).
@@ -182,7 +182,7 @@ obligation: `docs/PROOF-STATUS.adoc`.
 | `src/rust/verification/`   | Trust pipeline (portfolio, certificates, axioms, confidence, mutation, pareto, statistics) + four arbiters (`portfolio.rs`, `bayesian_arbiter.rs`, `dempster_shafer.rs`, `pareto_arbiter.rs`)
 | `src/rust/corpus/`         | 20 corpus adapters (see link:docs/CORPUS-ADAPTERS.adoc[`docs/CORPUS-ADAPTERS.adoc`])
 | `src/rust/integrity/`      | Solver-binary integrity (SHAKE3-512, BLAKE3)
-| `src/rust/executor/`       | Sandboxed solver execution (Podman, bubblewrap)
+| `src/rust/provers/sandbox.rs` | Sandboxed solver execution (bubblewrap)
 | `src/rust/exchange/`       | Cross-prover proof exchange — six formats (OpenTheory, Dedukti, TPTP, SMT-LIB, SMTCoq, Lambdapi)
 | `data/synonyms/`           | Per-prover synonym TOMLs + 4 cross-prover dictionaries (MSC2020, WordNet, ConceptNet, verification systems); see link:data/synonyms/README.adoc[`data/synonyms/README.adoc`]
 | `docs/architecture/VERISIM-ER-SCHEMA.adoc` | Formal E-R schema — shared data dictionary echidna ↔ long-term memory store

@@ -17,7 +17,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -99,7 +98,8 @@ impl AltErgoBackend {
     async fn run_file(&self, path: &std::path::Path) -> Result<std::process::Output> {
         super::process::run(
             "Alt-Ergo",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg(path)
                 .arg("--timelimit")
                 .arg(self.config.timeout.to_string()),

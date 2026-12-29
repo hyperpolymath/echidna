@@ -29,9 +29,16 @@ jobs:
       - name: Install required native provers
         run: |
           sudo apt-get update
-          sudo apt-get install -y coq z3 cvc5 capnproto pkg-config libssl-dev
+          sudo apt-get install -y coq z3 cvc5 agda-bin metamath bubblewrap capnproto pkg-config libssl-dev
           command -v coqc
           command -v z3
           command -v cvc5
       - name: Require accepted and rejected proofs through the live service
         run: cargo test --locked --features live-provers --test live_service_regressions --test repl_verify_test -- --nocapture
+      - name: Require the sandbox to hold a hostile prover
+        env:
+          ECHIDNA_REQUIRE_SANDBOX: '1'
+        run: |
+          # Ubuntu 24.04 lets only programs with a profile make user namespaces.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          cargo test --locked --test sandbox_test --test cli_prove_dispatch_test -- --nocapture

@@ -18,7 +18,6 @@ use super::process::{check_text, version_or_note};
 use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
@@ -48,7 +47,7 @@ impl ProverBackend for BoogieBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        Ok(version_or_note(&self.binary(), "boogie", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "boogie", &self.config).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -87,7 +86,7 @@ impl ProverBackend for BoogieBackend {
         if verdict::assumes_a_claim(ProverKind::Boogie, source) {
             return Ok(false);
         }
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         let out = check_text("Boogie", &mut cmd, "check.bpl", source, &self.config).await?;
         // Boogie exits 0 after a failed verification and after a parse
         // error, so the summary line is the verdict.
@@ -214,7 +213,12 @@ mod tests {
             executable: PathBuf::from("boogie"),
             ..Default::default()
         });
-        if Command::new("boogie").arg("/?").output().await.is_err() {
+        if tokio::process::Command::new("boogie")
+            .arg("/?")
+            .output()
+            .await
+            .is_err()
+        {
             eprintln!("SKIP: no Boogie binary");
             return;
         }

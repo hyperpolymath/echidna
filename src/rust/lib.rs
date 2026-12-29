@@ -23,7 +23,6 @@ pub mod diagnostics; // Health monitoring and diagnostics
 pub mod disciplines; // Canonical TypeDiscipline taxonomy (katagoria transition)
 pub mod dispatch;
 pub mod exchange;
-pub mod executor;
 pub mod fault_tolerance; // Circuit breakers, retries, bulkheads
 pub mod ffi;
 pub mod gnn; // Graph Neural Network integration for proof search guidance

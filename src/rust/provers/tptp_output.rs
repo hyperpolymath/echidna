@@ -7,11 +7,11 @@
 //! provers including Leo-III, Satallax, Lash, agsyHOL, Vampire, E-Prover, etc.
 
 use super::process::run;
+use super::sandbox::Command;
 use super::{verdict, ProverConfig};
 use crate::core::{Goal, ProofState, Term};
 use anyhow::{bail, Context, Result};
 use std::process::Output;
-use tokio::process::Command;
 
 /// The SZS statuses a prover reported, in order.
 ///
@@ -167,7 +167,7 @@ pub(crate) async fn prove_each(
     parse: impl Fn(&str) -> Result<bool>,
 ) -> Result<bool> {
     for problem in problems {
-        let mut command = Command::new(&config.executable);
+        let mut command = config.command(&config.executable);
         let output = run(prover, command.args(args), problem, config.timeout + 5).await?;
         if !settle(prover, &output, &parse)? {
             return Ok(false);
@@ -237,7 +237,8 @@ pub(crate) async fn prove_each_satallax(
             .with_context(|| format!("{prover}: writing the problem file"))?;
         let output = run(
             prover,
-            Command::new(&config.executable)
+            config
+                .command(&config.executable)
                 .arg("-t")
                 .arg(config.timeout.to_string())
                 .arg(file.path()),
@@ -271,7 +272,7 @@ pub(crate) async fn decide_property(
         bail!("{prover} decides only {property}; a goal is not supported");
     }
     let system = verdict::required_source(prover, state, source_key)?;
-    let mut command = Command::new(&config.executable);
+    let mut command = config.command(&config.executable);
     let output = run(prover, &mut command, system, config.timeout + 5).await?;
     settle(prover, &output, |out| verdict::yes_no_verdict(prover, out))
 }

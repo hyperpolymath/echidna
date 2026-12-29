@@ -149,15 +149,11 @@ async fn verify_roundtrip_agda() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn verify_roundtrip_metamath() {
-    // Metamath's negative case (a deliberately broken .mm) would need a
-    // non-trivial database to construct.  Positive-only for now — the
-    // CLI shells out to `metamath; verify proof *` and only accepts the
-    // "All proofs verified" banner.
     check_pair(
         ProverKind::Metamath,
         "metamath",
         "trivial.mm",
-        "__no_bad_fixture__",
+        "trivial_bad.mm",
     )
     .await;
 }

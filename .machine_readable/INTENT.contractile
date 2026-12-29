@@ -42,7 +42,7 @@
   (ask-before-touching
     "src/rust/verification/ — trust pipeline; changes affect proof confidence"
     "src/rust/integrity/ — solver binary integrity; weakening enables supply chain attacks"
-    "src/rust/executor/ — sandboxed execution; changes affect isolation guarantees"
+    "src/rust/provers/sandbox.rs — sandboxed execution; changes affect isolation guarantees"
     "src/abi/*.idr — Idris2 formal proofs; must maintain zero believe_me"
     "src/rust/dispatch.rs — full trust-hardening dispatch pipeline"
     ".machine_readable/ — checkpoint files, format is specified"

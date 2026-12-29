@@ -14,7 +14,6 @@ use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResul
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 /// Whether a ForTheL text switches the verifier off with an instruction such
 /// as `[prove off]` or `[check no]`. Naproche then skips the obligations that
@@ -53,7 +52,7 @@ impl ProverBackend for NaprocheBackend {
         ProverKind::Naproche
     }
     async fn version(&self) -> Result<String> {
-        Ok(version_or_note(&self.binary(), "naproche", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "naproche", &self.config).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -90,7 +89,7 @@ impl ProverBackend for NaprocheBackend {
                 "Naproche: the text turns proving or checking off, so a pass is not a proof"
             ));
         }
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         let out = check_text("Naproche", &mut cmd, "check.ftl", src, &self.config).await?;
         Ok(out.status.success())
     }

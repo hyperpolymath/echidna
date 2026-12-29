@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -77,7 +76,8 @@ impl DafnyBackend {
     async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
         let output = run_without_input(
             "Dafny",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg("verify")
                 .arg(path),
             self.config.timeout + 5,
@@ -452,7 +452,9 @@ mod tests {
             timeout: 60,
             ..Default::default()
         });
-        let help = Command::new("dafny").args(["verify", "--help"]).output();
+        let help = tokio::process::Command::new("dafny")
+            .args(["verify", "--help"])
+            .output();
         if !help.await.is_ok_and(|o| o.status.success()) {
             eprintln!("SKIP: no Dafny 4 binary");
             return;

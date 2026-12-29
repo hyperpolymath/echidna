@@ -164,9 +164,9 @@ link:reports/2026-11-01-routing-and-rule-engine-recon.adoc[`+docs/reports/2026-1
 . *Dispatch* (`+dispatch.rs+`) — `+ProverDispatcher::select_prover+`
 picks the backend; under `+with_verisim+`, `+VeriSimAdvisor+` queries
 `+mv_prover_success_by_class+` for historical success-rate hints.
-. *Sandbox* (`+executor/+`) — Podman or bubblewrap process
-containment. Not in use yet: no backend starts its solver through it, and
-`+--sandbox+` other than `+none+` is refused.
+. *Sandbox* (`+provers/sandbox.rs+`) — a prover runs under bubblewrap when
+`+--sandbox bwrap+` or `+ECHIDNA_SANDBOX=bwrap+` asks for it, and is not started
+where that is not possible.
 . *Portfolio cross-check* (`+verification/portfolio.rs+`) — for SMT, run
 two independent solvers; ✓ if both agree.
 . *Certificate verification* (`+verification/certificates.rs+`) — replay

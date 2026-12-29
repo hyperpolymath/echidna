@@ -20,7 +20,6 @@ use nom::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::core::{
@@ -404,7 +403,7 @@ impl ProverBackend for AgdaBackend {
         }
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let p = std::path::Path::new(path);
-            let mut cmd = Command::new(&self.config.executable);
+            let mut cmd = self.config.command(&self.config.executable);
             // A bare file name has an empty parent; keep the current
             // directory then, since `current_dir("")` fails to spawn.
             if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -430,7 +429,9 @@ impl ProverBackend for AgdaBackend {
                 tokio::fs::create_dir_all(parent).await?;
             }
             tokio::fs::write(&input, source).await?;
-            let output = Command::new(&self.config.executable)
+            let output = self
+                .config
+                .command(&self.config.executable)
                 .current_dir(dir.path())
                 .args(self.verify_flags())
                 .arg(&file)

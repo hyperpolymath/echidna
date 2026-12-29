@@ -15,7 +15,6 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
@@ -66,7 +65,8 @@ impl ProverBackend for ZipperpositionBackend {
         tptp_output::one_conjecture("Zipperposition", source)?;
         tptp_output::check_source(
             "Zipperposition",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg("--input")
                 .arg("tptp"),
             source,

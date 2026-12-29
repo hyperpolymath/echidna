@@ -28,7 +28,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -460,7 +459,7 @@ impl ProverBackend for ProVerifBackend {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let output = run_without_input(
                 "ProVerif",
-                Command::new(&self.config.executable).arg(path),
+                self.config.command(&self.config.executable).arg(path),
                 self.config.timeout + 10,
             )
             .await?;
@@ -488,7 +487,7 @@ impl ProverBackend for ProVerifBackend {
         // Run proverif on the .pv file
         let output = run_without_input(
             "ProVerif",
-            Command::new(&self.config.executable).arg(&tmp_file),
+            self.config.command(&self.config.executable).arg(&tmp_file),
             self.config.timeout + 10,
         )
         .await?;

@@ -17,8 +17,6 @@ use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
@@ -82,11 +80,11 @@ impl ProverBackend for MizARBackend {
         let path = dir.path().join("article.miz");
         tokio::fs::write(&path, article).await?;
 
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("-atp")
             .arg(&path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .output_within(self.config.timeout)
             .await
             .context("Failed to run MizAR")?;

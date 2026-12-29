@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 pub struct TwelfBackend {
     config: ProverConfig,
 }
@@ -109,7 +108,9 @@ impl ProverBackend for TwelfBackend {
         }
         let output = super::process::run(
             "Twelf",
-            &mut Command::new(&self.config.executable),
+            self.config
+                .command(&self.config.executable)
+                .input_names(&*path),
             &format!("loadFile {path}\nOS.exit\n"),
             self.config.timeout + 5,
         )

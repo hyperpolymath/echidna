@@ -19,7 +19,6 @@ use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
@@ -1882,11 +1881,12 @@ impl PVSBackend {
         let pvs_path = self.config.executable.clone();
 
         let (mut process, group) = KillGroup::spawn(
-            Command::new(&pvs_path)
-                .arg("-batch")
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped()),
+            self.config.command(&pvs_path).arg("-batch"),
+            [
+                std::process::Stdio::piped(),
+                std::process::Stdio::piped(),
+                std::process::Stdio::piped(),
+            ],
         )
         .context("Failed to start PVS")?;
 
@@ -2824,7 +2824,9 @@ impl ProverBackend for PVSBackend {
     async fn version(&self) -> Result<String> {
         let pvs_path = self.config.executable.clone();
 
-        let output = Command::new(&pvs_path)
+        let output = self
+            .config
+            .command(&pvs_path)
             .arg("-version")
             .output_within(version_limit(self.config.timeout))
             .await
@@ -3003,12 +3005,13 @@ impl ProverBackend for PVSBackend {
             .parent()
             .unwrap_or_else(|| std::path::Path::new(""))
             .join("proveit");
-        let output = Command::new(&proveit)
+        let output = self
+            .config
+            .command(&proveit)
             .arg("--import-chain")
             .arg("--dir")
             .arg(summaries.path())
             .arg(path)
-            .stdin(std::process::Stdio::null())
             .output_within(self.config.timeout)
             .await
             .with_context(|| format!("Failed to invoke PVS ({})", proveit.display()))?;

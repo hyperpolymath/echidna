@@ -19,7 +19,6 @@ use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
@@ -1479,10 +1478,12 @@ impl Hol4Backend {
         let hol4_path = self.config.executable.clone();
 
         let (mut process, group) = KillGroup::spawn(
-            Command::new(&hol4_path)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped()),
+            &self.config.command(&hol4_path),
+            [
+                std::process::Stdio::piped(),
+                std::process::Stdio::piped(),
+                std::process::Stdio::piped(),
+            ],
         )
         .context("Failed to start HOL4")?;
 
@@ -2222,7 +2223,9 @@ impl ProverBackend for Hol4Backend {
     async fn version(&self) -> Result<String> {
         let hol4_path = self.config.executable.clone();
 
-        let output = Command::new(&hol4_path)
+        let output = self
+            .config
+            .command(&hol4_path)
             .arg("--version")
             .output_within(version_limit(self.config.timeout))
             .await
@@ -2376,7 +2379,7 @@ impl ProverBackend for Hol4Backend {
             .await
             .context("Failed to write HOL4 script")?;
         let token = crate::ids::temp_token();
-        let mut cmd = Command::new(&self.config.executable);
+        let mut cmd = self.config.command(&self.config.executable);
         // `export_theory` writes to the current directory, so run in the
         // temporary one and put the script's own directory on the load path.
         cmd.current_dir(dir.path());
@@ -2384,6 +2387,9 @@ impl ProverBackend for Hol4Backend {
             Some(path) => std::path::absolute(path)?.parent().map(PathBuf::from),
             None => None,
         };
+        if let Some(dir) = &origin {
+            cmd.input_names(dir);
+        }
         let commands = check_commands(&input, origin.as_deref(), &token);
         let output = super::process::run("HOL4", &mut cmd, &commands, self.config.timeout).await?;
         verdict::require_success("HOL4", &output)?;

@@ -107,10 +107,13 @@ fn a_sandbox_that_cannot_be_had_is_refused() {
     std::fs::write(file("z3"), fake).unwrap();
     let made = Command::new("chmod").arg("755").arg(file("z3")).status();
     assert!(made.unwrap().success());
-    let prove = |sandbox: &str| {
+    // The PATH decides whether bubblewrap is found.
+    let prove = |sandbox: &str, path: &std::path::Path, forced: &str| {
         let proof = file("p.smt2");
         let out = Command::new(env!("CARGO_BIN_EXE_echidna"))
             .env("ECHIDNA_SOLVER_MANIFEST", file("m.toml"))
+            .env("PATH", path)
+            .env("ECHIDNA_SANDBOX", forced)
             .args([
                 "prove",
                 "--prover",
@@ -124,12 +127,20 @@ fn a_sandbox_that_cannot_be_had_is_refused() {
             .unwrap();
         (String::from_utf8(out.stderr).unwrap(), out.status.code())
     };
-    for sandbox in ["bwrap", "podman"] {
-        let (stderr, code) = prove(sandbox);
-        assert_eq!(code, Some(1), "{sandbox}: {stderr}");
-        assert!(stderr.contains("is not implemented"), "{sandbox}: {stderr}");
-        assert!(!file("ran").exists(), "{sandbox}: the prover was started");
+    let nowhere = std::path::Path::new("/nonexistent");
+    for (sandbox, forced, why) in [
+        ("bwrap", "", "bubblewrap (bwrap) is not installed"),
+        ("none", "bwrap", "bubblewrap (bwrap) is not installed"),
+        // Not understood, so not taken for "none".
+        ("none", "yes", "bubblewrap (bwrap) is not installed"),
+        ("podman", "", "unknown sandbox mode: podman"),
+    ] {
+        let (stderr, code) = prove(sandbox, nowhere, forced);
+        assert_eq!(code, Some(1), "{sandbox}, {forced}: {stderr}");
+        assert!(stderr.contains(why), "{sandbox}, {forced}: {stderr}");
+        assert!(!file("ran").exists(), "{sandbox}, {forced}: it was started");
     }
-    prove("none");
+    let usual = std::path::PathBuf::from("/usr/bin:/bin");
+    prove("none", &usual, "");
     assert!(file("ran").exists(), "the fake prover works");
 }

@@ -38,11 +38,10 @@
 #![allow(dead_code)]
 
 use super::process::{version_limit, OutputWithin};
+use super::sandbox::Command;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -139,13 +138,11 @@ impl HPEcosystemBackend {
         } else {
             self.config.executable.clone()
         };
-        let mut cmd = Command::new(exe);
+        let mut cmd = self.config.command(exe);
         cmd.arg("check")
             .arg("--discipline")
             .arg(discipline)
-            .arg(input_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .arg(input_path);
         for arg in &self.config.args {
             cmd.arg(arg);
         }
@@ -210,7 +207,9 @@ impl ProverBackend for HPEcosystemBackend {
         } else {
             self.config.executable.clone()
         };
-        let output = Command::new(exe)
+        let output = self
+            .config
+            .command(exe)
             .arg("--version")
             .output_within(version_limit(self.config.timeout))
             .await;

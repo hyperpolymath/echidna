@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 pub struct TLAPSBackend {
     config: ProverConfig,
@@ -55,7 +54,7 @@ impl TLAPSBackend {
         }
         verdict::check_file(
             "TLAPS",
-            Command::new(&self.config.executable).arg(path),
+            self.config.command(&self.config.executable).arg(path),
             self.config.timeout + 5,
             |out| self.parse_result(out),
         )

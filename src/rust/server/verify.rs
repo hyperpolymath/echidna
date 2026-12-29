@@ -124,8 +124,6 @@ pub(super) async fn verify_raw_handler(
     State(app_state): State<AppState>,
     Json(req): Json<VerifyRequest>,
 ) -> Result<Json<VerifyRawResponse>, AppError> {
-    use tokio::process::Command;
-
     info!("Verify_raw request for prover: {:?}", req.prover);
 
     if req.content.trim().is_empty() {
@@ -232,7 +230,7 @@ pub(super) async fn verify_raw_handler(
 
     // Run the prover. cd to tmpdir for provers that care about module
     // name = filename (agda, coq, idris2, lean).
-    let mut cmd = Command::new(&program);
+    let mut cmd = app_state.dispatcher.prover_config().command(&program);
     cmd.current_dir(tmpdir);
     for arg in &args {
         cmd.arg(arg);

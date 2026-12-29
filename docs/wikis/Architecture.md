@@ -14,7 +14,7 @@ workspace crates in `crates/`) owns dispatch, the trust pipeline, and the prover
 backend implementations (105 implementation files behind 141 `ProverKind`
 variants — see [`docs/PROVER_COUNT.adoc`](https://github.com/hyperpolymath/echidna/blob/main/docs/PROVER_COUNT.adoc)). Four API surfaces (CLI, REPL, REST/GraphQL
 on port 8000, gRPC on port 50051) hit `ProverDispatcher`, which picks a
-backend, runs the verification under sandboxing (Podman / bubblewrap), and
+backend, runs the verification (under bubblewrap, when asked for), and
 walks the proof through the trust pipeline. A **Julia ML sidecar**
 (`src/julia/`, port 8090) provides GNN-based premise ranking, tactic
 suggestion, and accumulates per-(prover, domain) success-rate weights from
@@ -240,7 +240,7 @@ over both files; the per-PR `er-drift` gate is tracked alongside.
 
 1. Integrity (SHAKE3-512 + BLAKE3 of solver binaries against `config/solver-manifest.toml`)
 2. Dispatch (select backend; optionally history-guided via `VeriSimAdvisor`)
-3. Sandbox (Podman / bubblewrap)
+3. Sandbox (bubblewrap, when asked for)
 4. Portfolio cross-check (SMT: two independent solvers must agree)
 5. Certificate verification (replay Alethe / DRAT-LRAT / TSTP independently)
 6. Axiom tracking (Safe / Noted / Warning / Reject)

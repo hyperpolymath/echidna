@@ -30,9 +30,9 @@ toc::[]
 | >= 1.0
 | `cargo install just` or https://just.systems
 
-| Podman
-| >= 4.0
-| `dnf install podman` / `apt install podman` — preferred sandbox
+| bubblewrap
+| any
+| `dnf install bubblewrap` / `apt install bubblewrap` — for `--sandbox bwrap`
 
 | pkg-config + openssl-devel
 | system

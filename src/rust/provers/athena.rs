@@ -13,7 +13,6 @@ use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResul
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 /// Whether Athena's output reports a theorem and no error.
 ///
@@ -61,7 +60,7 @@ impl ProverBackend for AthenaBackend {
         ProverKind::Athena
     }
     async fn version(&self) -> Result<String> {
-        Ok(version_or_note(&self.binary(), "athena", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "athena", &self.config).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -98,7 +97,7 @@ impl ProverBackend for AthenaBackend {
                 "Athena: the source uses `{word}`, so its output is not evidence of a proof"
             ));
         }
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         let out = check_text("Athena", &mut cmd, "check.ath", src, &self.config).await?;
         Ok(out.status.success() && proves_a_theorem(&super::verdict::combined(&out)))
     }

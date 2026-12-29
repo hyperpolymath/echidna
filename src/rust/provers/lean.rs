@@ -26,9 +26,7 @@ use nom::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::sync::Mutex;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -267,11 +265,8 @@ impl LeanBackend {
     /// whatever the status. `verify_proof` needs the streams on success
     /// too: Lean 4 exits 0 on a `sorry` and reports it only as a warning.
     async fn run_lean_raw(&self, args: &[&str]) -> Result<LeanRun> {
-        let mut cmd = Command::new(self.lean_executable());
-        cmd.args(&self.config.args)
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut cmd = self.config.command(self.lean_executable());
+        cmd.args(&self.config.args).args(args);
 
         // Lean 4 has no `-I` flag: it finds imported `.olean` files on
         // LEAN_PATH. Library paths go in front of any inherited value.
@@ -315,8 +310,8 @@ impl LeanBackend {
 
     /// Run Lake command
     async fn run_lake(&self, args: &[&str], cwd: Option<&PathBuf>) -> Result<String> {
-        let mut cmd = Command::new(self.lake_executable());
-        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut cmd = self.config.command(self.lake_executable());
+        cmd.args(args);
 
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
