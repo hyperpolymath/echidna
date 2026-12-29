@@ -48,22 +48,63 @@ mod untrusted_text {
         ("z3", ProverKind::Z3),
     ];
 
-    fn word() -> impl Strategy<Value = &'static str> {
-        let mut words: Vec<_> = WORDS.split(' ').filter(|w| !w.is_empty()).collect();
-        words.extend([" ", "\n"]);
-        select(words)
+    /// `proofs/` has no TypedWasm program.
+    const TWASM: &str = "region Player { hp: i32; linear pos: ref(Vec); nullable tag: ?i64; }[4]\n\
+        module game export region Player\nregion.get Player[1] .hp\n\
+        region.set Player[2] .hp, 7\neffect Player { read; write; }\n\
+        linear.acquire Player\nlinear.release Player\n";
+
+    /// `WORDS`, and as often one of the short strings in the parser's own
+    /// source, which are the words it looks for.
+    fn words(kind: ProverKind) -> impl Strategy<Value = String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let name = format!("{kind:?}").to_lowercase();
+        let mut sources: Vec<_> = std::fs::read_dir(root.join("src/rust/provers"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let stem = path.file_stem().unwrap().to_string_lossy();
+                stem.replace('_', "") == name
+            })
+            .collect();
+        if kind == ProverKind::TypedWasm {
+            sources.push(root.join("crates/typed_wasm/src/lib.rs"));
+        }
+        if sources.is_empty() {
+            sources.push(root.join("src/rust/provers/hp_ecosystem.rs"));
+        }
+        let literal = regex::Regex::new(r#""((?:[^"\\]|\\.)*)""#).unwrap();
+        let mut own: Vec<String> = Vec::new();
+        for path in sources {
+            let source = std::fs::read_to_string(path).unwrap();
+            let code = source.split("mod tests {").next().unwrap();
+            own.extend(
+                literal
+                    .captures_iter(code)
+                    .map(|c| {
+                        c[1].replace("\\n", "\n")
+                            .replace("\\\"", "\"")
+                            .replace("\\\\", "\\")
+                    })
+                    .filter(|word| !word.is_empty() && word.split(' ').count() <= 4),
+            );
+        }
+        let mut common: Vec<_> = WORDS.split(' ').filter(|w| !w.is_empty()).collect();
+        common.extend([" ", "\n"]);
+        let common = select(common).prop_map(str::to_string);
+        prop_oneof![common, select(own)]
     }
 
-    fn soup() -> impl Strategy<Value = String> {
+    fn soup(kind: ProverKind) -> impl Strategy<Value = String> {
         let gap = select(vec!["", " ", " ", "\n"]);
-        let words = proptest::collection::vec((word(), gap), 0..40)
-            .prop_map(|v| v.iter().flat_map(|(w, gap)| [*w, *gap]).collect());
+        let words = proptest::collection::vec((words(kind), gap), 0..40)
+            .prop_map(|v| v.into_iter().map(|(w, gap)| w + gap).collect());
         prop_oneof![3 => words, 1 => any::<String>()]
     }
 
     /// A real file with a few places damaged.
-    fn damaged(files: Vec<String>) -> impl Strategy<Value = String> {
-        let edit = (any::<Index>(), any::<Index>(), word(), 0..4u8);
+    fn damaged(kind: ProverKind, files: Vec<String>) -> impl Strategy<Value = String> {
+        let edit = (any::<Index>(), any::<Index>(), words(kind), 0..5u8);
         let edits = proptest::collection::vec(edit, 1..8);
         (select(files), edits).prop_map(|(text, edits)| {
             let mut text: Vec<char> = text.chars().collect();
@@ -77,6 +118,7 @@ mod untrusted_text {
                         let copy = text[at..end].to_vec();
                         drop(text.splice(at..at, copy));
                     },
+                    3 if end > at => text.swap(at, end - 1),
                     _ => text.truncate(at.max(1)),
                 }
             }
@@ -112,7 +154,7 @@ mod untrusted_text {
         for kind in ProverKind::iter() {
             let backend = backend(kind);
             runner()
-                .run(&soup(), |text| {
+                .run(&soup(kind), |text| {
                     let _ = parse(&*backend, &text);
                     Ok(())
                 })
@@ -122,19 +164,23 @@ mod untrusted_text {
 
     #[test]
     fn no_parser_panics_on_a_damaged_proof_file() {
+        let mut files = vec![(ProverKind::TypedWasm, vec![TWASM.to_string()])];
         for (dir, kind) in FILES {
-            let files: Vec<String> = std::fs::read_dir(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("proofs")
-                    .join(dir),
-            )
-            .unwrap()
-            .filter_map(|entry| std::fs::read_to_string(entry.unwrap().path()).ok())
-            .collect();
-            assert!(!files.is_empty(), "no files in proofs/{dir}");
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("proofs")
+                .join(dir);
+            let texts: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|entry| std::fs::read_to_string(entry.unwrap().path()).ok())
+                .collect();
+            assert!(!texts.is_empty(), "no files in {dir:?}");
+            files.push((kind, texts));
+        }
+        for (kind, texts) in files {
             let backend = backend(kind);
+            assert!(texts.iter().any(|text| parse(&*backend, text).is_ok()));
             runner()
-                .run(&damaged(files), |text| {
+                .run(&damaged(kind, texts), |text| {
                     let _ = parse(&*backend, &text);
                     Ok(())
                 })
@@ -191,6 +237,7 @@ mod untrusted_text {
             miz(format!("x{}", row(" + x"))),
             miz(format!("{}x{r}", row("f("))),
             format!("fof(a, axiom, {}x{r}).\n", row("~(")),
+            format!("region r {{ f: {}i32; }}\n", row("?")),
             format!("{}x{}", row("(* "), row(" *)")),
             format!("$c x $. t $p x{} $= x $.\n", row(" x")),
         ]

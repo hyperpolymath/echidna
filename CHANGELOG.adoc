@@ -18,7 +18,8 @@ Z3 now refuse a term more than 256 levels deep (`+echidna::nesting+`).
 parser round for ever. `+x=>y+` and `+a+b+` without spaces are now read, and so is
 `+==>+` in a HOL4 term.
 * Letters outside ASCII crashed the parsers of HOL Light, Mizar and Coq, and an
-unclosed bracket that of Lean.
+unclosed bracket that of Lean. Brackets in the wrong order, or a long row of `+?+`,
+stopped that of TypedWasm.
 * The CVC5 backend read a script line by line, so two assertions on one line
 became one wrong goal. CVC5 itself always got the original text. The backend now
 uses the SMT-LIB reader of `+exchange+`.
