@@ -18,15 +18,11 @@ provider = "cloudflare"
 hostname = "nesy-prover.dev"
 host = "cloudflare-pages"
 built-by = ".github/workflows/pages.yml"
-generator = "none"
 content-root = "site/"
 extra-assets = "echidna-playground/"
 output-dir = "_site"
 status = "content-merged-not-live"
 
-[surfaces.website.constraints]
-# Checked by pages.yml before upload; not a full accessibility audit.
-checks = ["files-present", "lang", "title", "exactly-one-h1", "local-links-resolve"]
 
 [surfaces.api]
 hostname = "api.nesy-prover.dev"
