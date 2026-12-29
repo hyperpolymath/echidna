@@ -57,7 +57,7 @@ fn prover(dir: &Path, body: &str) -> PathBuf {
 
 /// What `body` prints when it runs as a prover on `argument`.
 async fn run(sandbox: SandboxMode, body: &str, argument: &Path) -> String {
-    let dir = tempfile::tempdir_in(std::env::current_dir().unwrap().join("target")).unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let mut command = config(sandbox).command(prover(dir.path(), body));
     let output = output_within(command.arg(argument), LIMIT).await.unwrap();
     String::from_utf8(output.stdout).unwrap().trim().to_string()
@@ -79,7 +79,7 @@ async fn a_hostile_prover_is_held() {
     }
     // Two directories outside the temporary one: the user's proof, and a
     // neighbour that no command names.
-    let root = std::env::current_dir().unwrap().join("target");
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     let project = tempfile::tempdir_in(&root).unwrap();
     let elsewhere = tempfile::tempdir_in(&root).unwrap();
     let proof = project.path().join("proof.smt2");
@@ -158,7 +158,7 @@ async fn nothing_outlives_an_abandoned_run() {
         (SandboxMode::None, "31.4159", true),
         (SandboxMode::Bwrap, "27.1828", false),
     ] {
-        let dir = tempfile::tempdir_in("target").unwrap();
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let body = format!("setsid sleep {seconds} & wait");
         let mut command =
             config(sandbox).command(prover(&dir.path().canonicalize().unwrap(), &body));
@@ -259,8 +259,7 @@ async fn real_provers_answer_the_same() {
         }
         for (source, proved) in [(right, true), (wrong, false)] {
             // From text, and from a file in the user's own directory.
-            let dir =
-                tempfile::tempdir_in(std::env::current_dir().unwrap().join("target")).unwrap();
+            let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
             let file = dir.path().join(format!("proof.{extension}"));
             std::fs::write(&file, source).unwrap();
             for sandbox in [SandboxMode::None, SandboxMode::Bwrap] {
