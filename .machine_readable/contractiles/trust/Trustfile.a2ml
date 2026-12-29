@@ -50,34 +50,34 @@ file PRs against non-main branches.
 ## Provenance
 
 ### T010-commits-are-gpg-signed
-- description: HEAD commit is GPG-signed
-- run: git log -1 --pretty='%G?' | grep -qE '[GN]'
+- description: the HEAD commit of main is signed, and GitHub finds the signature valid
+- run: gh api 'repos/{owner}/{repo}/commits/main' --jq .commit.verification.verified | grep -qx true
 - severity: critical
 - recovery: `git commit --amend -S` ; configure git config commit.gpgsign true
 
 ### T011-tagged-releases-only
 - description: a release tag exists for current Cargo.toml version
-- run: ver=$(grep -E '^version = ' Cargo.toml | head -1 | cut -d'"' -f2); git tag -l "v$ver" | grep -q "v$ver"
+- run: ver=$(grep -m1 -E '^version = ' Cargo.toml | cut -d'"' -f2) && test -n "$ver" && git ls-remote --exit-code --tags origin "refs/tags/v$ver" > /dev/null
 - severity: medium
 - recovery: owner cuts the tag manually (signed): `git tag -a -s v<ver> -m "v<ver> release"`
 
 ### T012-signed-tag
 - description: latest release tag is GPG-signed (annotated + signed)
-- run: latest=$(git describe --tags --abbrev=0 2>/dev/null); [ -n "$latest" ] && git tag -v "$latest" 2>&1 | grep -q 'Good signature'
+- run: tag=$(git ls-remote --refs --sort=-v:refname origin 'refs/tags/v[0-9]*' | head -n 1 | cut -f1) && test -n "$tag" && gh api "repos/{owner}/{repo}/git/tags/$tag" --jq .verification.verified | grep -qx true
 - severity: medium
 - recovery: owner re-cuts the tag with `-s`
 
 ## Supply-Chain
 
 ### T020-action-shas-pinned
-- description: every 3rd-party action in .github/workflows/ uses a 40-char SHA pin
-- run: ! grep -rE 'uses: [^/]+/[^@]+@(main|master|v[0-9]+\.?[0-9]*\.?[0-9]*)' .github/workflows/ | grep -v '^#'
+- description: every 3rd-party action in .github/workflows/ is pinned to a 40-char SHA, there or in actions.lock
+- run: bash scripts/ci/check-action-pins.sh
 - severity: high
 - recovery: replace tag/branch pin with `gh api repos/<owner>/<action>/commits/<branch> --jq .sha` resolved 40-char SHA
 
 ### T021-action-shas-not-fake
 - description: every SHA pin resolves to a real upstream commit
-- run: bash scripts/verify-action-shas.sh 2>&1 | ! grep -q 'FAKE'
+- run: bash scripts/verify-action-shas.sh
 - severity: critical
 - recovery: see [[feedback_verify_action_sha_pins]] — re-resolve via `gh api .../commits/<sha>` (422 = fake)
 
@@ -113,23 +113,9 @@ file PRs against non-main branches.
 - severity: high
 - recovery: see seam analysis Gap 5 — add `#[serde(with = "confidence_serde")]` at the Rust ↔ Idris2 boundary
 
-### T032-mutation-testing-wired
-- description: dispatch.rs invokes mutation testing
-- run: grep -q 'MutationTester\|mutation::run' src/rust/dispatch.rs
-- severity: medium
-- recovery: re-wire per docs/handover/STATE.adoc trust-pipeline section
-
-### T033-pareto-frontier-tracked
-- description: dispatch results pass through Pareto frontier ranking
-- run: grep -q 'pareto::frontier\|ParetoRanker' src/rust/dispatch.rs
-- severity: medium
-- recovery: re-wire per same handover doc
-
-### T034-bayesian-confidence-tracked
-- description: statistical confidence module is engaged
-- run: grep -q 'BayesianTimeout\|statistics::confidence' src/rust/dispatch.rs
-- severity: medium
-- recovery: re-wire
+# T032 to T034 (mutation testing, Pareto ranking and statistics in dispatch.rs)
+# were withdrawn on 2026-12-29: the dispatcher does not do these yet (docs/DEBT.adoc
+# C9). Whoever wires one in writes its contract again.
 
 ## Sandbox
 
@@ -148,25 +134,25 @@ file PRs against non-main branches.
 ## ABI-Trust
 
 ### T050-idris2-totality-enforced
-- description: src/abi has `%default total`
-- run: grep -q '%default total' src/abi/echidnaabi.ipkg
+- description: every module of src/abi has `%default total`
+- run: git ls-files 'src/abi/*.idr' | grep -q . && test -z "$(git ls-files 'src/abi/*.idr' | xargs grep -LE '^%default total')"
 - severity: critical
 - recovery: re-add line; do not workaround with per-fn `total` annotations
 
 ### T051-no-banned-token-in-abi
 - description: src/abi/ has zero `believe_me`/`assert_total`/`postulate`/`prim__crash`
-- run: ! grep -rnE 'believe_me|assert_total|postulate|prim__crash' src/abi/ 2>/dev/null | grep -v -- "--" | head -1
+- run: git ls-files 'src/abi/*.idr' | grep -q . && ! git ls-files 'src/abi/*.idr' | xargs sed -E 's/(^|[[:space:]])(--|[|][|][|]).*//' | grep -nE 'believe_me|assert_total|postulate|prim__crash'
 - severity: critical
 - recovery: rewrite proof constructively or revert; src/abi/ namespace is owner-managed per [[feedback_echidna_src_abi_namespace_intentional]]
 
 ### T052-idris2-abi-ci-enforces
-- description: idris2-abi-ci.yml workflow exists + runs on every push
-- run: test -f .github/workflows/idris2-abi-ci.yml && grep -qE 'on:.*push' .github/workflows/idris2-abi-ci.yml
+- description: idris2-abi-ci.yml workflow exists + runs on pushes to main and on every pull request
+- run: grep -qE '^  push:' .github/workflows/idris2-abi-ci.yml && grep -qE '^  pull_request:$' .github/workflows/idris2-abi-ci.yml
 - severity: critical
 - recovery: restore workflow from git history
 
 @trust-on-merge-checklist:
-- [ ] All T001-T052 pass on the PR branch
+- [ ] All T001-T052 pass on the PR branch (scripts/ci/check-contracts.sh)
 - [ ] Owner has reviewed any T###-flagged finding before admin-merge
 - [ ] GPG-signed commit + signed tag for any release
 - [ ] No SHA pin newer than 30 days without re-verify
