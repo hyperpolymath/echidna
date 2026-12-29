@@ -27,6 +27,7 @@ use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{
     Context as CoreContext, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
 };
+use crate::nesting::{deepen, nested};
 
 // ============================================================================
 // HOL4 AST Types
@@ -382,6 +383,13 @@ impl HOL4Parser {
         }
     }
 
+    fn at(&mut self, s: &str) -> bool {
+        let start = self.pos;
+        let found = self.try_consume(s);
+        self.pos = start;
+        found
+    }
+
     fn try_consume(&mut self, s: &str) -> bool {
         self.skip_whitespace();
         let start = self.pos;
@@ -469,6 +477,10 @@ impl HOL4Parser {
 
     /// Parse a HOL4 term
     pub fn parse_term(&mut self) -> Result<HOL4Term> {
+        nested(|| self.parse_term_step())
+    }
+
+    fn parse_term_step(&mut self) -> Result<HOL4Term> {
         self.parse_term_or()
     }
 
@@ -477,6 +489,7 @@ impl HOL4Parser {
 
         while self.try_consume("\\/") || self.try_consume("∨") {
             let right = self.parse_term_and()?;
+            deepen()?;
             left = HOL4Term::Comb {
                 operator: "\\/".to_string(),
                 left: Box::new(left),
@@ -492,6 +505,7 @@ impl HOL4Parser {
 
         while self.try_consume("/\\") || self.try_consume("∧") {
             let right = self.parse_term_impl()?;
+            deepen()?;
             left = HOL4Term::Comb {
                 operator: "/\\".to_string(),
                 left: Box::new(left),
@@ -506,7 +520,7 @@ impl HOL4Parser {
         let left = self.parse_term_eq()?;
 
         if self.try_consume("==>") || self.try_consume("⇒") {
-            let right = self.parse_term_impl()?; // Right associative
+            let right = nested(|| self.parse_term_impl())?; // Right associative
             return Ok(HOL4Term::Comb {
                 operator: "==>".to_string(),
                 left: Box::new(left),
@@ -520,8 +534,10 @@ impl HOL4Parser {
     fn parse_term_eq(&mut self) -> Result<HOL4Term> {
         let mut left = self.parse_term_rel()?;
 
-        while self.try_consume("=") {
+        // The first `=` of `==>` is no equation.
+        while !self.at("==>") && self.try_consume("=") {
             let right = self.parse_term_rel()?;
+            deepen()?;
             left = HOL4Term::Comb {
                 operator: "=".to_string(),
                 left: Box::new(left),
@@ -550,6 +566,7 @@ impl HOL4Parser {
 
             if let Some(op) = op {
                 let right = self.parse_term_add()?;
+                deepen()?;
                 left = HOL4Term::Comb {
                     operator: op.to_string(),
                     left: Box::new(left),
@@ -579,6 +596,7 @@ impl HOL4Parser {
 
             if let Some(op) = op {
                 let right = self.parse_term_mul()?;
+                deepen()?;
                 left = HOL4Term::Comb {
                     operator: op.to_string(),
                     left: Box::new(left),
@@ -608,6 +626,7 @@ impl HOL4Parser {
 
             if let Some(op) = op {
                 let right = self.parse_term_unary()?;
+                deepen()?;
                 left = HOL4Term::Comb {
                     operator: op.to_string(),
                     left: Box::new(left),
@@ -626,7 +645,7 @@ impl HOL4Parser {
 
         // Negation
         if self.try_consume("~") || self.try_consume("¬") {
-            let inner = self.parse_term_unary()?;
+            let inner = nested(|| self.parse_term_unary())?;
             return Ok(HOL4Term::App {
                 func: Box::new(HOL4Term::Const {
                     name: "~".to_string(),
@@ -654,6 +673,7 @@ impl HOL4Parser {
             // Try to parse an argument
             let start = self.pos;
             if let Ok(arg) = self.parse_term_atom() {
+                deepen()?;
                 term = HOL4Term::App {
                     func: Box::new(term),
                     arg: Box::new(arg),
@@ -910,6 +930,10 @@ impl HOL4Parser {
 
     /// Parse a HOL4 type
     pub fn parse_type(&mut self) -> Result<HOL4Type> {
+        nested(|| self.parse_type_step())
+    }
+
+    fn parse_type_step(&mut self) -> Result<HOL4Type> {
         self.parse_type_fun()
     }
 
@@ -917,7 +941,7 @@ impl HOL4Parser {
         let left = self.parse_type_prod()?;
 
         if self.try_consume("->") || self.try_consume("→") {
-            let right = self.parse_type_fun()?; // Right associative
+            let right = nested(|| self.parse_type_fun())?; // Right associative
             return Ok(HOL4Type::TyFun {
                 domain: Box::new(left),
                 range: Box::new(right),
@@ -945,7 +969,7 @@ impl HOL4Parser {
         let left = self.parse_type_app()?;
 
         if self.try_consume("+") {
-            let right = self.parse_type_sum()?;
+            let right = nested(|| self.parse_type_sum())?;
             return Ok(HOL4Type::TySum {
                 left: Box::new(left),
                 right: Box::new(right),
@@ -2535,6 +2559,28 @@ impl ProverBackend for Hol4Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_terms_and_types_are_refused() {
+        let deep =
+            |open: &str, close: &str| format!("{}x{}", open.repeat(20_000), close.repeat(20_000));
+        for text in [
+            deep("(", ")"),
+            deep("~", ""),
+            deep("x ==> ", ""),
+            deep("", " /\\ x"),
+            deep("", " x"),
+            deep("!x. ", ""),
+        ] {
+            let error = HOL4Parser::new(&text).parse_term().unwrap_err().to_string();
+            assert!(error.contains("levels deep"), "{error}");
+        }
+        for text in [deep("(", ")"), deep("x -> ", ""), deep("x + ", "")] {
+            let error = HOL4Parser::new(&text).parse_type().unwrap_err().to_string();
+            assert!(error.contains("levels deep"), "{error}");
+        }
+        assert!(HOL4Parser::new("(x /\\ y) ==> ~z").parse_term().is_ok());
+    }
 
     /// Output of a real HOL4 (Trindemossen 1, standard kernel).
     #[test]

@@ -240,7 +240,7 @@ fn parse_alethe_step(body: &str) -> Result<AletheStep, ExchangeError> {
     if id.is_empty() {
         return Err(ExchangeError::ParseError("missing step id".into()));
     }
-    let (clause, after_clause) = take_parenthesised(after_id.trim());
+    let (clause, after_clause) = take_parenthesised(after_id.trim())?;
 
     let mut rule = String::new();
     let mut premises: Vec<String> = Vec::new();
@@ -253,11 +253,11 @@ fn parse_alethe_step(body: &str) -> Result<AletheStep, ExchangeError> {
             rule = val;
             rest = after.trim().to_string();
         } else if let Some(r) = rest.strip_prefix(":premises ") {
-            let (block, after) = take_parenthesised(r);
+            let (block, after) = take_parenthesised(r)?;
             premises = block.split_whitespace().map(str::to_string).collect();
             rest = after.trim().to_string();
         } else if let Some(r) = rest.strip_prefix(":args ") {
-            let (block, after) = take_parenthesised(r);
+            let (block, after) = take_parenthesised(r)?;
             args = block.split_whitespace().map(str::to_string).collect();
             rest = after.trim().to_string();
         } else {
@@ -297,34 +297,29 @@ fn split_first_token(s: &str) -> (String, String) {
     }
 }
 
-fn take_parenthesised(s: &str) -> (String, String) {
+fn take_parenthesised(s: &str) -> Result<(String, String), ExchangeError> {
     let s = s.trim_start();
     if !s.starts_with('(') {
         // Fallback: take next single token.
-        return split_first_token(s);
+        return Ok(split_first_token(s));
     }
     let mut depth = 0i32;
-    let mut end = 0;
+    let mut end = None;
     for (i, c) in s.char_indices() {
         match c {
             '(' => depth += 1,
             ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    end = i;
+                    end = Some(i);
                     break;
                 }
             },
             _ => {},
         }
     }
-    let block = s[1..end].to_string();
-    let rest = if end + 1 < s.len() {
-        s[end + 1..].trim().to_string()
-    } else {
-        String::new()
-    };
-    (block, rest)
+    let end = end.ok_or_else(|| ExchangeError::ParseError(format!("unclosed bracket: {s}")))?;
+    Ok((s[1..end].to_string(), s[end + 1..].trim().to_string()))
 }
 
 #[cfg(test)]

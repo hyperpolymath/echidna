@@ -73,13 +73,14 @@ verification — complements it.
 
 Automatically generated test cases verify core invariants hold.
 
-*Implementation*: `+tests/property_tests.rs+` using PropTest: -
-Confidence scores always in [0, 1] - Tactic serialization roundtrips
-correctly - Deterministic: same input → same output - No empty
-suggestions for valid goals - Parsing handles all valid syntax - Memory
-bounded (no leaks)
+*Implementation*: `+tests/property_tests.rs+` tries each property on a thousand
+generated inputs. Every prover's parser returns a state or an error on any text,
+and refuses a term more than 256 levels deep. The exchange formats read back what
+they wrote. A verdict does not depend on the order of the answers, and is
+"`proved`" only if a prover proved it. `+fuzz/fuzz_targets/fuzz_parsers.rs+` and
+`+fuzz_exchange.rs+` try the same on inputs that a fuzzer searches for.
 
-*Guarantee*: Statistical confidence that implementation matches spec.
+*Guarantee*: none beyond the inputs that were tried.
 
 ==== Layer 5: Formal Proof Validator (META-VERIFICATION)
 

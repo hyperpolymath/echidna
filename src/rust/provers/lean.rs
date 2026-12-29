@@ -36,6 +36,7 @@ use crate::core::{
     Context as ProofContext, Definition, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
     Theorem,
 };
+use crate::nesting::nested;
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
 
 /// One run of the `lean` binary: exit status and both output streams.
@@ -692,6 +693,10 @@ impl LeanBackend {
 
     /// Simple expression parser for tactic state output
     fn parse_lean_expr_simple(&self, input: &str) -> Result<LeanExpr> {
+        nested(|| self.parse_lean_expr_simple_step(input))
+    }
+
+    fn parse_lean_expr_simple_step(&self, input: &str) -> Result<LeanExpr> {
         let input = input.trim();
 
         // Handle basic cases
@@ -1163,7 +1168,7 @@ fn parse_parameters(input: &str) -> IResult<&str, Vec<(String, LeanExpr)>> {
         if trimmed.starts_with('(') || trimmed.starts_with('{') || trimmed.starts_with('[') {
             // Find matching close
             let mut depth = 1;
-            let mut end_idx = 1;
+            let mut end_idx = 0;
             for (i, c) in trimmed[1..].char_indices() {
                 if c == '(' || c == '{' || c == '[' {
                     depth += 1;
@@ -1174,6 +1179,10 @@ fn parse_parameters(input: &str) -> IResult<&str, Vec<(String, LeanExpr)>> {
                         break;
                     }
                 }
+            }
+
+            if end_idx == 0 {
+                break; // never closed
             }
 
             // Parse the parameter content (simplified)
@@ -1673,6 +1682,19 @@ impl ProverBackend for LeanBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_goals_are_refused() {
+        let backend = LeanBackend::new(ProverConfig::default());
+        for text in ["x -> ".repeat(20_000) + "x", "x ".repeat(20_000)] {
+            let error = backend
+                .parse_lean_expr_simple(&text)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("levels deep"), "{error}");
+        }
+        assert!(backend.parse_lean_expr_simple("Nat -> Nat").is_ok());
+    }
 
     /// The audit's proof of `False` (2026-12-24, F1).
     const POC_SCAFFOLD_FALSE: &str =

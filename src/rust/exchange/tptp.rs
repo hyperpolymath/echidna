@@ -159,62 +159,49 @@ impl TptpExchange {
         let mut includes: Vec<String> = Vec::new();
         let mut dialect: Option<TptpDialect> = None;
 
-        // Collapse line continuations and strip line-level comments. TPTP
-        // statements end in a period and may span multiple lines.
-        let mut cleaned = String::new();
-        for raw_line in content.lines() {
-            let line = match raw_line.find('%') {
-                Some(i) => &raw_line[..i],
-                None => raw_line,
-            };
-            cleaned.push_str(line.trim());
-            cleaned.push(' ');
-        }
-
-        // Tokenise on statement terminators. We treat `).` at the end of
-        // a top-level annotated formula as the terminator and split there.
-        for raw_stmt in split_top_level(&cleaned) {
+        for raw_stmt in split_statements(content)? {
             let stmt = raw_stmt.trim();
             if stmt.is_empty() {
                 continue;
             }
 
-            if let Some(rest) = stmt.strip_prefix("include(") {
-                let inner = strip_one_trailing_paren(rest)
-                    .trim_matches('\'')
-                    .trim_matches('"');
-                includes.push(inner.to_string());
+            let malformed =
+                || ExchangeError::ParseError(format!("malformed annotated formula: {}", stmt));
+            let (kw, body) = stmt.split_once('(').ok_or_else(malformed)?;
+            let parts = split_annotated(body.strip_suffix(')').ok_or_else(malformed)?);
+            if parts.iter().any(|part| part.trim().is_empty()) {
+                return Err(malformed());
+            }
+
+            let kw = kw.trim();
+            if kw == "include" {
+                // `include('file', [names])` takes only some of the file.
+                match parts.as_slice() {
+                    [file] => includes.push(file.trim().trim_matches(['\'', '"']).to_string()),
+                    _ => return Err(malformed()),
+                }
                 continue;
             }
 
-            // Match an annotated formula keyword: cnf|fof|tff|thf|tcf.
-            let (kw, body) = match stmt.find('(') {
-                Some(i) => (&stmt[..i], &stmt[i + 1..]),
-                None => continue,
-            };
-            let kw = kw.trim();
             let dial = TptpDialect::from_keyword(kw)
                 .ok_or_else(|| ExchangeError::ParseError(format!("unknown keyword: {}", kw)))?;
-            dialect = Some(match dialect {
-                None => dial,
-                Some(d) => d, // first dialect wins; mixed inputs allowed
-            });
-
-            // body looks like: name, role, formula [, source]. Strip exactly
-            // one trailing ')' to balance the keyword's opening '(' without
-            // eating any inner parens that close at end of formula.
-            let body = strip_one_trailing_paren(body).trim();
-            let parts = split_annotated(body);
-            if parts.len() < 3 {
+            // A problem is written back under one keyword, and a `cnf` clause
+            // does not mean what the same text means as `fof`.
+            if *dialect.get_or_insert(dial) != dial {
                 return Err(ExchangeError::ParseError(format!(
-                    "malformed annotated formula: {}",
-                    stmt
+                    "{} after another dialect: {}",
+                    kw, stmt
                 )));
+            }
+
+            // name, role, formula [, source [, info]]
+            if parts.len() < 3 {
+                return Err(malformed());
             }
             let name = parts[0].trim().to_string();
             let role = TptpRole::from_str(parts[1].trim());
             let formula = parts[2].trim().to_string();
-            let source = parts.get(3).map(|s| s.trim().to_string());
+            let source = (parts.len() > 3).then(|| parts[3..].join(",").trim().to_string());
 
             let f = TptpFormula {
                 name,
@@ -225,7 +212,9 @@ impl TptpExchange {
 
             match role {
                 TptpRole::Conjecture => {
-                    conjecture = Some(f);
+                    if conjecture.replace(f).is_some() {
+                        return Err(ExchangeError::ParseError("more than one conjecture".into()));
+                    }
                 },
                 _ => axioms.push(f),
             }
@@ -256,22 +245,19 @@ impl TptpExchange {
             out.push_str(&format!("include('{}').\n", inc));
         }
         let kw = problem.dialect.keyword();
-        for f in &problem.axioms {
+        for f in problem.axioms.iter().chain(&problem.conjecture) {
+            let source = f
+                .source
+                .iter()
+                .map(|s| format!(", {s}"))
+                .collect::<String>();
             out.push_str(&format!(
-                "{}({}, {}, {}).\n",
+                "{}({}, {}, {}{}).\n",
                 kw,
                 f.name,
                 f.role.as_str(),
-                f.formula
-            ));
-        }
-        if let Some(c) = &problem.conjecture {
-            out.push_str(&format!(
-                "{}({}, {}, {}).\n",
-                kw,
-                c.name,
-                c.role.as_str(),
-                c.formula
+                f.formula,
+                source
             ));
         }
         Ok(out)
@@ -361,68 +347,89 @@ impl TptpExchange {
     }
 }
 
-/// Strip exactly one trailing `)`, if present.
-fn strip_one_trailing_paren(s: &str) -> &str {
-    let t = s.trim_end();
-    t.strip_suffix(')').unwrap_or(t)
-}
-
-/// Split a flat string of TPTP statements terminated by `).`.
-fn split_top_level(s: &str) -> Vec<String> {
+/// Split TPTP text into its statements, each without the `.` that ends it.
+/// Comments and line breaks become spaces; quoted text is kept as it is.
+fn split_statements(content: &str) -> Result<Vec<String>, ExchangeError> {
     let mut out = Vec::new();
-    let mut depth = 0i32;
+    let mut depth = 0usize;
     let mut buf = String::new();
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        buf.push(c);
+    let mut quote = None;
+    let mut chars = content.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            buf.push(c);
+            if c == '\\' {
+                buf.extend(chars.next());
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
         match c {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            '.' if depth == 0 => {
-                let trimmed = buf.trim_end_matches('.').trim().to_string();
-                if !trimmed.is_empty() {
-                    out.push(trimmed);
+            '%' => {
+                while chars.next_if(|&c| c != '\n').is_some() {}
+                buf.push(' ');
+                continue;
+            },
+            '/' if chars.next_if_eq(&'*').is_some() => {
+                let mut last = ' ';
+                loop {
+                    match chars.next() {
+                        Some('/') if last == '*' => break,
+                        Some(c) => last = c,
+                        None => return Err(ExchangeError::ParseError("open comment".into())),
+                    }
                 }
-                buf.clear();
+                buf.push(' ');
+                continue;
+            },
+            '\'' | '"' => quote = Some(c),
+            '(' | '[' => depth += 1,
+            ')' | ']' => {
+                depth = depth.checked_sub(1).ok_or_else(|| {
+                    ExchangeError::ParseError(format!("unbalanced '{c}' after: {buf}"))
+                })?;
+            },
+            '.' if depth == 0 => {
+                out.push(std::mem::take(&mut buf).trim().to_string());
+                continue;
             },
             _ => {},
         }
-        i += 1;
+        buf.push(if c.is_whitespace() { ' ' } else { c });
     }
-    let tail = buf.trim().to_string();
-    if !tail.is_empty() {
-        out.push(tail);
+    if quote.is_some() || !buf.trim().is_empty() {
+        return Err(ExchangeError::ParseError(format!(
+            "statement not ended: {}",
+            buf.trim()
+        )));
     }
-    out
+    Ok(out)
 }
 
 /// Split a TPTP annotated formula body on commas at depth 0.
-fn split_annotated(body: &str) -> Vec<String> {
+fn split_annotated(body: &str) -> Vec<&str> {
     let mut out = Vec::new();
+    let mut start = 0;
     let mut depth = 0i32;
-    let mut buf = String::new();
-    for c in body.chars() {
-        match c {
-            '(' | '[' => {
-                depth += 1;
-                buf.push(c);
+    let mut quote = None;
+    let mut chars = body.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => drop(chars.next()),
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {},
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth -= 1,
+            (None, ',') if depth == 0 => {
+                out.push(&body[start..i]);
+                start = i + 1;
             },
-            ')' | ']' => {
-                depth -= 1;
-                buf.push(c);
-            },
-            ',' if depth == 0 => {
-                out.push(buf.clone());
-                buf.clear();
-            },
-            _ => buf.push(c),
+            _ => {},
         }
     }
-    if !buf.trim().is_empty() {
-        out.push(buf);
-    }
+    out.push(&body[start..]);
     out
 }
 

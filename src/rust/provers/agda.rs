@@ -27,6 +27,7 @@ use crate::core::{
     Context as ProofContext, Definition, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
     Theorem,
 };
+use crate::nesting::nested;
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
 
 /// An option or pragma in Agda `source` that turns a check off. Agda then
@@ -223,21 +224,25 @@ impl AgdaBackend {
     }
 
     /// Parse simple type expression
-    fn parse_type_expr(&self, expr: &str) -> Term {
+    fn parse_type_expr(&self, expr: &str) -> Result<Term> {
+        nested(|| self.parse_type_expr_step(expr))
+    }
+
+    fn parse_type_expr_step(&self, expr: &str) -> Result<Term> {
         let expr = expr.trim();
 
         if expr == "Set" || expr == "Set₀" {
-            return Term::Universe(0);
+            return Ok(Term::Universe(0));
         }
 
         if let Some(arrow_pos) = expr.find(" → ") {
             let left = &expr[..arrow_pos];
             let right = &expr[arrow_pos + 4..];
-            return Term::Pi {
+            return Ok(Term::Pi {
                 param: "_".to_string(),
-                param_type: Box::new(self.parse_type_expr(left)),
-                body: Box::new(self.parse_type_expr(right)),
-            };
+                param_type: Box::new(self.parse_type_expr(left)?),
+                body: Box::new(self.parse_type_expr(right)?),
+            });
         }
 
         if expr.starts_with('(') && expr.contains(") → ") {
@@ -251,11 +256,11 @@ impl AgdaBackend {
 
                     if rest.starts_with("→ ") {
                         let body = &rest[2..].trim();
-                        return Term::Pi {
+                        return Ok(Term::Pi {
                             param: param_name.to_string(),
-                            param_type: Box::new(self.parse_type_expr(param_type)),
-                            body: Box::new(self.parse_type_expr(body)),
-                        };
+                            param_type: Box::new(self.parse_type_expr(param_type)?),
+                            body: Box::new(self.parse_type_expr(body)?),
+                        });
                     }
                 }
             }
@@ -264,16 +269,16 @@ impl AgdaBackend {
         if let Some(space_pos) = expr.find(' ') {
             let func = &expr[..space_pos];
             let args = &expr[space_pos + 1..];
-            return Term::App {
-                func: Box::new(self.parse_type_expr(func)),
-                args: vec![self.parse_type_expr(args)],
-            };
+            return Ok(Term::App {
+                func: Box::new(self.parse_type_expr(func)?),
+                args: vec![self.parse_type_expr(args)?],
+            });
         }
 
         if expr.chars().next().is_some_and(|c| c.is_uppercase()) {
-            Term::Const(expr.to_string())
+            Ok(Term::Const(expr.to_string()))
         } else {
-            Term::Var(expr.to_string())
+            Ok(Term::Var(expr.to_string()))
         }
     }
 
@@ -309,7 +314,7 @@ impl ProverBackend for AgdaBackend {
         for decl in decls {
             match decl {
                 AgdaDecl::Data { name, ty } => {
-                    let type_term = self.parse_type_expr(&ty);
+                    let type_term = self.parse_type_expr(&ty)?;
                     context.definitions.push(Definition {
                         name: name.clone(),
                         ty: type_term.clone(),
@@ -318,7 +323,7 @@ impl ProverBackend for AgdaBackend {
                     });
                 },
                 AgdaDecl::TypeSig { name, ty } => {
-                    let type_term = self.parse_type_expr(&ty);
+                    let type_term = self.parse_type_expr(&ty)?;
                     theorems.push(Theorem {
                         name: name.clone(),
                         statement: type_term,
@@ -329,7 +334,7 @@ impl ProverBackend for AgdaBackend {
                 AgdaDecl::Postulate { name, ty } => {
                     theorems.push(Theorem {
                         name: name.clone(),
-                        statement: self.parse_type_expr(&ty),
+                        statement: self.parse_type_expr(&ty)?,
                         proof: None,
                         aspects: vec!["axiom".to_string()],
                     });
@@ -748,7 +753,7 @@ mod tests {
         let config = ProverConfig::default();
         let backend = AgdaBackend::new(config);
 
-        let term = backend.parse_type_expr("Set");
+        let term = backend.parse_type_expr("Set").unwrap();
         assert_eq!(term, Term::Universe(0));
     }
 
@@ -757,7 +762,7 @@ mod tests {
         let config = ProverConfig::default();
         let backend = AgdaBackend::new(config);
 
-        let term = backend.parse_type_expr("Nat");
+        let term = backend.parse_type_expr("Nat").unwrap();
         assert_eq!(term, Term::Const("Nat".to_string()));
     }
 

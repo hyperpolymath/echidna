@@ -8,6 +8,29 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — proof files that stopped the program, 2026-12-29
+
+* A term nested some thousand levels deep, or a chain such as `+a + a + a …+` of
+that length, overflowed the stack and ended the process, an API server included.
+The parsers of ACL2, Agda, Coq, CVC5, dReal, HOL4, Idris 2, Lean, Mizar, PVS and
+Z3 now refuse a term more than 256 levels deep (`+echidna::nesting+`).
+* A PVS theory with a name that starts with `+end+`, such as `+endpoint+`, sent the
+parser round for ever. `+x=>y+` and `+a+b+` without spaces are now read, and so is
+`+==>+` in a HOL4 term.
+* Letters outside ASCII crashed the parsers of HOL Light, Mizar and Coq, and an
+unclosed bracket that of Lean.
+* The CVC5 backend read a script line by line, so two assertions on one line
+became one wrong goal. CVC5 itself always got the original text. The backend now
+uses the SMT-LIB reader of `+exchange+`.
+* The readers of SMT-LIB, TPTP, Lambdapi and Alethe respect quotes and comments,
+and refuse what they cannot represent: a second conjecture, two TPTP dialects in
+one problem, an unclosed bracket.
+* The Bayesian arbiter called a goal proved when no prover had answered, on its
+prior alone. The dispatcher never asked it that. The conflict that the portfolio
+reports no longer depends on which prover answered first.
+* Fourteen property tests and one fuzz target tested only mocks written beside
+them, or a library. Properties and fuzz targets for the real parsers replace them.
+
 ==== Fixed — copies of the prover list that disagreed, 2026-12-28
 
 * The GraphQL server ran another prover than the one that was asked for, for some

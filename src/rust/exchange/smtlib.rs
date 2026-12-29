@@ -53,6 +53,10 @@ pub enum SmtLibCommand {
         name: String,
         arity: u32,
     },
+    DeclareConst {
+        name: String,
+        sort: String,
+    },
     DeclareFun {
         name: String,
         params: Vec<String>,
@@ -137,7 +141,9 @@ impl SmtLibExchange {
                 SmtLibCommand::SetInfo { .. } => infos.push(cmd.clone()),
                 SmtLibCommand::SetOption { .. } => options.push(cmd.clone()),
                 SmtLibCommand::DeclareSort { .. } => sorts.push(cmd.clone()),
-                SmtLibCommand::DeclareFun { .. } => funs.push(cmd.clone()),
+                SmtLibCommand::DeclareConst { .. } | SmtLibCommand::DeclareFun { .. } => {
+                    funs.push(cmd.clone())
+                },
                 SmtLibCommand::DefineFun { .. } => defs.push(cmd.clone()),
                 SmtLibCommand::Assert(_) => asserts.push(cmd.clone()),
                 _ => control.push(cmd.clone()),
@@ -206,6 +212,7 @@ fn key_of(cmd: &SmtLibCommand) -> String {
         SmtLibCommand::SetInfo { key, .. } => key.clone(),
         SmtLibCommand::SetOption { key, .. } => key.clone(),
         SmtLibCommand::DeclareSort { name, .. } => name.clone(),
+        SmtLibCommand::DeclareConst { name, .. } => name.clone(),
         SmtLibCommand::DeclareFun { name, .. } => name.clone(),
         SmtLibCommand::DefineFun { name, .. } => name.clone(),
         _ => String::new(),
@@ -214,50 +221,53 @@ fn key_of(cmd: &SmtLibCommand) -> String {
 
 fn split_top_level_sexprs(content: &str) -> Result<Vec<String>, ExchangeError> {
     let mut out = Vec::new();
-    let mut depth = 0i32;
+    let mut depth = 0usize;
     let mut buf = String::new();
-    let mut in_string = false;
+    let mut quote = None;
     let mut in_comment = false;
     for c in content.chars() {
         if in_comment {
-            if c == '\n' {
-                in_comment = false;
+            in_comment = c != '\n';
+            if in_comment {
+                continue;
             }
-            continue;
         }
-        if in_string {
+        if depth > 0 {
             buf.push(c);
-            if c == '"' {
-                in_string = false;
-            }
-            continue;
         }
-        match c {
-            ';' if depth == 0 => in_comment = true,
-            ';' => in_comment = true,
-            '"' => {
-                in_string = true;
-                buf.push(c);
-            },
-            '(' => {
-                depth += 1;
-                buf.push(c);
-            },
-            ')' => {
-                depth -= 1;
-                buf.push(c);
-                if depth == 0 {
-                    out.push(buf.trim().to_string());
-                    buf.clear();
-                } else if depth < 0 {
-                    return Err(ExchangeError::ParseError("unbalanced ')'".into()));
+        match (quote, c) {
+            (Some(q), _) => {
+                if c == q {
+                    quote = None;
                 }
             },
-            _ => {
+            (None, ';') => {
+                in_comment = true;
                 if depth > 0 {
+                    buf.pop();
+                }
+            },
+            (None, '"' | '|') if depth > 0 => quote = Some(c),
+            (None, '(') => {
+                if depth == 0 {
                     buf.push(c);
                 }
+                depth += 1;
             },
+            (None, ')') => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| ExchangeError::ParseError("unbalanced ')'".into()))?;
+                if depth == 0 {
+                    out.push(std::mem::take(&mut buf));
+                }
+            },
+            (None, c) if depth == 0 && !c.is_whitespace() => {
+                return Err(ExchangeError::ParseError(format!(
+                    "expected a command, found: {c}"
+                )));
+            },
+            _ => {},
         }
     }
     if depth != 0 {
@@ -267,159 +277,123 @@ fn split_top_level_sexprs(content: &str) -> Result<Vec<String>, ExchangeError> {
 }
 
 fn parse_command(expr: &str) -> Result<SmtLibCommand, ExchangeError> {
-    let inner = expr
-        .trim()
-        .strip_prefix('(')
-        .and_then(|s| s.strip_suffix(')'))
-        .ok_or_else(|| ExchangeError::ParseError(format!("not an s-expression: {}", expr)))?
-        .trim();
+    let malformed = || ExchangeError::ParseError(format!("malformed command: {expr}"));
+    let parts = sexprs(
+        expr.strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .ok_or_else(malformed)?,
+    );
+    let (head, args) = parts.split_first().ok_or_else(malformed)?;
 
-    let (head, rest) = match inner.find(char::is_whitespace) {
-        Some(i) => (&inner[..i], inner[i..].trim()),
-        None => (inner, ""),
+    let level = || match args {
+        [] => Ok(1),
+        [n] => n.parse().map_err(|_| malformed()),
+        _ => Err(malformed()),
     };
-
-    let cmd = match head {
-        "set-logic" => SmtLibCommand::SetLogic(rest.to_string()),
-        "set-info" => {
-            let (k, v) = split_key_value(rest);
-            SmtLibCommand::SetInfo { key: k, value: v }
+    let cmd = match (*head, args) {
+        ("set-logic", [logic]) => SmtLibCommand::SetLogic(logic.to_string()),
+        ("set-info", [key, value @ ..]) => SmtLibCommand::SetInfo {
+            key: key.to_string(),
+            value: value.join(" "),
         },
-        "set-option" => {
-            let (k, v) = split_key_value(rest);
-            SmtLibCommand::SetOption { key: k, value: v }
+        ("set-option", [key, value @ ..]) => SmtLibCommand::SetOption {
+            key: key.to_string(),
+            value: value.join(" "),
         },
-        "declare-sort" => {
-            let parts: Vec<&str> = rest.split_whitespace().collect();
-            let name = parts.first().copied().unwrap_or("").to_string();
-            // SMT-LIB spec: arity defaults to 0 when omitted (nullary sort
-            // constructor). Any non-numeric token also collapses to 0 — the
-            // upstream prover will reject the malformed line; we tolerate it
-            // here rather than panicking during corpus ingest.
-            let arity = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0u32);
-            SmtLibCommand::DeclareSort { name, arity }
+        ("declare-sort", [name]) => SmtLibCommand::DeclareSort {
+            name: name.to_string(),
+            arity: 0,
         },
-        "declare-fun" => {
-            // (declare-fun NAME (P1 P2 ...) RET)
-            let (name, after_name) = split_first_token(rest);
-            let (params_block, ret) = split_paren_block(&after_name)?;
-            let params: Vec<String> = params_block
-                .split_whitespace()
-                .map(str::to_string)
-                .collect();
-            SmtLibCommand::DeclareFun {
-                name,
-                params,
-                ret: ret.trim().to_string(),
-            }
+        ("declare-sort", [name, arity]) => SmtLibCommand::DeclareSort {
+            name: name.to_string(),
+            arity: arity.parse().map_err(|_| malformed())?,
         },
-        "define-fun" => {
-            // (define-fun NAME ((x T) ...) RET BODY)
-            let (name, after_name) = split_first_token(rest);
-            let (params_block, after_params) = split_paren_block(&after_name)?;
-            let params = parse_typed_params(&params_block);
-            let (ret, body) = split_first_token(after_params.trim());
-            SmtLibCommand::DefineFun {
-                name,
-                params,
-                ret,
-                body: body.trim().to_string(),
-            }
+        ("declare-const", [name, sort]) => SmtLibCommand::DeclareConst {
+            name: name.to_string(),
+            sort: sort.to_string(),
         },
-        "assert" => SmtLibCommand::Assert(rest.to_string()),
-        "check-sat" => SmtLibCommand::CheckSat,
-        "get-model" => SmtLibCommand::GetModel,
-        "get-proof" => SmtLibCommand::GetProof,
-        "get-unsat-core" => SmtLibCommand::GetUnsatCore,
-        "push" => SmtLibCommand::Push(rest.parse().unwrap_or(1)),
-        "pop" => SmtLibCommand::Pop(rest.parse().unwrap_or(1)),
-        "exit" => SmtLibCommand::Exit,
-        "reset" => SmtLibCommand::Reset,
+        // (declare-fun NAME (P1 P2 ...) RET)
+        ("declare-fun", [name, params, ret]) => SmtLibCommand::DeclareFun {
+            name: name.to_string(),
+            params: list(params)
+                .ok_or_else(malformed)?
+                .iter()
+                .map(|p| p.to_string())
+                .collect(),
+            ret: ret.to_string(),
+        },
+        // (define-fun NAME ((x T) ...) RET BODY)
+        ("define-fun", [name, params, ret, body]) => SmtLibCommand::DefineFun {
+            name: name.to_string(),
+            params: list(params)
+                .ok_or_else(malformed)?
+                .iter()
+                .map(|p| match list(p).as_deref() {
+                    Some([name, ty]) => Ok((name.to_string(), ty.to_string())),
+                    _ => Err(malformed()),
+                })
+                .collect::<Result<_, _>>()?,
+            ret: ret.to_string(),
+            body: body.to_string(),
+        },
+        ("assert", [formula]) => SmtLibCommand::Assert(formula.to_string()),
+        ("check-sat", []) => SmtLibCommand::CheckSat,
+        ("get-model", []) => SmtLibCommand::GetModel,
+        ("get-proof", []) => SmtLibCommand::GetProof,
+        ("get-unsat-core", []) => SmtLibCommand::GetUnsatCore,
+        ("push", _) => SmtLibCommand::Push(level()?),
+        ("pop", _) => SmtLibCommand::Pop(level()?),
+        ("exit", []) => SmtLibCommand::Exit,
+        ("reset", []) => SmtLibCommand::Reset,
+        (
+            "set-logic" | "declare-const" | "set-info" | "set-option" | "declare-sort"
+            | "declare-fun" | "define-fun" | "assert" | "check-sat" | "get-model" | "get-proof"
+            | "get-unsat-core" | "exit" | "reset",
+            _,
+        ) => return Err(malformed()),
         _ => SmtLibCommand::Other(expr.to_string()),
     };
     Ok(cmd)
 }
 
-fn split_key_value(s: &str) -> (String, String) {
-    let s = s.trim();
-    let (k, v) = match s.find(char::is_whitespace) {
-        Some(i) => (&s[..i], s[i..].trim()),
-        None => (s, ""),
-    };
-    (k.to_string(), v.to_string())
-}
-
-fn split_first_token(s: &str) -> (String, String) {
-    let s = s.trim();
-    match s.find(char::is_whitespace) {
-        Some(i) => (s[..i].to_string(), s[i..].trim().to_string()),
-        None => (s.to_string(), String::new()),
-    }
-}
-
-fn split_paren_block(s: &str) -> Result<(String, String), ExchangeError> {
-    let s = s.trim_start();
-    if !s.starts_with('(') {
-        return Err(ExchangeError::ParseError(format!(
-            "expected '(' got: {}",
-            s
-        )));
-    }
-    let mut depth = 0i32;
-    let mut end = 0;
+/// The s-expressions of `s`, one after another: a list, a string, a quoted
+/// symbol, or a run of anything else. `s` comes from [`split_top_level_sexprs`],
+/// so its brackets balance and it holds no comment.
+fn sexprs(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut depth = 0usize;
+    let mut quote = None;
     for (i, c) in s.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = i;
-                    break;
-                }
-            },
+        if quote.is_none() && depth == 0 && (c.is_whitespace() || matches!(c, '(' | '"' | '|')) {
+            // A doubled quote is one quote inside the string it interrupts.
+            let resumes = c == '"' && s[..i].ends_with('"') && start.is_some();
+            if !resumes {
+                out.extend(start.take().map(|from| &s[from..i]));
+            }
+        }
+        if start.is_none() && !c.is_whitespace() {
+            start = Some(i);
+        }
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {},
+            (None, '"' | '|') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth = depth.saturating_sub(1),
             _ => {},
         }
-    }
-    let block = s[1..end].to_string();
-    let rest = s[end + 1..].trim().to_string();
-    Ok((block, rest))
-}
-
-fn parse_typed_params(block: &str) -> Vec<(String, String)> {
-    // block looks like "(x Int) (y Bool)"
-    let mut out = Vec::new();
-    let mut depth = 0;
-    let mut buf = String::new();
-    for c in block.chars() {
-        match c {
-            '(' => {
-                depth += 1;
-                if depth > 1 {
-                    buf.push(c);
-                }
-            },
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    let mut it = buf.split_whitespace();
-                    let n = it.next().unwrap_or("").to_string();
-                    let t = it.collect::<Vec<_>>().join(" ");
-                    if !n.is_empty() {
-                        out.push((n, t));
-                    }
-                    buf.clear();
-                } else {
-                    buf.push(c);
-                }
-            },
-            _ => {
-                if depth >= 1 {
-                    buf.push(c);
-                }
-            },
+        if c == ')' && quote.is_none() && depth == 0 {
+            out.extend(start.take().map(|from| &s[from..=i]));
         }
     }
+    out.extend(start.map(|from| &s[from..]));
     out
+}
+
+/// The elements of a list, or `None` if `s` is not one.
+fn list(s: &str) -> Option<Vec<&str>> {
+    Some(sexprs(s.strip_prefix('(')?.strip_suffix(')')?))
 }
 
 fn emit_command(cmd: &SmtLibCommand, out: &mut String) {
@@ -433,6 +407,9 @@ fn emit_command(cmd: &SmtLibCommand, out: &mut String) {
         },
         SmtLibCommand::DeclareSort { name, arity } => {
             out.push_str(&format!("(declare-sort {} {})", name, arity))
+        },
+        SmtLibCommand::DeclareConst { name, sort } => {
+            out.push_str(&format!("(declare-const {} {})", name, sort))
         },
         SmtLibCommand::DeclareFun { name, params, ret } => out.push_str(&format!(
             "(declare-fun {} ({}) {})",

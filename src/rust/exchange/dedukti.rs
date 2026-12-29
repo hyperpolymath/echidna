@@ -10,6 +10,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::core::{ProofState, Term, Theorem};
+use crate::nesting::nested;
 
 /// A Dedukti module representing a proof
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,7 +97,7 @@ impl DeduktiExporter {
                         // Constants become axioms/theorems without proof
                         state.context.theorems.push(Theorem {
                             name: format!("dk_{}", name),
-                            statement: Self::dedukti_to_term(ty),
+                            statement: Self::dedukti_to_term(ty)?,
                             proof: None,
                             aspects: vec!["dedukti-import".to_string()],
                         });
@@ -104,7 +105,7 @@ impl DeduktiExporter {
                         // Non-constant symbols become goals
                         state.goals.push(crate::core::Goal {
                             id: format!("dk_{}", name),
-                            target: Self::dedukti_to_term(ty),
+                            target: Self::dedukti_to_term(ty)?,
                             hypotheses: vec![],
                         });
                     }
@@ -113,7 +114,7 @@ impl DeduktiExporter {
                     // Definitions become theorems (they have proofs)
                     state.context.theorems.push(Theorem {
                         name: format!("dk_{}", name),
-                        statement: Self::dedukti_to_term(ty),
+                        statement: Self::dedukti_to_term(ty)?,
                         proof: Some(vec![]), // Proof exists but not translated
                         aspects: vec!["dedukti-import".to_string(), "has-definition".to_string()],
                     });
@@ -231,11 +232,15 @@ impl DeduktiExporter {
     }
 
     /// Convert Dedukti notation to an ECHIDNA term (simplified parser)
-    fn dedukti_to_term(dk: &str) -> Term {
+    fn dedukti_to_term(dk: &str) -> Result<Term> {
+        nested(|| Self::dedukti_to_term_step(dk))
+    }
+
+    fn dedukti_to_term_step(dk: &str) -> Result<Term> {
         let trimmed = dk.trim();
-        if trimmed.starts_with('(') && trimmed.ends_with(')') {
+        Ok(if trimmed.starts_with('(') && trimmed.ends_with(')') {
             // Unwrap parentheses and recurse
-            Self::dedukti_to_term(&trimmed[1..trimmed.len() - 1])
+            Self::dedukti_to_term(&trimmed[1..trimmed.len() - 1])?
         } else if trimmed.starts_with("dk_sigma ") {
             // Sigma type: dk_sigma A (x => B)
             let rest = trimmed.trim_start_matches("dk_sigma ").trim();
@@ -253,8 +258,8 @@ impl DeduktiExporter {
                     let body_str = inner[arrow_pos + 2..].trim();
                     Term::Sigma {
                         param,
-                        param_type: Box::new(Self::dedukti_to_term(type_part)),
-                        body: Box::new(Self::dedukti_to_term(body_str)),
+                        param_type: Box::new(Self::dedukti_to_term(type_part)?),
+                        body: Box::new(Self::dedukti_to_term(body_str)?),
                     }
                 } else {
                     Term::Const(trimmed.to_string())
@@ -268,8 +273,8 @@ impl DeduktiExporter {
             if parts.len() == 2 {
                 Term::Pi {
                     param: "_".to_string(),
-                    param_type: Box::new(Self::dedukti_to_term(parts[0])),
-                    body: Box::new(Self::dedukti_to_term(parts[1])),
+                    param_type: Box::new(Self::dedukti_to_term(parts[0])?),
+                    body: Box::new(Self::dedukti_to_term(parts[1])?),
                 }
             } else {
                 Term::Const(trimmed.to_string())
@@ -281,7 +286,7 @@ impl DeduktiExporter {
                 Term::Lambda {
                     param: parts[0].trim().to_string(),
                     param_type: None,
-                    body: Box::new(Self::dedukti_to_term(parts[1])),
+                    body: Box::new(Self::dedukti_to_term(parts[1])?),
                 }
             } else {
                 Term::Const(trimmed.to_string())
@@ -296,7 +301,7 @@ impl DeduktiExporter {
         } else {
             // Simple identifier
             Term::Const(trimmed.to_string())
-        }
+        })
     }
 
     /// Sanitize a name for Dedukti (replace invalid characters)
@@ -477,7 +482,7 @@ mod tests {
     #[test]
     fn test_dedukti_to_term_sigma() {
         let dk = "dk_sigma Nat (x => Prop)";
-        let term = DeduktiExporter::dedukti_to_term(dk);
+        let term = DeduktiExporter::dedukti_to_term(dk).unwrap();
         match term {
             Term::Sigma { ref param, .. } => assert_eq!(param, "x"),
             _ => panic!("Expected Sigma term, got: {:?}", term),

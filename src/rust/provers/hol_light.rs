@@ -937,7 +937,7 @@ impl HolLightParser {
                 }
             } else {
                 // Skip unrecognized content
-                self.pos += 1;
+                self.advance();
             }
         }
 
@@ -1007,11 +1007,11 @@ impl HolLightParser {
                     break;
                 }
             }
-            self.pos += 1;
+            self.advance();
         }
 
         if self.peek() == Some(')') {
-            self.pos += 1;
+            self.advance();
         }
 
         Ok(HolTheorem {
@@ -1053,17 +1053,17 @@ impl HolLightParser {
 
         // Backtick-quoted term
         if self.peek() == Some('`') {
-            self.pos += 1; // consume `
+            self.advance(); // consume `
             let start = self.pos;
 
             while self.pos < self.input.len() && self.peek() != Some('`') {
-                self.pos += 1;
+                self.advance();
             }
 
             let content = self.input[start..self.pos].to_string();
 
             if self.peek() == Some('`') {
-                self.pos += 1; // consume closing `
+                self.advance(); // consume closing `
             }
 
             // Parse the content as a term
@@ -1141,10 +1141,9 @@ impl HolLightParser {
         self.skip_whitespace_and_comments();
 
         let start = self.pos;
-        while self.pos < self.input.len() {
-            let ch = self.input.as_bytes()[self.pos] as char;
+        while let Some(ch) = self.peek() {
             if ch.is_alphanumeric() || ch == '_' || ch == '\'' {
-                self.pos += 1;
+                self.advance();
             } else {
                 break;
             }
@@ -1158,11 +1157,12 @@ impl HolLightParser {
     }
 
     fn peek(&self) -> Option<char> {
-        if self.pos < self.input.len() {
-            Some(self.input.as_bytes()[self.pos] as char)
-        } else {
-            None
-        }
+        self.input[self.pos..].chars().next()
+    }
+
+    /// Step over one character.
+    fn advance(&mut self) {
+        self.pos += self.peek().map_or(0, char::len_utf8);
     }
 
     fn check_keyword(&self, keyword: &str) -> bool {
@@ -1198,16 +1198,14 @@ impl HolLightParser {
             return Err(anyhow!("Expected '{}' at position {}", ch, self.pos));
         }
 
-        self.pos += 1;
+        self.advance();
         Ok(())
     }
 
     fn skip_whitespace_and_comments(&mut self) {
-        while self.pos < self.input.len() {
-            let ch = self.input.as_bytes()[self.pos] as char;
-
+        while let Some(ch) = self.peek() {
             if ch.is_whitespace() {
-                self.pos += 1;
+                self.advance();
             } else if self.input[self.pos..].starts_with("(*") {
                 // ML comment: (* ... *)
                 self.pos += 2;
@@ -1221,7 +1219,7 @@ impl HolLightParser {
                         depth -= 1;
                         self.pos += 2;
                     } else {
-                        self.pos += 1;
+                        self.advance();
                     }
                 }
             } else {

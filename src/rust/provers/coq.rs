@@ -20,6 +20,7 @@ use tokio::sync::Mutex;
 use crate::core::{
     Context as ProofContext, Definition, Goal, ProofState, Tactic, TacticResult, Term, Theorem,
 };
+use crate::nesting::nested;
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
 use crate::verification::axiom_tracker::{AxiomTracker, AxiomUsage, DangerLevel};
 
@@ -154,6 +155,10 @@ fn tokenize(input: &str) -> Result<Vec<String>> {
 }
 
 fn parse_sexp(tokens: &mut Vec<String>) -> Result<SExp> {
+    nested(|| parse_sexp_step(tokens))
+}
+
+fn parse_sexp_step(tokens: &mut Vec<String>) -> Result<SExp> {
     if tokens.is_empty() {
         return Err(anyhow!("Unexpected end of input"));
     }
@@ -455,6 +460,10 @@ impl CoqBackend {
 
     /// Parse a Coq term into universal Term representation
     fn parse_term(&self, input: &str) -> Result<Term> {
+        nested(|| self.parse_term_step(input))
+    }
+
+    fn parse_term_step(&self, input: &str) -> Result<Term> {
         let input = input.trim();
 
         // Handle forall (Pi type)
@@ -761,21 +770,13 @@ enum CoqStatement {
 /// Find top-level operator position
 fn find_top_level_operator(input: &str, op: &str) -> Option<usize> {
     let mut depth = 0;
-    let chars: Vec<char> = input.chars().collect();
-    let op_chars: Vec<char> = op.chars().collect();
 
-    for i in 0..chars.len() {
-        match chars[i] {
+    for (i, ch) in input.char_indices() {
+        match ch {
             '(' => depth += 1,
             ')' => depth -= 1,
-            _ => {
-                if depth == 0 && i + op_chars.len() <= chars.len() {
-                    let slice: String = chars[i..i + op_chars.len()].iter().collect();
-                    if slice == op {
-                        return Some(i);
-                    }
-                }
-            },
+            _ if depth == 0 && input[i..].starts_with(op) => return Some(i),
+            _ => {},
         }
     }
 
@@ -785,9 +786,8 @@ fn find_top_level_operator(input: &str, op: &str) -> Option<usize> {
 /// Find top-level space position
 fn find_top_level_space(input: &str) -> Option<usize> {
     let mut depth = 0;
-    let chars: Vec<char> = input.chars().collect();
 
-    for (i, &ch) in chars.iter().enumerate() {
+    for (i, ch) in input.char_indices() {
         match ch {
             '(' => depth += 1,
             ')' => depth -= 1,

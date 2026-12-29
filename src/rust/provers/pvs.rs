@@ -27,6 +27,7 @@ use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{
     Context as CoreContext, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
 };
+use crate::nesting::{deepen, nested, with_room};
 
 // ============================================================================
 // PVS AST Types
@@ -507,25 +508,33 @@ impl<'a> PVSParser<'a> {
         Ok(())
     }
 
-    fn try_consume(&mut self, text: &str) -> bool {
+    /// Whether the next token is `text`, in any letter case: not the start of
+    /// a longer word (`END` in `endpoint`) or operator (`=` in `=>`).
+    fn at(&mut self, text: &str) -> bool {
+        const LONG_OPERATORS: [&str; 9] = ["<=>", "<=", ">=", "=>", "/=", "/\\", "\\/", "->", "::"];
         self.skip_whitespace_and_comments();
-        if self
-            .remaining()
-            .to_uppercase()
-            .starts_with(&text.to_uppercase())
-        {
-            // Check it's not part of a longer identifier
-            let next_char = self.remaining().chars().nth(text.len());
-            if let Some(ch) = next_char {
-                if ch.is_alphanumeric() || ch == '_' || ch == '?' {
-                    return false;
-                }
-            }
-            self.position += text.len();
-            true
-        } else {
-            false
+        let rest = self.remaining();
+        let Some((token, after)) = rest.split_at_checked(text.len()) else {
+            return false;
+        };
+        if !token.eq_ignore_ascii_case(text) {
+            return false;
         }
+        if text.ends_with(|c: char| c.is_alphanumeric()) {
+            !after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '?')
+        } else {
+            !LONG_OPERATORS
+                .iter()
+                .any(|op| op.len() > text.len() && op.starts_with(text) && rest.starts_with(op))
+        }
+    }
+
+    fn try_consume(&mut self, text: &str) -> bool {
+        let found = self.at(text);
+        if found {
+            self.position += text.len();
+        }
+        found
     }
 
     fn parse_identifier(&mut self) -> Result<String> {
@@ -629,6 +638,10 @@ impl<'a> PVSParser<'a> {
 
     /// Parse a PVS expression
     pub fn parse_expr(&mut self) -> Result<PVSExpr> {
+        nested(|| self.parse_expr_step())
+    }
+
+    fn parse_expr_step(&mut self) -> Result<PVSExpr> {
         self.parse_implies_expr()
     }
 
@@ -637,6 +650,7 @@ impl<'a> PVSParser<'a> {
 
         while self.try_consume("=>") || self.try_consume("IMPLIES") {
             let right = self.parse_or_expr()?;
+            deepen()?;
             expr = PVSExpr::Application {
                 function: Box::new(PVSExpr::Name("IMPLIES".to_string())),
                 arguments: vec![expr, right],
@@ -644,7 +658,8 @@ impl<'a> PVSParser<'a> {
         }
 
         if self.try_consume("<=>") || self.try_consume("IFF") {
-            let right = self.parse_implies_expr()?;
+            let right = nested(|| self.parse_implies_expr())?;
+            deepen()?;
             expr = PVSExpr::Application {
                 function: Box::new(PVSExpr::Name("IFF".to_string())),
                 arguments: vec![expr, right],
@@ -659,6 +674,7 @@ impl<'a> PVSParser<'a> {
 
         while self.try_consume("OR") || self.try_consume("\\/") {
             let right = self.parse_and_expr()?;
+            deepen()?;
             expr = PVSExpr::Application {
                 function: Box::new(PVSExpr::Name("OR".to_string())),
                 arguments: vec![expr, right],
@@ -673,6 +689,7 @@ impl<'a> PVSParser<'a> {
 
         while self.try_consume("AND") || self.try_consume("&") || self.try_consume("/\\") {
             let right = self.parse_not_expr()?;
+            deepen()?;
             expr = PVSExpr::Application {
                 function: Box::new(PVSExpr::Name("AND".to_string())),
                 arguments: vec![expr, right],
@@ -684,7 +701,7 @@ impl<'a> PVSParser<'a> {
 
     fn parse_not_expr(&mut self) -> Result<PVSExpr> {
         if self.try_consume("NOT") || self.try_consume("~") {
-            let expr = self.parse_not_expr()?;
+            let expr = nested(|| self.parse_not_expr())?;
             Ok(PVSExpr::Application {
                 function: Box::new(PVSExpr::Name("NOT".to_string())),
                 arguments: vec![expr],
@@ -738,6 +755,7 @@ impl<'a> PVSParser<'a> {
 
             if let Some(operator) = op {
                 let right = self.parse_multiplicative_expr()?;
+                deepen()?;
                 expr = PVSExpr::Application {
                     function: Box::new(PVSExpr::Name(operator.to_string())),
                     arguments: vec![expr, right],
@@ -764,6 +782,7 @@ impl<'a> PVSParser<'a> {
 
             if let Some(operator) = op {
                 let right = self.parse_unary_expr()?;
+                deepen()?;
                 expr = PVSExpr::Application {
                     function: Box::new(PVSExpr::Name(operator.to_string())),
                     arguments: vec![expr, right],
@@ -1048,6 +1067,7 @@ impl<'a> PVSParser<'a> {
                 }
 
                 self.expect_char(')')?;
+                deepen()?;
                 expr = PVSExpr::Application {
                     function: Box::new(expr),
                     arguments: args,
@@ -1064,6 +1084,7 @@ impl<'a> PVSParser<'a> {
                     .unwrap_or(false)
                 {
                     let index = self.parse_number()? as usize;
+                    deepen()?;
                     expr = PVSExpr::Projection {
                         tuple: Box::new(expr),
                         index,
@@ -1071,6 +1092,7 @@ impl<'a> PVSParser<'a> {
                 } else {
                     // Field access
                     let field = self.parse_identifier()?;
+                    deepen()?;
                     expr = PVSExpr::RecordAccess {
                         record: Box::new(expr),
                         field,
@@ -1109,6 +1131,7 @@ impl<'a> PVSParser<'a> {
                 }
 
                 self.expect_char(']')?;
+                deepen()?;
                 expr = PVSExpr::Update {
                     base: Box::new(expr),
                     assignments,
@@ -1117,6 +1140,7 @@ impl<'a> PVSParser<'a> {
             // Type coercion
             else if self.try_consume("::") {
                 let target_type = self.parse_type()?;
+                deepen()?;
                 expr = PVSExpr::Coercion {
                     expr: Box::new(expr),
                     target_type: Box::new(target_type),
@@ -1180,6 +1204,10 @@ impl<'a> PVSParser<'a> {
 
     /// Parse a PVS type
     pub fn parse_type(&mut self) -> Result<PVSType> {
+        nested(|| self.parse_type_step())
+    }
+
+    fn parse_type_step(&mut self) -> Result<PVSType> {
         self.parse_function_type()
     }
 
@@ -1390,7 +1418,7 @@ impl<'a> PVSParser<'a> {
         self.skip_whitespace_and_comments();
 
         // Check for END
-        if self.remaining().to_uppercase().starts_with("END") {
+        if self.at("END") {
             return Ok(None);
         }
 
@@ -1546,7 +1574,7 @@ impl<'a> PVSParser<'a> {
             self.skip_whitespace_and_comments();
 
             // Check for END (the outer parse_theory loop will consume END + name)
-            if self.remaining().to_uppercase().starts_with("END") {
+            if self.at("END") {
                 // Consume "END" and the datatype name that follows
                 self.try_consume("END");
                 // Consume the datatype name
@@ -1594,6 +1622,10 @@ impl<'a> PVSParser<'a> {
 
     /// Parse a PVS strategy (tactic)
     pub fn parse_strategy(&mut self) -> Result<PVSStrategy> {
+        nested(|| self.parse_strategy_step())
+    }
+
+    fn parse_strategy_step(&mut self) -> Result<PVSStrategy> {
         self.skip_whitespace_and_comments();
 
         self.expect_char('(')?;
@@ -1881,6 +1913,10 @@ impl PVSBackend {
 
     /// Convert PVS expression to universal Term
     fn expr_to_term(expr: &PVSExpr) -> Term {
+        with_room(|| Self::expr_to_term_step(expr))
+    }
+
+    fn expr_to_term_step(expr: &PVSExpr) -> Term {
         match expr {
             PVSExpr::Name(n) => {
                 if n == "TRUE" || n == "FALSE" {
@@ -2090,6 +2126,10 @@ impl PVSBackend {
 
     /// Convert universal Term to PVS expression
     fn term_to_expr(term: &Term) -> PVSExpr {
+        with_room(|| Self::term_to_expr_step(term))
+    }
+
+    fn term_to_expr_step(term: &Term) -> PVSExpr {
         match term {
             Term::Var(name) => PVSExpr::Name(name.clone()),
             Term::Const(name) => {
@@ -2393,6 +2433,10 @@ impl PVSBackend {
 
     /// Format PVS expression as string
     fn format_expr(expr: &PVSExpr) -> String {
+        with_room(|| Self::format_expr_step(expr))
+    }
+
+    fn format_expr_step(expr: &PVSExpr) -> String {
         match expr {
             PVSExpr::Name(n) => n.clone(),
             PVSExpr::Number(n) => n.to_string(),
