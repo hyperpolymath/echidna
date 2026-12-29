@@ -153,7 +153,10 @@ impl BayesianArbiter {
         let p_refuted = (1.0 - p_true) * scale;
 
         let entropy_bits = shannon_entropy_bits(&[p_proven, p_refuted, p_unknown]);
-        let winning = if p_proven >= p_refuted && p_proven >= p_unknown {
+        // The prior alone is nobody's answer.
+        let winning = if n_no_info == evidence.len() as f64 {
+            Verdict::Unknown
+        } else if p_proven >= p_refuted && p_proven >= p_unknown {
             Verdict::Proven
         } else if p_refuted >= p_unknown {
             Verdict::Refuted
@@ -321,6 +324,7 @@ mod tests {
         // p_unknown=0 (no timeouts), so p_proven ≈ prior, p_refuted ≈ 1-prior.
         assert!((post.p_proven - 0.7).abs() < 1e-6);
         assert!((post.p_refuted - 0.3).abs() < 1e-6);
+        assert_eq!(post.winning, Verdict::Unknown);
     }
 
     #[test]

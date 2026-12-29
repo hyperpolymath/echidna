@@ -488,6 +488,17 @@ T034 say it does and T040 passes because it only looks for a word in the source.
 To close it, start every prover through one isolating runner
 (`+provers::process+` is the one place), and wire in or withdraw the other steps.
 
+==== C10. The translators between SMT-LIB and TPTP change the meaning of a formula
+
+`+SmtLibExchange::translate_to_tptp_fof+`, `+TptpExchange::translate_from_smtlib+`
+and `+TptpExchange::translate_to_smtlib+` replace words in the text. `+(and p q)+`
+becomes `+(p q)+`, so the connective is gone, and `+p & q+` becomes `+p  and  q+`,
+which no SMT solver reads. Nothing in echidna calls them, so no verdict rests on
+them, but they are public.
+
+To close it, translate the parsed formula, with a test that Z3 and Vampire answer
+the same on both forms, or remove the three functions.
+
 '''''
 
 === Routing and verification claims (recon 2026-11-01)
@@ -598,7 +609,7 @@ grep -n 'CheckProver\|check-prover' src/rust/main.rs     # expect empty
 ==== D12. `+docs-site/+` is unbuilt and its API pages are wrong
 
 *P2.* Nothing builds or deploys `+docs-site/+`: `+pages.yml+` publishes
-`+site/+` through Ddraig. Its pages still claim a `+/graphql+` endpoint and a
+a static landing page from `+site/+` and the playground. Its pages still claim a `+/graphql+` endpoint and a
 `+/playground+` (the binary serves both at `+/+`), "30 supported prover
 backends", and a `+localhost:8000/api/v1+` base.
 
@@ -607,7 +618,7 @@ because removing a documentation tree is an owner decision, not a cleanup.
 
 [source,bash]
 ----
-rg -n 'ddraig build site|path:.*_site' .github/workflows/pages.yml
+rg -n 'cp site/|path:.*_site' .github/workflows/pages.yml
 rg -n '/graphql|/playground|30 supported|localhost:8000/api/v1' docs-site/content
 git grep -n 'docs-site' -- .github/workflows Justfile '*.toml' '*.sh'
 # Inspect any hits: references alone do not establish a build/deploy consumer.

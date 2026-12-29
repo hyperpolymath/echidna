@@ -7,8 +7,8 @@
 --   ov                    outcome_to_verdict, lines 222-232
 --   dis a w               does attempt verdict a land in `disagreeing`
 --                         when the policy's winning verdict is w,
---                         lines 441-453
---   final v d             the veto, lines 458-462
+--                         lines 444-456
+--   final v d             the veto, lines 461-465
 -- The winning verdict w and the policy's own `verified` value v are
 -- left arbitrary, so the result holds for Portfolio, Bayesian and
 -- Dempster-Shafer alike.  Nothing is claimed here about how a policy

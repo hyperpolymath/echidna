@@ -181,7 +181,7 @@ pub struct ArbitratedVerdict {
     /// True on conclusive disagreement, all-inconclusive input,
     /// Dempster-Shafer high conflict, or suspect premises.
     pub needs_review: bool,
-    /// Policy-specific conflict metric in [0, 1]: disagreement ratio
+    /// Policy-specific conflict metric in [0, 1]: minority share
     /// (portfolio), normalised Shannon entropy (Bayesian), or conflict
     /// mass k (Dempster-Shafer).
     pub conflict: f64,
@@ -358,12 +358,15 @@ impl ResultArbiter {
                     },
                     None => Verdict::Unknown,
                 };
-                let conclusive =
-                    categorical.agreeing_solvers.len() + categorical.disagreeing_solvers.len();
+                let (a, d) = (
+                    &categorical.agreeing_solvers,
+                    &categorical.disagreeing_solvers,
+                );
+                let (conclusive, minority) = (a.len() + d.len(), a.len().min(d.len()));
                 let conflict = if conclusive == 0 {
                     0.0
                 } else {
-                    categorical.disagreeing_solvers.len() as f64 / conclusive as f64
+                    minority as f64 / conclusive as f64
                 };
                 (
                     verdict,

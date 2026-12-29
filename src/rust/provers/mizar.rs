@@ -29,6 +29,7 @@ use crate::core::{
     Context as ProofContext, Definition, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
     Theorem,
 };
+use crate::nesting::nested;
 use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
 
 /// Mizar prover backend
@@ -933,7 +934,7 @@ impl MizarParser {
             self.skip_whitespace_and_comments();
             if self.check_char(':') {
                 // Named theorem - consume the colon
-                self.pos += 1;
+                self.advance();
                 ident
             } else {
                 // Not a named theorem - restore position and use generated name
@@ -972,7 +973,7 @@ impl MizarParser {
         let body = MizarTerm::Constant("body".to_string());
 
         while !self.check_keyword("end") {
-            self.pos += 1;
+            self.advance();
             if self.pos >= self.input.len() {
                 break;
             }
@@ -1000,7 +1001,7 @@ impl MizarParser {
         let formula = MizarTerm::Constant("scheme".to_string());
 
         while !self.check_keyword("end") {
-            self.pos += 1;
+            self.advance();
             if self.pos >= self.input.len() {
                 break;
             }
@@ -1050,7 +1051,7 @@ impl MizarParser {
                     steps.push(self.parse_take_step()?);
                 },
                 _ => {
-                    self.pos += 1;
+                    self.advance();
                 },
             }
         }
@@ -1158,7 +1159,7 @@ impl MizarParser {
             self.expect_keyword("suppose")?;
 
             while !self.check_keyword("end") && self.pos < self.input.len() {
-                self.pos += 1;
+                self.advance();
             }
 
             cases.push(MizarProof { steps: vec![] });
@@ -1177,6 +1178,10 @@ impl MizarParser {
     }
 
     fn parse_formula(&mut self) -> Result<MizarTerm> {
+        nested(|| self.parse_formula_step())
+    }
+
+    fn parse_formula_step(&mut self) -> Result<MizarTerm> {
         self.skip_whitespace_and_comments();
 
         if self.check_keyword("for") {
@@ -1216,6 +1221,10 @@ impl MizarParser {
     }
 
     fn parse_term(&mut self) -> Result<MizarTerm> {
+        nested(|| self.parse_term_step())
+    }
+
+    fn parse_term_step(&mut self) -> Result<MizarTerm> {
         self.skip_whitespace_and_comments();
 
         if let Some(id) = self.parse_identifier() {
@@ -1330,10 +1339,9 @@ impl MizarParser {
         self.skip_whitespace_and_comments();
 
         let start = self.pos;
-        while self.pos < self.input.len() {
-            let ch = self.input.as_bytes()[self.pos] as char;
+        while let Some(ch) = self.peek() {
             if ch.is_alphanumeric() || ch == '_' {
-                self.pos += 1;
+                self.advance();
             } else {
                 break;
             }
@@ -1347,27 +1355,11 @@ impl MizarParser {
     }
 
     fn peek_keyword(&self) -> Option<String> {
-        let mut temp_pos = self.pos;
-
-        while temp_pos < self.input.len() && self.input.as_bytes()[temp_pos].is_ascii_whitespace() {
-            temp_pos += 1;
-        }
-
-        let start = temp_pos;
-        while temp_pos < self.input.len() {
-            let ch = self.input.as_bytes()[temp_pos] as char;
-            if ch.is_alphanumeric() || ch == '_' {
-                temp_pos += 1;
-            } else {
-                break;
-            }
-        }
-
-        if temp_pos > start {
-            Some(self.input[start..temp_pos].to_string())
-        } else {
-            None
-        }
+        let rest = self.input[self.pos..].trim_ascii_start();
+        let end = rest
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        (end > 0).then(|| rest[..end].to_string())
     }
 
     fn check_keyword(&self, keyword: &str) -> bool {
@@ -1397,11 +1389,12 @@ impl MizarParser {
     }
 
     fn peek(&self) -> Option<char> {
-        if self.pos < self.input.len() {
-            Some(self.input.as_bytes()[self.pos] as char)
-        } else {
-            None
-        }
+        self.input[self.pos..].chars().next()
+    }
+
+    /// Step over one character.
+    fn advance(&mut self) {
+        self.pos += self.peek().map_or(0, char::len_utf8);
     }
 
     fn check_char(&self, ch: char) -> bool {
@@ -1410,7 +1403,7 @@ impl MizarParser {
 
     fn consume_char(&mut self, ch: char) {
         if self.peek() == Some(ch) {
-            self.pos += 1;
+            self.advance();
         }
     }
 
@@ -1424,20 +1417,17 @@ impl MizarParser {
                 self.peek()
             ));
         }
-        self.pos += 1;
+        self.advance();
         Ok(())
     }
 
     fn skip_whitespace_and_comments(&mut self) {
-        while self.pos < self.input.len() {
-            let ch = self.input.as_bytes()[self.pos] as char;
-
+        while let Some(ch) = self.peek() {
             if ch.is_whitespace() {
-                self.pos += 1;
+                self.advance();
             } else if self.input[self.pos..].starts_with("::") {
-                while self.pos < self.input.len() && self.input.as_bytes()[self.pos] as char != '\n'
-                {
-                    self.pos += 1;
+                while self.peek().is_some_and(|c| c != '\n') {
+                    self.advance();
                 }
             } else {
                 break;

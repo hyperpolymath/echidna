@@ -30,6 +30,9 @@ serde_json = "1"
 toml = "1.1"
 toml_edit = "0.25"
 
+# Grows the stack for the recursive parsers (src/rust/nesting.rs)
+stacker = "0.1"
+
 # Error handling
 anyhow = "1"
 thiserror = "2"

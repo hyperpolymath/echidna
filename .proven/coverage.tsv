@@ -18,9 +18,9 @@ PRF	covered	idris2	.github/workflows/idris2-abi-ci.yml
 PRF	covered	agda	.github/workflows/agda-meta-checker.yml
 TSF	covered	idris2	scripts/abi-fixtures.sh
 CDF	covered	rust	tests/drift_test.rs
-PBT	planned	-	s3 echidna sweep 3 (B grade)
+PBT	covered	rust	tests/property_tests.rs
 MUT	planned	-	s3 echidna sweep 3 (B grade)
-FUZ	planned	-	s3 echidna sweep 3 (B grade)
+FUZ	covered	rust	fuzz/fuzz_targets/fuzz_parsers.rs
 CMP	planned	-	s3 echidna sweep 3 (B grade)
 CHS	planned	-	s3 echidna sweep 3 (B grade)
 DEP	planned	-	s4 echidna sweep 4 (all 18 plus extras)

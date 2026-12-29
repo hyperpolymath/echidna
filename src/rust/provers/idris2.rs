@@ -30,6 +30,7 @@ use crate::core::{
     Context as ProofContext, Definition, Goal, Hypothesis, ProofState, Tactic, TacticResult, Term,
     Theorem,
 };
+use crate::nesting::nested;
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
 use crate::types::Multiplicity;
 
@@ -323,46 +324,50 @@ impl Idris2Backend {
     }
 
     /// Parse simple type expression from string
-    fn parse_type_expr(&self, expr: &str) -> Term {
+    fn parse_type_expr(&self, expr: &str) -> Result<Term> {
+        nested(|| self.parse_type_expr_step(expr))
+    }
+
+    fn parse_type_expr_step(&self, expr: &str) -> Result<Term> {
         let expr = expr.trim();
 
         // Type universe
         if expr == "Type" {
-            return Term::Type(0);
+            return Ok(Term::Type(0));
         }
 
         // Numbered type universe
         if let Some(rest) = expr.strip_prefix("Type ") {
             if let Ok(level) = rest.trim().parse::<usize>() {
-                return Term::Type(level);
+                return Ok(Term::Type(level));
             }
         }
 
         // Hole
         if let Some(rest) = expr.strip_prefix('?') {
-            return Term::Hole(rest.to_string());
+            return Ok(Term::Hole(rest.to_string()));
         }
 
         // Linear arrow: a -@ b
         if let Some(arrow_pos) = expr.find(" -@ ") {
             let left = &expr[..arrow_pos];
             let right = &expr[arrow_pos + 4..];
-            return Term::Pi {
+            return Ok(Term::Pi {
                 param: "_".to_string(),
-                param_type: Box::new(self.parse_type_expr(left)),
-                body: Box::new(self.parse_type_expr(right)),
-            };
+                param_type: Box::new(self.parse_type_expr(left)?),
+                body: Box::new(self.parse_type_expr(right)?),
+            });
         }
 
         // Regular arrow: a -> b
         if let Some(arrow_pos) = expr.find(" -> ") {
             let left = &expr[..arrow_pos];
             let right = &expr[arrow_pos + 4..];
-            return Term::Pi {
+            return Ok(Term::Pi {
                 param: "_".to_string(),
-                param_type: Box::new(self.parse_type_expr(left)),
-                body: Box::new(self.parse_type_expr(right)),
-            };
+                param_type: Box::new(self.parse_type_expr(left)?),
+                body: Box::new(self.parse_type_expr(right)?),
+            });
         }
 
         // Implicit argument: {a : Type} -> b
@@ -377,11 +382,11 @@ impl Idris2Backend {
 
                     if let Some(body_str) = rest.strip_prefix("-> ") {
                         let body = &body_str.trim();
-                        return Term::Pi {
+                        return Ok(Term::Pi {
                             param: param_name.to_string(),
-                            param_type: Box::new(self.parse_type_expr(param_type)),
-                            body: Box::new(self.parse_type_expr(body)),
-                        };
+                            param_type: Box::new(self.parse_type_expr(param_type)?),
+                            body: Box::new(self.parse_type_expr(body)?),
+                        });
                     }
                 }
             }
@@ -399,11 +404,11 @@ impl Idris2Backend {
 
                     if let Some(body_str) = rest.strip_prefix("-> ") {
                         let body = &body_str.trim();
-                        return Term::Pi {
+                        return Ok(Term::Pi {
                             param: param_name.to_string(),
-                            param_type: Box::new(self.parse_type_expr(param_type)),
-                            body: Box::new(self.parse_type_expr(body)),
-                        };
+                            param_type: Box::new(self.parse_type_expr(param_type)?),
+                            body: Box::new(self.parse_type_expr(body)?),
+                        });
                     }
                 }
             }
@@ -418,21 +423,21 @@ impl Idris2Backend {
             let args: Vec<Term> = args_str
                 .split_whitespace()
                 .map(|a| self.parse_type_expr(a))
-                .collect();
+                .collect::<Result<_>>()?;
 
             if !args.is_empty() {
-                return Term::App {
-                    func: Box::new(self.parse_type_expr(func)),
+                return Ok(Term::App {
+                    func: Box::new(self.parse_type_expr(func)?),
                     args,
-                };
+                });
             }
         }
 
         // Constant or variable
         if expr.chars().next().is_some_and(|c| c.is_uppercase()) {
-            Term::Const(expr.to_string())
+            Ok(Term::Const(expr.to_string()))
         } else {
-            Term::Var(expr.to_string())
+            Ok(Term::Var(expr.to_string()))
         }
     }
 
@@ -533,7 +538,7 @@ impl ProverBackend for Idris2Backend {
 
                     context.definitions.push(Definition {
                         name: name.clone(),
-                        ty: self.parse_type_expr(&ty_str),
+                        ty: self.parse_type_expr(&ty_str)?,
                         body: Term::Const(name.clone()),
                         type_info: None,
                     });
@@ -542,7 +547,7 @@ impl ProverBackend for Idris2Backend {
                     for (ctor_name, ctor_ty) in constructors {
                         theorems.push(Theorem {
                             name: ctor_name,
-                            statement: self.parse_type_expr(&ctor_ty),
+                            statement: self.parse_type_expr(&ctor_ty)?,
                             proof: None,
                             aspects: vec!["constructor".to_string()],
                         });
@@ -561,7 +566,7 @@ impl ProverBackend for Idris2Backend {
 
                     context.definitions.push(Definition {
                         name: name.clone(),
-                        ty: self.parse_type_expr(&ty_str),
+                        ty: self.parse_type_expr(&ty_str)?,
                         body: Term::Const(name.clone()),
                         type_info: None,
                     });
@@ -570,14 +575,14 @@ impl ProverBackend for Idris2Backend {
                     for (field_name, field_ty) in fields {
                         theorems.push(Theorem {
                             name: field_name,
-                            statement: self.parse_type_expr(&field_ty),
+                            statement: self.parse_type_expr(&field_ty)?,
                             proof: None,
                             aspects: vec!["projection".to_string()],
                         });
                     }
                 },
                 Idris2Decl::TypeSig { name, ty } => {
-                    let type_term = self.parse_type_expr(&ty);
+                    let type_term = self.parse_type_expr(&ty)?;
                     theorems.push(Theorem {
                         name: name.clone(),
                         statement: type_term,
@@ -606,7 +611,7 @@ impl ProverBackend for Idris2Backend {
                     for (method_name, method_ty) in methods {
                         theorems.push(Theorem {
                             name: method_name,
-                            statement: self.parse_type_expr(&method_ty),
+                            statement: self.parse_type_expr(&method_ty)?,
                             proof: None,
                             aspects: vec!["interface-method".to_string(), name.clone()],
                         });
@@ -1242,11 +1247,11 @@ mod tests {
         let backend = Idris2Backend::new(config);
 
         // Type universe
-        let term = backend.parse_type_expr("Type");
+        let term = backend.parse_type_expr("Type").unwrap();
         assert!(matches!(term, Term::Type(0)));
 
         // Simple arrow
-        let term = backend.parse_type_expr("Nat -> Nat");
+        let term = backend.parse_type_expr("Nat -> Nat").unwrap();
         assert!(matches!(term, Term::Pi { .. }));
     }
 

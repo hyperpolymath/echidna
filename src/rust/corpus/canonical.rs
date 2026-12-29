@@ -1083,8 +1083,7 @@ struct Parser {
 /// `has_hole` and drop then walk). `structural_key` runs on the caller's
 /// stack (`corpus ingest`, octad export), so a statement deeper than this
 /// is cut off and marked incomplete rather than allowed to overflow it.
-/// The shipped corpora reach a bracket depth in the fifties.
-const MAX_NESTING: usize = 256;
+const MAX_NESTING: usize = crate::nesting::MAX_NESTING;
 
 impl Parser {
     /// Start at the first token, using `varmap` to map source names to canonical variables.

@@ -26,6 +26,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::core::{Context, Definition, Goal, ProofState, Tactic, TacticResult, Term, Theorem};
+use crate::nesting::{deepen, nested, with_room};
 use crate::provers::{verdict, ProverBackend, ProverConfig, ProverKind};
 
 /// ACL2 theorem prover backend
@@ -142,6 +143,10 @@ fn skip_whitespace(chars: &mut std::iter::Peekable<std::str::Chars>) {
 }
 
 fn parse_sexp_inner(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<SExp> {
+    nested(|| parse_sexp_inner_step(chars))
+}
+
+fn parse_sexp_inner_step(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<SExp> {
     skip_whitespace(chars);
 
     match chars.peek() {
@@ -826,8 +831,12 @@ impl ACL2Backend {
     }
 
     /// Convert ACL2 S-expression to universal Term
-    fn sexp_to_term(&self, sexp: &SExp) -> Term {
-        match sexp {
+    fn sexp_to_term(&self, sexp: &SExp) -> Result<Term> {
+        nested(|| self.sexp_to_term_step(sexp))
+    }
+
+    fn sexp_to_term_step(&self, sexp: &SExp) -> Result<Term> {
+        Ok(match sexp {
             SExp::Atom(s) => {
                 if s.starts_with(':') || s.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
                 {
@@ -841,7 +850,7 @@ impl ACL2Backend {
             SExp::Nil => Term::Const("nil".to_string()),
             SExp::Quote(inner) => Term::App {
                 func: Box::new(Term::Const("quote".to_string())),
-                args: vec![self.sexp_to_term(inner)],
+                args: vec![self.sexp_to_term(inner)?],
             },
             SExp::List(items) => {
                 if items.is_empty() {
@@ -853,19 +862,19 @@ impl ACL2Backend {
                     if let Some(name) = head.as_atom() {
                         match name.to_lowercase().as_str() {
                             "if" if items.len() >= 4 => {
-                                return Term::App {
+                                return Ok(Term::App {
                                     func: Box::new(Term::Const("if".to_string())),
                                     args: items[1..4]
                                         .iter()
                                         .map(|i| self.sexp_to_term(i))
-                                        .collect(),
-                                };
+                                        .collect::<Result<_>>()?,
+                                });
                             },
                             "let" | "let*" if items.len() >= 3 => {
                                 // Simplify let to lambda application
                                 if let Some(last_item) = items.last() {
-                                    let body = self.sexp_to_term(last_item);
-                                    return body;
+                                    let body = self.sexp_to_term(last_item)?;
+                                    return Ok(body);
                                 }
                             },
                             "lambda" if items.len() >= 3 => {
@@ -877,7 +886,7 @@ impl ACL2Backend {
                                     _ => vec![],
                                 };
                                 let body = if let Some(last_item) = items.last() {
-                                    self.sexp_to_term(last_item)
+                                    self.sexp_to_term(last_item)?
                                 } else {
                                     Term::Const("nil".to_string())
                                 };
@@ -885,26 +894,30 @@ impl ACL2Backend {
                                 // Build nested lambdas
                                 let mut result = body;
                                 for param in params.into_iter().rev() {
+                                    deepen()?;
                                     result = Term::Lambda {
                                         param,
                                         param_type: None,
                                         body: Box::new(result),
                                     };
                                 }
-                                return result;
+                                return Ok(result);
                             },
                             "implies" if items.len() >= 3 => {
-                                return Term::Pi {
+                                return Ok(Term::Pi {
                                     param: "_".to_string(),
-                                    param_type: Box::new(self.sexp_to_term(&items[1])),
-                                    body: Box::new(self.sexp_to_term(&items[2])),
-                                };
+                                    param_type: Box::new(self.sexp_to_term(&items[1])?),
+                                    body: Box::new(self.sexp_to_term(&items[2])?),
+                                });
                             },
                             "and" | "or" | "not" | "equal" | "+" | "-" | "*" | "/" => {
-                                return Term::App {
+                                return Ok(Term::App {
                                     func: Box::new(Term::Const(name.to_string())),
-                                    args: items[1..].iter().map(|i| self.sexp_to_term(i)).collect(),
-                                };
+                                    args: items[1..]
+                                        .iter()
+                                        .map(|i| self.sexp_to_term(i))
+                                        .collect::<Result<_>>()?,
+                                });
                             },
                             _ => {},
                         }
@@ -912,12 +925,15 @@ impl ACL2Backend {
 
                     // Generic function application
                     Term::App {
-                        func: Box::new(self.sexp_to_term(head)),
-                        args: items[1..].iter().map(|i| self.sexp_to_term(i)).collect(),
+                        func: Box::new(self.sexp_to_term(head)?),
+                        args: items[1..]
+                            .iter()
+                            .map(|i| self.sexp_to_term(i))
+                            .collect::<Result<_>>()?,
                     }
                 }
             },
-        }
+        })
     }
 
     /// Convert core Pattern to ACL2 S-expression
@@ -939,6 +955,10 @@ impl ACL2Backend {
 
     /// Convert universal Term to ACL2 S-expression
     fn term_to_sexp(&self, term: &Term) -> SExp {
+        with_room(|| self.term_to_sexp_step(term))
+    }
+
+    fn term_to_sexp_step(&self, term: &Term) -> SExp {
         match term {
             Term::Var(name) => SExp::Atom(name.clone()),
             Term::Const(name) => SExp::Atom(name.clone()),
@@ -1363,7 +1383,7 @@ impl ProverBackend for ACL2Backend {
                     body,
                     guard: _,
                 } => {
-                    let body_term = self.sexp_to_term(&body);
+                    let body_term = self.sexp_to_term(&body)?;
                     context.definitions.push(Definition {
                         name,
                         ty: Term::Universe(0), // ACL2 doesn't have explicit types
@@ -1377,7 +1397,7 @@ impl ProverBackend for ACL2Backend {
                     hints,
                     rule_classes: _,
                 } => {
-                    let formula_term = self.sexp_to_term(&formula);
+                    let formula_term = self.sexp_to_term(&formula)?;
 
                     // Convert hints to tactics
                     let proof: Vec<Tactic> = hints
@@ -1405,7 +1425,7 @@ impl ProverBackend for ACL2Backend {
                     });
                 },
                 ACL2Event::Defconst { name, value } => {
-                    let value_term = self.sexp_to_term(&value);
+                    let value_term = self.sexp_to_term(&value)?;
                     context.definitions.push(Definition {
                         name,
                         ty: Term::Universe(0),
@@ -1659,7 +1679,7 @@ impl ACL2Backend {
     fn hint_to_tactic(&self, hint: &ACL2Hint) -> Option<Tactic> {
         match hint {
             ACL2Hint::Induct(sexp) => {
-                let term = self.sexp_to_term(sexp);
+                let term = self.sexp_to_term(sexp).ok()?;
                 Some(Tactic::Induction(term))
             },
             ACL2Hint::Use(uses) => {
@@ -1678,7 +1698,7 @@ impl ACL2Backend {
             ACL2Hint::InTheory(_) => Some(Tactic::Simplify),
             ACL2Hint::Cases(cases) => {
                 if let Some(first) = cases.first() {
-                    let term = self.sexp_to_term(first);
+                    let term = self.sexp_to_term(first).ok()?;
                     return Some(Tactic::Cases(term));
                 }
                 None
@@ -1957,11 +1977,11 @@ mod tests {
         let backend = ACL2Backend::new(ProverConfig::default());
 
         let sexp = SExp::parse("(implies a b)")?;
-        let term = backend.sexp_to_term(&sexp);
+        let term = backend.sexp_to_term(&sexp)?;
         assert!(matches!(term, Term::Pi { .. }));
 
         let sexp = SExp::parse("(+ x y)")?;
-        let term = backend.sexp_to_term(&sexp);
+        let term = backend.sexp_to_term(&sexp)?;
         assert!(matches!(term, Term::App { .. }));
         Ok(())
     }

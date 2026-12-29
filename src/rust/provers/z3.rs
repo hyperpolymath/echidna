@@ -24,6 +24,7 @@ use super::outcome::{classify_anyhow_error, ProverOutcome};
 use super::smt_verdict::{conjoin, script_verdict, solver_error, ScriptVerdict};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
+use crate::nesting::{deepen, nested};
 
 /// Z3 SMT solver backend
 pub struct Z3Backend {
@@ -818,6 +819,10 @@ impl SmtParser {
     }
 
     pub fn parse_term(&mut self) -> Result<SmtTerm> {
+        nested(|| self.parse_term_step())
+    }
+
+    fn parse_term_step(&mut self) -> Result<SmtTerm> {
         match self.peek() {
             Some("(") => {
                 self.next();
@@ -836,6 +841,7 @@ impl SmtParser {
                             let ty = self.parse_term()?;
                             self.expect(")")?;
                             bindings.push((var, ty));
+                            deepen()?;
                         }
                         self.expect(")")?;
 
@@ -860,6 +866,7 @@ impl SmtParser {
                             let val = self.parse_term()?;
                             self.expect(")")?;
                             bindings.push((var, val));
+                            deepen()?;
                         }
                         self.expect(")")?;
 

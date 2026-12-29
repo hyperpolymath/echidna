@@ -258,6 +258,11 @@ pub fn parse_wasm_type(s: &str) -> Result<WasmType> {
         "f32" => Ok(WasmType::F32),
         "f64" => Ok(WasmType::F64),
         "v128" => Ok(WasmType::V128),
+        // A type is nullable once: `??i32` means nothing, and a long row of `?`
+        // would overflow the stack.
+        _ if s.starts_with('?') && s[1..].trim_start().starts_with('?') => {
+            Err(anyhow!("Nullable twice: {}", s))
+        },
         _ if s.starts_with('?') => {
             let inner = parse_wasm_type(&s[1..])?;
             Ok(WasmType::Nullable(Box::new(inner)))
@@ -482,16 +487,17 @@ pub fn parse_twasm(content: &str) -> Result<Vec<TwasmInstruction>> {
 fn parse_region_ref(s: &str) -> Result<(String, Option<usize>, &str)> {
     let s = s.trim();
 
-    if let Some(bracket_open) = s.find('[') {
-        let region = s[..bracket_open].trim().to_string();
-        let bracket_close = s
-            .find(']')
+    if let Some((region, indexed)) = s.split_once('[') {
+        if region.contains(']') {
+            return Err(anyhow!("Closing bracket before the opening one: {}", s));
+        }
+        let region = region.trim().to_string();
+        let (index_str, rest) = indexed
+            .split_once(']')
             .ok_or_else(|| anyhow!("Unclosed bracket in region reference"))?;
-        let index_str = &s[bracket_open + 1..bracket_close];
         let index = index_str
             .parse::<usize>()
             .map_err(|_| anyhow!("Invalid index: '{}'", index_str))?;
-        let rest = &s[bracket_close + 1..];
         Ok((region, Some(index), rest))
     } else {
         let end = s
@@ -977,6 +983,10 @@ region.get Small[99] .val
 
     #[test]
     fn test_malformed_delimiters_and_module_names_return_errors() {
+        assert!(parse_twasm("region.set r]x[0] .f, 1").is_err());
+        assert!(parse_twasm("region.get ] [").is_err());
+        assert!(parse_wasm_type("? ?i32").is_err());
+        assert!(parse_wasm_type(&("?".repeat(100_000) + "i32")).is_err());
         for malformed in [
             "region Foo } {",
             "effect Foo } {",

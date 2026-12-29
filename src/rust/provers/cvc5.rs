@@ -22,6 +22,8 @@ use tokio::sync::Mutex;
 
 use super::process::{run_without_input, Session};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
+use crate::exchange::smtlib::{SmtLibCommand, SmtLibExchange};
+use crate::nesting::nested;
 use crate::provers::outcome::{classify_anyhow_error, ProverOutcome};
 use crate::provers::smt_verdict::{conjoin, script_verdict, ScriptVerdict};
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
@@ -261,8 +263,12 @@ impl CVC5Backend {
     }
 
     fn smtlib_to_term(&self, smtlib: &str) -> Result<Term> {
+        nested(|| self.smtlib_to_term_step(smtlib))
+    }
+
+    fn smtlib_to_term_step(&self, smtlib: &str) -> Result<Term> {
         let trimmed = smtlib.trim();
-        if !trimmed.starts_with('(') {
+        let Some(rest) = trimmed.strip_prefix('(') else {
             if trimmed
                 .chars()
                 .next()
@@ -273,9 +279,10 @@ impl CVC5Backend {
             } else {
                 return Ok(Term::Var(trimmed.to_string()));
             }
-        }
-
-        let inner = &trimmed[1..trimmed.len() - 1];
+        };
+        let inner = rest
+            .strip_suffix(')')
+            .ok_or_else(|| anyhow!("Unmatched opening parenthesis"))?;
         let parts = Self::parse_sexp_parts(inner)?;
 
         if parts.is_empty() {
@@ -347,8 +354,20 @@ impl CVC5Backend {
         Ok(parts)
     }
 
+    /// The assertions so far, as one goal.
+    fn goal(&self, assertions: &[String]) -> Result<Goal> {
+        let target = match assertions {
+            [one] => self.smtlib_to_term(one)?,
+            all => self.smtlib_to_term(&format!("(and {})", all.join(" ")))?,
+        };
+        Ok(Goal {
+            id: "smt_goal".to_string(),
+            target,
+            hypotheses: vec![],
+        })
+    }
+
     async fn parse_smtlib_content(&self, content: &str) -> Result<ProofState> {
-        let lines: Vec<&str> = content.lines().collect();
         let mut state = ProofState {
             goals: vec![],
             context: crate::core::Context::default(),
@@ -363,102 +382,39 @@ impl CVC5Backend {
             .metadata
             .insert("format".to_string(), serde_json::json!("smtlib2"));
 
-        let mut assertions = Vec::new();
+        let mut assertions: Vec<String> = Vec::new();
 
-        for line in lines {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with(';') {
-                continue;
-            }
-            if trimmed.starts_with("(declare-const") {
-                let inner = trimmed
-                    .trim_start_matches("(declare-const")
-                    .trim_end_matches(')')
-                    .trim();
-                let mut parts = inner.splitn(2, ' ');
-                if let (Some(name), Some(ty)) = (parts.next(), parts.next()) {
-                    state.context.variables.push(crate::core::Variable {
-                        name: name.to_string(),
-                        ty: Term::Const(ty.trim().to_string()),
-                        type_info: None,
-                    });
-                }
-                continue;
-            }
-            // SMT-LIB `(declare-fun x () T)` is syntactic sugar for
-            // `(declare-const x T)` when the parameter list is empty.
-            // Tests use this form — previously it was silently dropped,
-            // so CVC5 later rejected `x` with "Symbol 'x' not declared"
-            // and the cross-prover smoke test failed even though Z3
-            // accepted the same input.
-            if trimmed.starts_with("(declare-fun") {
-                let inner = trimmed
-                    .trim_start_matches("(declare-fun")
-                    .trim_end_matches(')')
-                    .trim();
-                // Expect: "<name> ( <params>... ) <return-type>"
-                if let Some(name_end) = inner.find(char::is_whitespace) {
-                    let name = inner[..name_end].trim();
-                    let rest = inner[name_end..].trim();
-                    if let Some(params_end) = rest.find(')') {
-                        let params = rest[..=params_end].trim();
-                        let return_ty = rest[params_end + 1..].trim();
-                        // Only nullary functions map cleanly to variables.
-                        if params == "()" && !name.is_empty() && !return_ty.is_empty() {
-                            state.context.variables.push(crate::core::Variable {
-                                name: name.to_string(),
-                                ty: Term::Const(return_ty.to_string()),
-                                type_info: None,
-                            });
-                        }
-                    }
-                }
-                continue;
-            }
-            if trimmed.starts_with("(assert") {
-                // `trim_end_matches(')')` is greedy — it strips ALL trailing
-                // `)` chars, which corrupts balanced forms.  `(assert (= x x))`
-                // would become `(= x x` and the outer parser then misses one
-                // argument (producing `(= x)`).  Strip exactly one closing
-                // paren, matching the one the `(assert` opened.
-                let inner = trimmed
-                    .trim_start_matches("(assert")
-                    .trim()
-                    .strip_suffix(')')
-                    .unwrap_or(trimmed.trim_start_matches("(assert").trim())
-                    .trim();
-                assertions.push(inner.to_string());
-            }
-            if trimmed.starts_with("(check-sat") && !assertions.is_empty() {
-                let combined = if assertions.len() == 1 {
-                    assertions[0].clone()
-                } else {
-                    format!("(and {})", assertions.join(" "))
-                };
-                let goal_term = self.smtlib_to_term(&combined)?;
-                state.goals.push(Goal {
-                    id: "smt_goal".to_string(),
-                    target: goal_term,
-                    hypotheses: vec![],
-                });
+        for command in SmtLibExchange::parse(content)?.commands {
+            match command {
+                // `(declare-fun x () T)` is `(declare-const x T)`. A function
+                // with parameters is no variable.
+                SmtLibCommand::DeclareConst { name, sort } => {
+                    state.context.variables.push(variable(name, sort));
+                },
+                SmtLibCommand::DeclareFun { name, params, ret } if params.is_empty() => {
+                    state.context.variables.push(variable(name, ret));
+                },
+                SmtLibCommand::Assert(formula) => assertions.push(formula),
+                SmtLibCommand::CheckSat if !assertions.is_empty() => {
+                    state.goals.push(self.goal(&assertions)?);
+                },
+                _ => {},
             }
         }
 
         if state.goals.is_empty() && !assertions.is_empty() {
-            let combined = if assertions.len() == 1 {
-                assertions[0].clone()
-            } else {
-                format!("(and {})", assertions.join(" "))
-            };
-            let goal_term = self.smtlib_to_term(&combined)?;
-            state.goals.push(Goal {
-                id: "smt_goal".to_string(),
-                target: goal_term,
-                hypotheses: vec![],
-            });
+            state.goals.push(self.goal(&assertions)?);
         }
 
         Ok(state)
+    }
+}
+
+fn variable(name: String, sort: String) -> crate::core::Variable {
+    crate::core::Variable {
+        name,
+        ty: Term::Const(sort),
+        type_info: None,
     }
 }
 
