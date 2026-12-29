@@ -27,15 +27,20 @@ static PROVERS: LazyLock<anyhow::Result<Provers>> = LazyLock::new(|| {
 });
 
 fuzz_target!(|data: &[u8]| -> Corpus {
+    let provers = PROVERS.as_ref();
+    assert!(
+        provers.is_ok(),
+        "a prover cannot be created: {:?}",
+        provers.err()
+    );
+    let Ok(Provers(backends, runtime)) = provers else {
+        return Corpus::Reject;
+    };
     let Some((&prover, text)) = data.split_first() else {
         return Corpus::Reject;
     };
     let Ok(text) = std::str::from_utf8(text) else {
         return Corpus::Reject;
-    };
-    let Provers(backends, runtime) = match &*PROVERS {
-        Ok(provers) => provers,
-        Err(error) => panic!("a prover cannot be created: {error}"),
     };
     let backend = &backends[prover as usize % backends.len()];
     if let Ok(state) = runtime.block_on(backend.parse_string(text)) {
