@@ -16,13 +16,16 @@
 ## Using the API
 
 ```bash
-# Start the API server
-just serve
+# Pin the installed Z3 (only a pinned binary counts), then start the server
+cargo run --bin echidna -- integrity pin --solver z3
+cargo run --bin echidna -- server
 
 # REST: POST /api/verify
-curl -X POST http://localhost:8000/api/verify \
+# An SMT script is a refutation: assert the negation of the claim, and
+# "unsat" proves it. The claim here is that x + 1 > x.
+curl -X POST http://localhost:8081/api/verify \
   -H 'Content-Type: application/json' \
-  -d '{"prover": "z3", "content": "(declare-const x Int) (assert (= (* x x) 4)) (check-sat)"}'
+  -d '{"prover": "Z3", "content": "(declare-const x Int) (assert (not (> (+ x 1) x))) (check-sat)"}'
 
 # GraphQL: port 8000/graphql
 # gRPC:    port 50051

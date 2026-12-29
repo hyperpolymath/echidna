@@ -5,7 +5,8 @@
 //!
 //! A submitted SMT-LIB script is read as a refutation: it asserts the
 //! negation of what is claimed, and `unsat` means the claim holds. That is
-//! the reading every SMT backend, the dispatcher and the server share.
+//! the reading every SMT backend, the dispatcher and the server share (owner
+//! ruling 2026-12-29).
 //!
 //! The script is untrusted and most solvers print some of its text back
 //! (`echo`, model values, symbol names), so searching the output for the
