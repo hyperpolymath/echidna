@@ -166,9 +166,10 @@ async fn nothing_outlives_an_abandoned_run() {
         assert_eq!(run.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(running(seconds), survives, "{sandbox:?}");
-        let _ = Command::new("pkill")
+        let _ = tokio::process::Command::new("pkill")
             .args(["-f", &format!("sleep {seconds}")])
-            .status();
+            .status()
+            .await;
     }
 }
 
