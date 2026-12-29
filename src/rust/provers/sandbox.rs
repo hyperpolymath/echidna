@@ -72,40 +72,69 @@ const INSTALLED: [&str; 12] = [
     ".nix-profile",
 ];
 
-/// Environment variables a prover is given, by how their names begin.
-const VARIABLES: [&str; 32] = [
+/// The environment variables a prover is given, with those of the locale (`LC_…`).
+/// Whole names: `LANGCHAIN_API_KEY` begins with `LANG`.
+const VARIABLES: [&str; 60] = [
     "PATH",
     "LANG",
-    "LC_",
+    "LANGUAGE",
     "TZ",
     "USER",
     "LOGNAME",
     "TERM",
     "LD_LIBRARY_PATH",
-    "OPAM",
-    "OCAML",
+    "OPAMROOT",
+    "OPAMSWITCH",
+    "OPAM_SWITCH_PREFIX",
+    "OCAMLPATH",
+    "OCAMLLIB",
+    "OCAMLRUNPARAM",
+    "OCAMLFIND_CONF",
     "CAML_LD_LIBRARY_PATH",
-    "COQ",
-    "ROCQ",
-    "LEAN",
+    "COQBIN",
+    "COQLIB",
+    "COQCORELIB",
+    "COQPATH",
+    "ROCQBIN",
+    "ROCQLIB",
+    "ROCQPATH",
+    "LEAN_PATH",
+    "LEAN_SRC_PATH",
+    "LEAN_SYSROOT",
     "LAKE_HOME",
-    "ELAN",
-    "AGDA",
-    "IDRIS2_",
-    "ISABELLE_",
-    "HOL",
+    "ELAN_HOME",
+    "ELAN_TOOLCHAIN",
+    "AGDA_DIR",
+    "Agda_datadir",
+    "IDRIS2_PREFIX",
+    "IDRIS2_PATH",
+    "IDRIS2_PACKAGE_PATH",
+    "IDRIS2_DATA",
+    "IDRIS2_LIBS",
+    "IDRIS2_CG",
+    "ISABELLE_HOME",
+    "ISABELLE_HOME_USER",
+    "ISABELLE_TOOL",
+    "ISABELLE_JDK_HOME",
+    "HOLDIR",
+    "HOLLIGHT_DIR",
     "MIZFILES",
     "ACL2",
-    "PVS",
+    "ACL2_SYSTEM_BOOKS",
+    "ACL2_PROJECTS",
+    "PVSPATH",
+    "PVS_LIBRARY_PATH",
     "FSTAR_HOME",
-    "DAFNY",
     "DOTNET_ROOT",
     "JAVA_HOME",
-    "GHC",
-    "Z3",
-    "CVC5",
-    "WHY3",
+    "GHC_PACKAGE_PATH",
+    "WHY3CONFIG",
+    "WHY3LIB",
+    "WHY3DATA",
     "CRYPTOVERIF_LIB",
+    "MAUDE_LIB",
+    "TWELFDIR",
+    "HOL_LIGHT_DIR",
 ];
 
 /// A prover's command line, with how it is to be confined.
@@ -338,6 +367,11 @@ fn is_setting(path: &Path) -> bool {
     everyone && (entry.is_file() || SETTINGS.iter().any(|known| name.starts_with(known)))
 }
 
+/// Whether a prover is given this environment variable.
+fn is_passed(name: &str) -> bool {
+    VARIABLES.contains(&name) || name.starts_with("LC_")
+}
+
 /// The paths in an argument such as `file`, `-I/dir`, `--lib=dir` or `a:/b`.
 fn paths_in(argument: &OsStr, cwd: &Path) -> Vec<PathBuf> {
     let text = argument.to_string_lossy();
@@ -368,10 +402,7 @@ fn confine(run: &Command, bwrap: &Path) -> Result<std::process::Command> {
 
     // The environment: what provers use, and what this command sets.
     let mut variables: BTreeMap<OsString, OsString> = std::env::vars_os()
-        .filter(|(name, _)| {
-            let name = name.to_string_lossy();
-            VARIABLES.iter().any(|known| name.starts_with(known))
-        })
+        .filter(|(name, _)| is_passed(&name.to_string_lossy()))
         .collect();
     for (name, value) in command.get_envs() {
         match value {
@@ -491,5 +522,19 @@ mod tests {
         assert!(has("-I/lib/x", "/lib/x"));
         assert!(has("--lib=dir", "/w/dir"));
         assert!(has("a:/b", "/w/a") && has("a:/b", "/b"));
+    }
+
+    #[test]
+    fn no_secret_passes_for_a_setting() {
+        assert!(["PATH", "LANG", "LC_ALL", "COQPATH"]
+            .into_iter()
+            .all(is_passed));
+        let secrets = [
+            "LANGCHAIN_API_KEY",
+            "LANGFUSE_SECRET_KEY",
+            "USER_TOKEN",
+            "ACL2_KEY",
+        ];
+        assert!(!secrets.into_iter().any(is_passed));
     }
 }
