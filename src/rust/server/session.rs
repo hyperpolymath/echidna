@@ -138,7 +138,8 @@ pub(super) async fn apply_tactic_handler(
                 success: true,
                 complete: true,
                 goals_remaining: 0,
-                message: "Proof complete!".to_string(),
+                message: "No goal is left. Not yet checked: /api/verify checks the whole proof."
+                    .to_string(),
             }))
         },
     }

@@ -26,7 +26,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use super::smt_verdict::{conjoin, script_verdict, ScriptVerdict};
+use super::smt_verdict::{conjoin, script_verdict, ScriptVerdict, NOTHING_TO_CHECK};
 use super::z3::SmtParser;
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult, Term};
@@ -348,9 +348,8 @@ impl ProverBackend for DRealBackend {
             return self.run_script(source).await;
         }
 
-        // Trivial cases: no goals or all goals are true
         if state.goals.is_empty() {
-            return Ok(true);
+            bail!("dReal: {NOTHING_TO_CHECK}");
         }
         if state
             .goals
@@ -613,9 +612,9 @@ mod tests {
         }
     }
 
-    /// Verify that empty goals verify as true
+    /// It claims nothing.
     #[tokio::test]
-    async fn test_verify_empty_goals() {
+    async fn a_state_without_a_goal_is_not_proved() {
         let config = ProverConfig {
             executable: PathBuf::from("dreal"),
             ..Default::default()
@@ -628,8 +627,7 @@ mod tests {
             metadata: HashMap::new(),
         };
 
-        let verified = backend.verify_proof(&state).await.unwrap();
-        assert!(verified);
+        assert!(backend.verify_proof(&state).await.is_err());
     }
 
     /// Verify that export produces valid SMT-LIB 2.0 with QF_NRA logic

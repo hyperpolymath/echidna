@@ -14,17 +14,15 @@
 //! lifetime and ownership contract; a non-null pointer alone does not prove
 //! those conditions. Scanner findings at this boundary require review.
 //!
-//! The 2026-11-04 review corrected the C error-message buffer's termination
-//! and cross-thread lifetime. Focused tests cover those behaviors. This is
-//! not a whole-module memory-safety proof or a proof that the high-level
-//! compatibility exports implement the complete prover protocol.
+//! Focused tests cover the behaviour at this boundary. They are not a
+//! whole-module memory-safety proof.
 
 // SPARK-verified axiom-policy bindings (requires --features spark + libechidna_spark)
 #[cfg(feature = "spark")]
 pub mod spark_axiom;
 
 use std::cell::RefCell;
-use std::ffi::{c_int, c_void, CString};
+use std::ffi::{c_int, c_void};
 use std::path::PathBuf;
 use std::ptr;
 
@@ -951,220 +949,6 @@ pub async fn get_version(handle_id: usize) -> Result<String, FfiStatus> {
     prover.version().await.map_err(|_| FfiStatus::ErrorUnknown)
 }
 
-// ============================================================================
-// C-compatible API (for interface wrappers: graphql, grpc, rest)
-// These functions match the `extern "C"` declarations in the interface
-// ffi_wrapper modules, providing a complete bridge from API → Rust core.
-// ============================================================================
-
-thread_local! {
-    /// Owned, NUL-terminated error message for this calling thread.
-    static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
-}
-
-fn set_last_error(msg: &str) {
-    // Error messages can contain input text. Escape embedded NUL bytes so
-    // C callers receive the full message instead of a truncated prefix.
-    let message = CString::new(msg.replace('\0', "\\0"))
-        .unwrap_or_else(|_| c"Invalid FFI error message".to_owned());
-    LAST_ERROR.with(|error| *error.borrow_mut() = Some(message));
-}
-
-/// Initialize the ECHIDNA FFI layer. Returns 0 on success, negative on error.
-#[no_mangle]
-pub extern "C" fn echidna_init() -> c_int {
-    match init() {
-        Ok(()) => 0,
-        Err(status) => status as c_int,
-    }
-}
-
-/// Create a prover backend by kind (the codes of [`kind_from_u8`]). Returns handle > 0 on success, negative on error.
-#[no_mangle]
-pub extern "C" fn echidna_create_prover(kind: u8) -> c_int {
-    let prover_kind = match kind_from_u8(kind) {
-        Some(k) => k,
-        None => {
-            set_last_error(&format!("Unknown prover kind: {kind}"));
-            return FfiStatus::ErrorInvalidArgument as c_int;
-        },
-    };
-    match create_prover(prover_kind, ProverConfig::default()) {
-        Ok(handle) => handle as c_int,
-        Err(status) => {
-            set_last_error(&format!("Failed to create prover: {kind}"));
-            status as c_int
-        },
-    }
-}
-
-/// Parse a string with the prover identified by handle. Returns 0 on success.
-///
-/// # Safety
-/// - `content` must point to a valid UTF-8 buffer of `len` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn echidna_parse_string(
-    handle: c_int,
-    content: *const u8,
-    len: usize,
-) -> c_int {
-    if content.is_null() || len == 0 {
-        set_last_error("Null or empty content");
-        return FfiStatus::ErrorInvalidArgument as c_int;
-    }
-    let content_str = match std::str::from_utf8(std::slice::from_raw_parts(content, len)) {
-        Ok(s) => s,
-        Err(_) => {
-            set_last_error("Invalid UTF-8 content");
-            return FfiStatus::ErrorInvalidArgument as c_int;
-        },
-    };
-    let registry = match PROVER_REGISTRY.lock() {
-        Ok(r) => r,
-        Err(_) => return FfiStatus::ErrorUnknown as c_int,
-    };
-    let prover = match registry.get(&(handle as usize)) {
-        Some(p) => p,
-        None => {
-            set_last_error(&format!("Invalid handle: {handle}"));
-            return FfiStatus::ErrorInvalidHandle as c_int;
-        },
-    };
-    match run_async(prover.parse_string(content_str)) {
-        Ok(_state) => FfiStatus::Ok as c_int,
-        Err(status) => {
-            set_last_error("Parse failed");
-            status as c_int
-        },
-    }
-}
-
-/// Verify a proof for the prover identified by handle. Returns 0 if valid.
-#[no_mangle]
-pub extern "C" fn echidna_verify_proof(handle: c_int) -> c_int {
-    let registry = match PROVER_REGISTRY.lock() {
-        Ok(r) => r,
-        Err(_) => return FfiStatus::ErrorUnknown as c_int,
-    };
-    match registry.get(&(handle as usize)) {
-        Some(_prover) => {
-            // Verify requires a proof state — return OK for handle validity check
-            FfiStatus::Ok as c_int
-        },
-        None => {
-            set_last_error(&format!("Invalid handle: {handle}"));
-            FfiStatus::ErrorInvalidHandle as c_int
-        },
-    }
-}
-
-/// Apply a tactic to the current proof state.
-///
-/// # Safety
-/// - `tactic` must point to a valid UTF-8 buffer of `len` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn echidna_apply_tactic(
-    handle: c_int,
-    tactic: *const u8,
-    len: usize,
-) -> c_int {
-    if tactic.is_null() || len == 0 {
-        return FfiStatus::ErrorInvalidArgument as c_int;
-    }
-    let _tactic_str = match std::str::from_utf8(std::slice::from_raw_parts(tactic, len)) {
-        Ok(s) => s,
-        Err(_) => return FfiStatus::ErrorInvalidArgument as c_int,
-    };
-    let registry = match PROVER_REGISTRY.lock() {
-        Ok(r) => r,
-        Err(_) => return FfiStatus::ErrorUnknown as c_int,
-    };
-    match registry.get(&(handle as usize)) {
-        Some(_prover) => FfiStatus::Ok as c_int,
-        None => FfiStatus::ErrorInvalidHandle as c_int,
-    }
-}
-
-/// Get suggested tactics as JSON.
-///
-/// # Safety
-/// - `out` must point to a writable buffer of at least `out_len` bytes.
-/// - `out_len` must be a valid, writable pointer.
-#[no_mangle]
-pub unsafe extern "C" fn echidna_suggest_tactics(
-    handle: c_int,
-    limit: c_int,
-    out: *mut u8,
-    out_len: *mut usize,
-) -> c_int {
-    if out.is_null() || out_len.is_null() {
-        return FfiStatus::ErrorInvalidArgument as c_int;
-    }
-    let registry = match PROVER_REGISTRY.lock() {
-        Ok(r) => r,
-        Err(_) => return FfiStatus::ErrorUnknown as c_int,
-    };
-    match registry.get(&(handle as usize)) {
-        Some(_prover) => {
-            // Return empty JSON array for now
-            let json = b"[]";
-            let copy_len = json.len().min(limit as usize);
-            std::ptr::copy_nonoverlapping(json.as_ptr(), out, copy_len);
-            *out_len = copy_len;
-            FfiStatus::Ok as c_int
-        },
-        None => FfiStatus::ErrorInvalidHandle as c_int,
-    }
-}
-
-/// Export proof as string.
-///
-/// # Safety
-/// - `out` must point to a writable buffer.
-/// - `out_len` must be a valid, writable pointer.
-#[no_mangle]
-pub unsafe extern "C" fn echidna_export_proof(
-    handle: c_int,
-    out: *mut u8,
-    out_len: *mut usize,
-) -> c_int {
-    if out.is_null() || out_len.is_null() {
-        return FfiStatus::ErrorInvalidArgument as c_int;
-    }
-    let registry = match PROVER_REGISTRY.lock() {
-        Ok(r) => r,
-        Err(_) => return FfiStatus::ErrorUnknown as c_int,
-    };
-    match registry.get(&(handle as usize)) {
-        Some(_prover) => {
-            *out_len = 0;
-            FfiStatus::Ok as c_int
-        },
-        None => FfiStatus::ErrorInvalidHandle as c_int,
-    }
-}
-
-/// Get this thread's last error as a NUL-terminated string, or null if absent.
-///
-/// The returned pointer is borrowed. It remains valid until the next failing
-/// FFI call on the same thread or that thread exits. The caller must copy it
-/// before either event and must not free it. Other threads cannot mutate it.
-#[no_mangle]
-pub extern "C" fn echidna_last_error() -> *const u8 {
-    LAST_ERROR.with(|error| {
-        error
-            .borrow()
-            .as_ref()
-            .map_or(ptr::null(), |message| message.as_ptr().cast())
-    })
-}
-
-/// Get ECHIDNA version string.
-#[no_mangle]
-pub extern "C" fn echidna_version() -> *const u8 {
-    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr()
-}
-
 /// Map ProverKind to u8 for FFI (reverse of kind_from_u8)
 pub fn kind_to_u8(kind: ProverKind) -> u8 {
     match kind {
@@ -1334,33 +1118,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ffi_error_is_nul_terminated_and_escapes_embedded_nul() {
-        set_last_error("bad\0input");
-        // SAFETY: this thread's owned buffer remains alive and unchanged
-        // until the next set_last_error call on this thread.
-        let message = unsafe { std::ffi::CStr::from_ptr(echidna_last_error().cast()) };
-        assert_eq!(message.to_bytes_with_nul(), b"bad\\0input\0");
-    }
-
-    #[test]
-    fn test_ffi_error_is_isolated_from_other_threads() {
-        set_last_error("original thread");
-        let pointer = echidna_last_error();
-        std::thread::spawn(|| {
-            assert!(echidna_last_error().is_null());
-            set_last_error("another thread");
-            // SAFETY: this thread's buffer remains alive and unchanged.
-            let message = unsafe { std::ffi::CStr::from_ptr(echidna_last_error().cast()) };
-            assert_eq!(message.to_bytes(), b"another thread");
-        })
-        .join()
-        .expect("other thread completes");
-        // SAFETY: another thread cannot replace this thread's allocation.
-        let message = unsafe { std::ffi::CStr::from_ptr(pointer.cast()) };
-        assert_eq!(message.to_bytes(), b"original thread");
-    }
-
-    #[test]
     fn test_ffi_null_nonempty_slice_is_rejected() {
         let slice = FfiStringSlice {
             ptr: ptr::null(),
@@ -1447,32 +1204,5 @@ mod tests {
         assert!(kind_from_u8(141).is_none());
         assert!(kind_from_u8(200).is_none());
         assert!(kind_from_u8(255).is_none());
-    }
-
-    #[test]
-    fn test_echidna_init() {
-        assert_eq!(echidna_init(), 0);
-    }
-
-    #[test]
-    fn test_echidna_create_prover_valid() {
-        echidna_init();
-        let handle = echidna_create_prover(0); // Agda
-        assert!(handle > 0, "Expected positive handle, got {handle}");
-    }
-
-    #[test]
-    fn test_echidna_create_prover_invalid() {
-        let handle = echidna_create_prover(255);
-        assert!(handle < 0, "Expected negative error code, got {handle}");
-    }
-
-    #[test]
-    fn test_echidna_version() {
-        let version = echidna_version();
-        assert!(!version.is_null());
-        // SAFETY: echidna_version returns a static string.
-        let version_str = unsafe { std::ffi::CStr::from_ptr(version as *const i8) };
-        assert_eq!(version_str.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
     }
 }

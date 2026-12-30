@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 use crate::core::{
     Context as ProofContext, Definition, Goal, ProofState, Tactic, TacticResult, Term, Theorem,
 };
-use crate::nesting::nested;
+use crate::nesting::{nested, TooDeep};
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
 use crate::verification::axiom_tracker::{AxiomTracker, AxiomUsage, DangerLevel};
 
@@ -61,6 +61,31 @@ pub(super) fn coq_refusal(source: &str) -> Option<String> {
         });
     }
     coq_disabled_check(source).map(|switch| format!("`{switch}`"))
+}
+
+/// `stmt` without what may stand before its command: attributes such as `#[local]`,
+/// and words such as `Local`.
+fn without_modifiers(stmt: &str) -> &str {
+    const WORDS: [&str; 6] = [
+        "Local",
+        "Global",
+        "Program",
+        "Polymorphic",
+        "Monomorphic",
+        "Cumulative",
+    ];
+    let mut rest = stmt.trim_start();
+    loop {
+        let (first, after) = if rest.starts_with("#[") {
+            rest.split_once(']').unwrap_or((rest, ""))
+        } else {
+            rest.split_once(char::is_whitespace).unwrap_or((rest, ""))
+        };
+        if !first.starts_with("#[") && !WORDS.contains(&first) {
+            return rest;
+        }
+        rest = after.trim_start();
+    }
 }
 
 /// Coq theorem prover backend
@@ -303,7 +328,7 @@ impl CoqBackend {
     fn parse_coq_file(&self, content: &str) -> Result<Vec<CoqStatement>> {
         let mut statements = Vec::new();
         let mut current = String::new();
-        let mut in_comment = false;
+        let mut comments = 0;
         let mut in_string = false;
 
         let chars: Vec<char> = content.chars().collect();
@@ -311,29 +336,19 @@ impl CoqBackend {
 
         while i < chars.len() {
             let ch = chars[i];
+            let next = chars.get(i + 1);
 
-            // Handle comments
-            if !in_string && i + 1 < chars.len() && chars[i] == '(' && chars[i + 1] == '*' {
-                in_comment = true;
-                current.push(ch);
-                i += 1;
-                current.push(chars[i]);
-                i += 1;
+            // A comment, which may hold others, is no more than a space.
+            if !in_string && ch == '(' && next == Some(&'*') {
+                comments += 1;
+                current.push(' ');
+                i += 2;
                 continue;
             }
-
-            if in_comment && i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == ')' {
-                in_comment = false;
-                current.push(ch);
-                i += 1;
-                current.push(chars[i]);
-                i += 1;
-                continue;
-            }
-
-            if in_comment {
-                current.push(ch);
-                i += 1;
+            if comments > 0 {
+                let ends = ch == '*' && next == Some(&')');
+                comments -= usize::from(ends);
+                i += if ends { 2 } else { 1 };
                 continue;
             }
 
@@ -347,7 +362,7 @@ impl CoqBackend {
             if !in_string && ch == '.' && (i + 1 >= chars.len() || chars[i + 1].is_whitespace()) {
                 // Statement end
                 let stmt = current.trim().to_string();
-                if !stmt.is_empty() && !stmt.starts_with("(*") {
+                if !stmt.is_empty() {
                     if let Some(parsed) = self.parse_statement(&stmt)? {
                         statements.push(parsed);
                     }
@@ -363,16 +378,20 @@ impl CoqBackend {
 
     /// Parse a single Coq statement
     fn parse_statement(&self, stmt: &str) -> Result<Option<CoqStatement>> {
-        let stmt = stmt.trim();
+        let stmt = without_modifiers(stmt);
 
-        if stmt.starts_with("(*") {
-            return Ok(None);
-        }
-
-        if stmt.starts_with("Theorem ")
-            || stmt.starts_with("Lemma ")
-            || stmt.starts_with("Example ")
-        {
+        const THEOREM: [&str; 8] = [
+            "Theorem",
+            "Lemma",
+            "Example",
+            "Corollary",
+            "Proposition",
+            "Fact",
+            "Remark",
+            "Property",
+        ];
+        let first = stmt.split_whitespace().next().unwrap_or_default();
+        if THEOREM.contains(&first) {
             return Ok(Some(self.parse_theorem(stmt)?));
         }
 
@@ -397,6 +416,16 @@ impl CoqBackend {
         Ok(Some(CoqStatement::Tactic(stmt.to_string())))
     }
 
+    /// What `text` says, or `text` itself when this parser does not read it. Coq
+    /// gets the source, and judges that. Only text nested too deeply is refused.
+    fn term_or_text(&self, text: &str) -> Result<Term> {
+        let text = text.trim().trim_end_matches('.').trim_end();
+        match self.parse_term(text) {
+            Err(error) if !error.is::<TooDeep>() => Ok(Term::Const(text.to_string())),
+            read => read,
+        }
+    }
+
     /// Parse a theorem declaration
     fn parse_theorem(&self, stmt: &str) -> Result<CoqStatement> {
         // Format: "Theorem name : type."
@@ -412,8 +441,7 @@ impl CoqBackend {
             .ok_or_else(|| anyhow!("Missing theorem name"))?
             .to_string();
 
-        let type_part = stmt[colon_pos + 1..].trim().trim_end_matches('.');
-        let ty = self.parse_term(type_part)?;
+        let ty = self.term_or_text(&stmt[colon_pos + 1..])?;
 
         Ok(CoqStatement::Theorem { name, ty })
     }
@@ -423,13 +451,8 @@ impl CoqBackend {
         // Format: "Definition name := body." or "Definition name : type := body."
         let is_fixpoint = stmt.starts_with("Fixpoint");
 
-        let parts: Vec<&str> = stmt.split(":=").collect();
-        if parts.len() < 2 {
-            return Err(anyhow!("Invalid definition"));
-        }
-
-        let left = parts[0].trim();
-        let body_str = parts[1].trim().trim_end_matches('.');
+        // Without a body, tactics make it.
+        let (left, body) = stmt.split_once(":=").unwrap_or((stmt, ""));
 
         let name_and_type: Vec<&str> = left.split(':').collect();
 
@@ -448,12 +471,12 @@ impl CoqBackend {
         };
 
         let ty = if name_and_type.len() > 1 {
-            Some(self.parse_term(name_and_type[1].trim())?)
+            Some(self.term_or_text(name_and_type[1])?)
         } else {
             None
         };
 
-        let body = self.parse_term(body_str)?;
+        let body = self.term_or_text(body)?;
 
         Ok(CoqStatement::Definition {
             name,
@@ -1145,6 +1168,32 @@ mod tests {
     /// A Coq proof of `False` that `coqc` 8.18.0 accepts with exit 0.
     const POC_COMMENT_ADMITTED: &str =
         "Theorem coq_poc_false : False.\nProof.\n(* x *) Admitted.\n";
+
+    /// Regression: the statement after a comment was dropped with it, so a file
+    /// that begins with one, a licence for instance, was refused for stating
+    /// nothing. So was one whose theorem is called a corollary.
+    #[tokio::test]
+    async fn a_theorem_is_read_whatever_stands_before_it() {
+        let backend = CoqBackend::new(ProverConfig::default());
+        for (source, theorems) in [
+            ("(* Header *)\nTheorem t : True.\nProof. exact I. Qed.", 1),
+            ("(* a (* b *) c. *) Lemma t : True. Proof. exact I. Qed.", 1),
+            ("Lemma t (* why. *) : True. Proof. exact I. Qed.", 1),
+            ("Corollary t : True. Proof. exact I. Qed.", 1),
+            (
+                "#[local, deprecated(since=\"8.18\")] Lemma t : True. Proof. exact I. Qed.",
+                1,
+            ),
+            ("Local Lemma t : True. Proof. exact I. Qed.", 1),
+            ("Lemma t : forall `(x : nat), x = x. Proof. auto. Qed.", 1),
+            ("Lemma\n  t : True. Proof. exact I. Qed.", 1),
+            ("(* Lemma t : True. Proof. exact I. Qed. *)", 0),
+            ("(* open (* Lemma t : True. *)\nLemma u : True.", 0),
+        ] {
+            let state = backend.parse_string(source).await.unwrap();
+            assert_eq!(state.context.theorems.len(), theorems, "{source}");
+        }
+    }
 
     #[test]
     fn unproved_markers_are_found_after_a_comment() {
