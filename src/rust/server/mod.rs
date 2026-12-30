@@ -77,11 +77,11 @@ const DEFAULT_ML_API_URL: &str = "http://127.0.0.1:8090";
 
 /// Start the HTTP server
 pub async fn start_server(port: u16, host: String, enable_cors: bool) -> Result<()> {
-    // Create HTTP client for Julia ML API
-    let ml_client = Client::builder().timeout(Duration::from_secs(10)).build()?;
-
     let ml_api_url =
         std::env::var("ECHIDNA_ML_API_URL").unwrap_or_else(|_| DEFAULT_ML_API_URL.to_string());
+    let ml_client = echidna::http::client_for(&ml_api_url)
+        .timeout(Duration::from_secs(10))
+        .build()?;
 
     // Security: Validate that the ML API URL is either local or explicitly allowed
     if !ml_api_url.starts_with("http://127.0.0.1") && !ml_api_url.starts_with("http://localhost") {
@@ -395,5 +395,37 @@ mod build_dispatcher_tests {
     fn the_shipped_manifest_loads() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/solver-manifest.toml");
         assert!(build_dispatcher(&path).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tactic_words {
+    use super::*;
+
+    /// What the server suggests can be sent back to be applied.
+    #[test]
+    fn a_tactic_is_read_as_it_is_written() {
+        for tactic in [
+            Tactic::Apply("add_comm".into()),
+            Tactic::Intro(None),
+            Tactic::Intro(Some("n".into())),
+            Tactic::Rewrite("add_0_r".into()),
+            Tactic::Simplify,
+            Tactic::Reflexivity,
+            Tactic::Assumption,
+        ] {
+            let read = parse_tactic_from_json(&tactic.to_string());
+            assert_eq!(format!("{:?}", read.unwrap()), format!("{tactic:?}"));
+        }
+        let custom = Tactic::Custom {
+            prover: "coq".into(),
+            command: "lia".into(),
+            args: vec!["n".into()],
+        };
+        let Ok(Tactic::Custom { command, args, .. }) = parse_tactic_from_json(&custom.to_string())
+        else {
+            panic!("a custom tactic stays one");
+        };
+        assert_eq!((&*command, args), ("lia", vec!["n".to_string()]));
     }
 }

@@ -72,12 +72,11 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    let ml_client = reqwest::Client::builder()
+    let ml_api_url = "http://127.0.0.1:8090".to_string();
+    let ml_client = echidna::http::client_for(&ml_api_url)
         .timeout(Duration::from_secs(10))
         .build()
         .context("Failed to create REST ML HTTP client")?;
-
-    let ml_api_url = "http://127.0.0.1:8090".to_string();
 
     // Test Julia ML connection
     match ml_client.get(format!("{}/health", ml_api_url)).send().await {

@@ -88,10 +88,10 @@ impl Daemon {
             generator: SelfPlayGenerator::new(),
             pool: Vec::new(),
             attempts: 0,
-            http: reqwest::Client::builder()
+            http: crate::http::client_for(&cfg.verisim_url)
                 .timeout(Duration::from_secs(5))
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+                .unwrap_or_default(),
             cfg,
         }
     }

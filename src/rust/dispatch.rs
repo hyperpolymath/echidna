@@ -811,7 +811,7 @@ impl ProverDispatcher {
             Ok(s) => Ok(s),
             Err(e) => Err((
                 classify_anyhow_error(&e, self.config.timeout),
-                e.to_string(),
+                format!("{e:#}"),
             )),
         };
         let state = match parsed {

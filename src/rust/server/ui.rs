@@ -59,14 +59,13 @@ pub(super) async fn suggest_tactics_ui(
     let prover = req.prover.as_deref().unwrap_or("Coq");
     let top_k = req.top_k.unwrap_or(5);
 
-    info!(
-        "UI tactic suggestion request - prover: {}, goal: {}",
-        prover, req.goal
-    );
+    info!("UI tactic suggestion request - prover: {prover}");
 
     // Call Julia ML API for real AI predictions
-    let client = reqwest::Client::new();
     let julia_url = "http://127.0.0.1:8090/suggest";
+    let client = echidna::http::client_for(julia_url)
+        .build()
+        .map_err(|e| AppError::InternalError(e.to_string()))?;
 
     let julia_request = serde_json::json!({
         "goal": req.goal,

@@ -22,21 +22,23 @@ PBT	covered	rust	tests/property_tests.rs
 MUT	planned	-	s3 echidna sweep 3 (B grade)
 FUZ	covered	rust	fuzz/fuzz_targets/fuzz_parsers.rs
 CMP	planned	-	s3 echidna sweep 3 (B grade)
-CHS	planned	-	s3 echidna sweep 3 (B grade)
-DEP	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-SEC	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-USA	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-IOP	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-SAF	planned	-	s4 echidna sweep 4 (all 18 plus extras)
+CHS	covered	rust	tests/zigzag_test.rs
+DEP	covered	rust	tests/zigzag_test.rs
+SEC	covered	rust	tests/sandbox_test.rs
+SEC	covered	rust	tests/security_aspect_tests.rs
+USA	covered	rust	tests/quality_aspects_test.rs
+IOP	covered	rust	tests/quality_aspects_test.rs
+SAF	covered	rust	src/rust/provers/process.rs
 PER	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-FUN	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-VER	planned	-	s4 echidna sweep 4 (all 18 plus extras)
+FUN	covered	rust	tests/quality_aspects_test.rs
+VER	covered	rust	tests/quality_aspects_test.rs
 ACC	planned	-	s4 echidna sweep 4 (all 18 plus extras)
 MNT	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-PRI	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-OBS	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-RPR	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-PRT	planned	-	s4 echidna sweep 4 (all 18 plus extras)
+PRI	covered	rust	tests/quality_aspects_test.rs
+OBS	covered	rust	tests/quality_aspects_test.rs
+RPR	covered	rust	tests/quality_aspects_test.rs
+RPR	covered	bash	.github/workflows/container-ci.yml
+PRT	covered	bash	scripts/ci/check-image-sandbox.sh
 B-LAT	planned	-	s4 echidna sweep 4 (all 18 plus extras)
 B-THR	planned	-	s4 echidna sweep 4 (all 18 plus extras)
 B-MEM	planned	-	s4 echidna sweep 4 (all 18 plus extras)

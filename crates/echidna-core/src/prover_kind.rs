@@ -572,7 +572,9 @@ impl std::str::FromStr for ProverKind {
             "rocq" | "rocq-compile" => Ok(ProverKind::Rocq),
             "uppaalstratego" | "uppaal-stratego" | "stratego" => Ok(ProverKind::UppaalStratego),
             "mizar-ar" | "mizatp" | "mizar-atp" => Ok(ProverKind::MizAR),
-            _ => Err(anyhow::anyhow!("Unknown prover: {}", s)),
+            _ => Err(anyhow::anyhow!(
+                "Unknown prover: {s} (`echidna list-provers` names them)"
+            )),
         }
     }
 }

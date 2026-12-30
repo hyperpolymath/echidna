@@ -81,7 +81,7 @@ e2e = "enforced"
 reflexive = "enforced"
 regression = "enforced"
 drift = "enforced"
-contract = { planned = "2027-02-28" }
+contract = "enforced"
 lifecycle = "enforced"
 property = "enforced"
 mutation = { planned = "2027-03-31" }
@@ -89,4 +89,4 @@ fuzz = "enforced"
 compatibility = { planned = "2027-03-31" }
 type-safe = "enforced"
 execution-runtime = "enforced" # the REPL is an interpreter
-chaos = { planned = "2027-03-31" }
+chaos = "enforced"

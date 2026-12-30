@@ -127,7 +127,7 @@ fn a_prover_runs_unconfined_only_when_asked() {
         (answer, started)
     };
     let nowhere = "/nonexistent";
-    let missing = "bubblewrap (bwrap) is not installed";
+    let missing = "install bubblewrap";
     for (sandbox, variable, why) in [
         // Nobody said anything.
         (None, "", missing),

@@ -56,10 +56,31 @@ Request:
 
 [source,json]
 ----
-{ "prover": "Z3", "content": "(assert (forall ((x Int)) (= (+ x 0) x)))(check-sat)" }
+{ "prover": "Z3", "content": "(assert (not (forall ((x Int)) (= (+ x 0) x))))(check-sat)" }
 ----
 
-The request runs through the dispatcher's trust pipeline: solver integrity
+An SMT script states the *negation* of the claim: it is proved when the solver
+answers `+unsat+`.
+
+[source,json]
+----
+{
+  "valid": true,
+  "outcome": "PROVED",
+  "goals_remaining": 0,
+  "tactics_used": 0,
+  "mode": "smt-query",
+  "smt_status": "unsat",
+  "sandbox": "bwrap"
+}
+----
+
+A script with `+(check-sat)+` for Z3 or CVC5 goes to the solver unchanged, as for
+`+/api/verify_raw+`. The answer has `+mode+` and `+smt_status+`, and no
+`+trust_level+`. `+sandbox+` says how the prover was confined, `+bwrap+` or
+`+none+`, and is left out when no program ran.
+
+Any other request runs through the dispatcher's trust pipeline: solver integrity
 gate, axiom tracking and trust level. `+valid+` is the verdict: the prover
 proved it *and* the trust level meets the server's minimum. `+outcome+` is
 the primary prover's result (one of `+PROVED+`, `+NO_PROOF_FOUND+`,
@@ -71,18 +92,20 @@ example because the solver binary is not pinned. `+trust_level+` is 1 to 5.
 
 [source,json]
 ----
+{ "prover": "Lean", "content": "theorem t : 1 + 1 = 2 := rfl" }
+----
+
+[source,json]
+----
 {
   "valid": true,
   "outcome": "PROVED",
   "goals_remaining": 0,
   "tactics_used": 0,
-  "trust_level": 2
+  "trust_level": 2,
+  "sandbox": "bwrap"
 }
 ----
-
-Raw SMT-LIB queries with `+(check-sat)+` sent to Z3 or CVC5 are evaluated
-through `+/api/verify_raw+` instead, and carry `+mode: "smt-query"+` and
-`+smt_status+` in place of `+trust_level+`.
 
 `+POST /api/verify_parallel+` takes the same request shape and
 dispatches across the portfolio.
@@ -112,17 +135,18 @@ POST /api/prove
 
 [source,json]
 ----
-{ "prover": "Coq", "content": "Lemma t : forall n, n + 0 = n.", "timeout": 30, "neural": false }
+{ "prover": "Coq", "content": "Lemma t : forall n : nat, n = n. Proof. intros n. reflexivity. Qed.", "timeout": 30, "neural": false }
 ----
 
 [source,json]
 ----
-{ "success": true, "goals": 0, "message": "Proof verified successfully", "trust_level": 2 }
+{ "success": true, "goals": 0, "message": "Proof verified successfully", "trust_level": 2, "sandbox": "bwrap" }
 ----
 
 The request runs through the dispatcher's trust pipeline, as `+/api/verify+`
 does, so `+success+` is the dispatcher's verdict and `+trust_level+` (1 to 5)
-is in the response. `+timeout+` and `+neural+` are accepted but have no effect:
+is in the response. A statement without its proof is not proved. `+sandbox+` is as
+for `+/api/verify+`. `+timeout+` and `+neural+` are accepted but have no effect:
 the server's dispatcher timeout applies, and this route does no neural
 premise selection.
 
@@ -134,13 +158,17 @@ POST /api/suggest
 
 [source,json]
 ----
-{ "prover": "Coq", "content": "forall n : nat, n + 0 = n", "limit": 5 }
+{ "prover": "Coq", "content": "Lemma t : forall n : nat, n = n.", "limit": 5 }
 ----
 
 [source,json]
 ----
-{ "suggestions": ["induction n", "simpl", "reflexivity"] }
+{ "suggestions": ["intro", "simplify", "assumption", "auto"] }
 ----
+
+The content is a statement in the prover's language; there are no suggestions
+when it states nothing. `+intro+`, `+simplify+`, `+assumption+` and the like are
+echidna's own words, which `+/api/session/{id}/apply+` reads for every prover.
 
 Suggestions come from the Julia ML service when it is reachable and fall
 back to the prover’s built-in heuristics otherwise, so this route works

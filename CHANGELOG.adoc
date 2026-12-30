@@ -8,6 +8,27 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — a proof's goal went to the web proxy, 2026-12-30
+
+* *What echidna asks a service on this machine no longer goes through a proxy.* With
+`+HTTP_PROXY+` set and no `+NO_PROXY+` for loopback, the requests to the ML service at
+`+127.0.0.1+` went to the proxy, and `+/api/suggest+` has the goal of the proof in
+them. The server also waited ten seconds at its start for such a proxy. All clients
+come from `+echidna::http::client_for+` now.
+* `+/api/tactics/suggest+` no longer writes the goal into the log.
+
+==== Added — tests for twelve more rows of the taxonomy, 2026-12-30
+
+* Functionality, interoperability, observability, privacy, reproducibility, usability
+and versability are tried on the real program (`+tests/quality_aspects_test.rs+`).
+Chaos, dependability, portability, safety and security refer to the tests that do it.
+* The page of the server's API is run as a test. Its examples for `+/api/verify+` and
+`+/api/prove+` promised a proof for what is none, and are corrected.
+* `+/api/suggest+` answers in words, `+intro+` and not `+Intro(None)+`, which
+`+/api/session/{id}/apply+` reads.
+* An error says why a file could not be read, which command names the provers, and to
+install bubblewrap where it is missing.
+
 ==== Changed — the wave3 images build on the approved base, 2026-12-30
 
 * All stages of `+Containerfile.wave3+` build on the Chainguard image of the main

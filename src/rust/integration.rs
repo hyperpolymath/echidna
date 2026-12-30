@@ -244,7 +244,7 @@ impl IntegrationService {
         });
 
         // Call Julia ML API
-        let client = reqwest::Client::new();
+        let client = crate::http::client_for(&self.ml_endpoint).build()?;
         let response = client
             .post(&format!("{}/suggest", self.ml_endpoint))
             .json(&ml_request)
@@ -462,7 +462,9 @@ pub enum BackendMessage {
 
 /// Check if Julia ML service is available
 pub async fn check_ml_service(endpoint: &str) -> bool {
-    let client = reqwest::Client::new();
+    let Ok(client) = crate::http::client_for(endpoint).build() else {
+        return false;
+    };
     client
         .get(&format!("{}/health", endpoint))
         .send()

@@ -386,7 +386,7 @@ impl QueryExecutor {
             "result_fields": query.theorem_name.as_deref().map(|t| vec![t]).unwrap_or_default(),
         });
 
-        let client = reqwest::Client::builder()
+        let client = crate::http::client_for(&typell_url)
             .timeout(std::time::Duration::from_secs(5))
             .build()
             .context("Failed to create HTTP client for TypeLL")?;
