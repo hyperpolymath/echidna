@@ -306,17 +306,11 @@ pub(super) fn negated_claim(prover: &str, state: &ProofState) -> Result<(usize, 
     Ok((last as usize, clauses))
 }
 
-/// The answer in `text`, accepted only when the solver's exit status agrees:
-/// 10 for satisfiable, 20 for unsatisfiable (the SAT competition convention,
-/// which MiniSat, Kissat and CaDiCaL follow). Unsatisfiable clauses prove the
-/// claim they negate. `parse_answer` says whether they are satisfiable.
-pub(super) fn verdict(
-    prover: &str,
-    text: &str,
-    output: &Output,
-    parse_answer: fn(&str) -> Result<bool>,
-) -> Result<bool> {
-    let satisfiable = parse_answer(text)?;
+/// What the solver's answer says about the claim. It counts only when the exit
+/// status agrees: 10 for satisfiable, 20 for unsatisfiable (the SAT competition
+/// convention, which MiniSat, Kissat and CaDiCaL follow). Unsatisfiable clauses
+/// prove the claim they negate.
+pub(super) fn verdict(prover: &str, satisfiable: bool, output: &Output) -> Result<bool> {
     let expected = if satisfiable { 10 } else { 20 };
     if output.status.code() != Some(expected) {
         bail!(
@@ -325,19 +319,6 @@ pub(super) fn verdict(
         );
     }
     Ok(!satisfiable)
-}
-
-/// Give the clauses to a SAT solver on standard input and read its verdict.
-pub(super) async fn solve(
-    prover: &str,
-    config: &super::ProverConfig,
-    dimacs: &str,
-    parse_answer: fn(&str) -> Result<bool>,
-) -> Result<bool> {
-    let mut command = config.command(&config.executable);
-    let output = super::process::run(prover, &mut command, dimacs, config.timeout).await?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    verdict(prover, &stdout, &output, parse_answer)
 }
 
 #[cfg(test)]
@@ -354,6 +335,15 @@ mod tests {
 
     fn lit(n: i64) -> Term {
         Term::Const(n.to_string())
+    }
+
+    #[test]
+    fn a_dimacs_file_is_read_with_its_comments() {
+        let (vars, count, clauses) = parse("c test\np cnf 3 2\n1 -2 0\n2 3 0\n").unwrap();
+        assert_eq!((vars, count), (3, 2));
+        assert_eq!(clauses, [vec![1, -2], vec![2, 3]]);
+        assert_eq!(parse("c only\nc comments\n").unwrap(), (0, 0, vec![]));
+        assert_eq!(parse("").unwrap(), (0, 0, vec![]));
     }
 
     #[test]

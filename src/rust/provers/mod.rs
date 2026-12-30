@@ -33,7 +33,6 @@ pub mod aprove;
 pub mod arend;
 pub mod athena;
 pub mod boogie;
-pub mod cadical;
 pub mod cameleer;
 pub mod cbmc;
 pub mod chuffed;
@@ -67,7 +66,6 @@ pub mod isabelle;
 pub mod isabelle_zf;
 pub mod key;
 pub mod keymaerax;
-pub mod kissat;
 pub mod konclude;
 pub mod lambda_prolog;
 pub mod lash;
@@ -80,7 +78,6 @@ pub mod mercury;
 pub mod metamath;
 pub mod metitarski;
 pub mod mettel2;
-pub mod minisat;
 pub mod minizinc;
 pub mod minlog;
 pub mod mizar;
@@ -105,6 +102,7 @@ pub mod qepcad;
 pub mod redlog;
 pub mod rocq;
 pub mod sandbox;
+pub mod sat;
 pub mod satallax;
 pub mod scip;
 pub mod seahorn;
@@ -490,9 +488,9 @@ impl ProverFactory {
             ProverKind::SPIN => Ok(Box::new(spin_checker::SpinBackend::new(config))),
             ProverKind::CBMC => Ok(Box::new(cbmc::CBMCBackend::new(config))),
             ProverKind::SeaHorn => Ok(Box::new(seahorn::SeaHornBackend::new(config))),
-            ProverKind::CaDiCaL => Ok(Box::new(cadical::CaDiCaLBackend::new(config))),
-            ProverKind::Kissat => Ok(Box::new(kissat::KissatBackend::new(config))),
-            ProverKind::MiniSat => Ok(Box::new(minisat::MiniSatBackend::new(config))),
+            ProverKind::CaDiCaL => Ok(Box::new(sat::SatBackend::new(sat::Solver::CaDiCaL, config))),
+            ProverKind::Kissat => Ok(Box::new(sat::SatBackend::new(sat::Solver::Kissat, config))),
+            ProverKind::MiniSat => Ok(Box::new(sat::SatBackend::new(sat::Solver::MiniSat, config))),
             ProverKind::NuSMV => Ok(Box::new(nusmv::NuSMVBackend::new(config))),
             ProverKind::TLC => Ok(Box::new(tlc::TLCBackend::new(config))),
             ProverKind::Alloy => Ok(Box::new(alloy::AlloyBackend::new(config))),
