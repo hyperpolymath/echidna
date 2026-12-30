@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 # Settings for work on echidna itself. An installed echidna does not read this.
 
-[env]
 # Provers are confined by bubblewrap unless someone opts out. Not every machine
-# that builds or tests echidna has it, so `cargo run` and `cargo test` opt out,
-# and results say so. Set the variable yourself to overrule this:
+# that tests echidna has it, so `cargo test` and `cargo bench` opt out, and results
+# say so. `cargo run` does not. Set the variable yourself to overrule this:
 #   ECHIDNA_SANDBOX=bwrap cargo test
-ECHIDNA_SANDBOX = "none"
+[target.'cfg(unix)']
+runner = "scripts/cargo-runner.sh"

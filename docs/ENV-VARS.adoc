@@ -36,8 +36,9 @@ router.
 |`+ECHIDNA_SANDBOX+` |`+none+`, `+off+` or `+bwrap+` |not set: provers are confined
 |`+src/rust/provers/mod.rs+` |`+none+` or `+off+`: provers are not confined unless
 `+--sandbox bwrap+` or a configuration asks for it. `+bwrap+`, or anything else: all
-are, whatever a flag or a configuration says. `+.cargo/config.toml+` sets `+none+`
-for `+cargo run+` and `+cargo test+`.
+are, whatever a flag or a configuration says. In this
+repository `+scripts/cargo-runner.sh+` sets `+none+` for `+cargo test+` and
+`+cargo bench+`, if it is not set.
 
 |`+NO_COLOR+` |any |not set |`+src/rust/cli/util.rs+` and the `+colored+` crate |Set to
 anything, no output has colour. Without it, only a terminal gets any.
