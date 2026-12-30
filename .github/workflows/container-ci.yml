@@ -203,6 +203,9 @@ jobs:
           echo "$out" | jq -e '.status == "unknown" and .trust.level == 1'
           test "$rc" -ne 0
 
+      - name: Prove in the sandbox of the image
+        run: bash scripts/ci/check-image-sandbox.sh echidna:ci-test
+
       - name: Clean up
         if: always()
         run: podman rmi echidna:ci-test 2>/dev/null || true

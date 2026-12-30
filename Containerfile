@@ -90,7 +90,10 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # Wolfi's apk commit hook runs ldconfig, whose aux-cache records the build
 # host's inode numbers and timestamps. Drop it so two builds of one commit
 # give the same layer; ld.so.cache itself is deterministic and kept.
+# bubblewrap is the sandbox for provers (`ECHIDNA_SANDBOX=bwrap`). It needs a container
+# started with `--security-opt 'unmask=/proc/*'`.
 RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
     libssl3 \
     gmp \
