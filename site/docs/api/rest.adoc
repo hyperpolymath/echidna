@@ -1,4 +1,4 @@
-== REST Interface Reference
+= REST Interface Reference
 
 The `+echidna-rest+` binary is an optional self-hosted service that
 exposes an OpenAPI-documented `+/api/v1+` surface, separate from the
@@ -8,9 +8,9 @@ it.
 
 Documented from `+src/interfaces/rest/{main,handlers,models}.rs+`.
 
-=== Endpoints
+== Endpoints
 
-==== Health check
+=== Health check
 
 ....
 GET /health
@@ -18,7 +18,7 @@ GET /health
 
 Note that health sits at the server root, not under `+/api/v1+`.
 
-==== Provers
+=== Provers
 
 ....
 GET /api/v1/provers
@@ -36,7 +36,7 @@ and whether the backend binary is available on this host:
 `+{kind}+` is a `+ProverKind+` variant name, for example `+Coq+`,
 `+Lean+`, `+Z3+`.
 
-==== Proofs
+=== Proofs
 
 ....
 POST   /api/v1/proofs
@@ -73,7 +73,7 @@ Response:
 
 `+error_message+` is present only on failure.
 
-==== Tactics
+=== Tactics
 
 ....
 POST /api/v1/proofs/{id}/tactics
@@ -94,7 +94,7 @@ The response wraps the updated proof state:
 { "success": true, "proof_state": { "id": "proof-uuid", "status": "InProgress" } }
 ----
 
-==== Exchange and consultation
+=== Exchange and consultation
 
 ....
 GET  /api/v1/proofs/{id}/export

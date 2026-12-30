@@ -1,4 +1,4 @@
-== ECHIDNA
+= ECHIDNA
 
 *Extensible Cognitive Hybrid Intelligence for Deductive Neural
 Assistance*
@@ -14,51 +14,54 @@ is reported: solver-binary integrity verification, axiom-usage tracking and
 a trust level. Cross-checking by several provers and running them in a sandbox
 are available when asked for.
 
-=== Explore
+== Explore
 
 * link:/docs/index.html[Platform documentation] — architecture,
 features, and API quick start
-* link:/docs/api/core.html[Core server API] — the API served at
-api.nesy-prover.dev
+* link:/docs/api/core.html[Core server API] — the routes of
+`+echidna server+`
 * link:/docs/api/rest.html[REST interface]
 * link:/docs/api/graphql.html[GraphQL interface]
 * link:/docs/api/grpc.html[gRPC interface]
 * link:/playground/[Coq playground] — prove theorems in your browser
 with jsCoq
 
-=== Live API
+== Run the API
 
-A public instance of the ECHIDNA core server is available at
-`+https://api.nesy-prover.dev+`.
-
-Check service health:
-
-[source,bash]
-----
-curl https://api.nesy-prover.dev/api/health
-----
-
-List the core prover backends:
+No public instance is running yet. From a source checkout, with Z3
+installed, pin the solver and start the core server. It listens on
+`+127.0.0.1:8081+`.
 
 [source,bash]
 ----
-curl https://api.nesy-prover.dev/api/provers
+cargo run --bin echidna -- integrity pin --solver z3
+cargo run --bin echidna -- server
 ----
 
-Verify a small SMT goal with Z3:
+Pinning records the hash of your Z3 binary in
+`+config/solver-manifest.toml+`. A result from an unpinned binary does not
+count as verified.
+
+In another terminal, check service health and list the prover backends:
 
 [source,bash]
 ----
-curl -X POST https://api.nesy-prover.dev/api/verify \
+curl http://127.0.0.1:8081/api/health
+curl http://127.0.0.1:8081/api/provers
+----
+
+To prove a claim with Z3, assert its negation. The answer `+unsat+` means
+there is no counterexample. This script proves that one more than an
+integer is greater than it:
+
+[source,bash]
+----
+curl -X POST http://127.0.0.1:8081/api/verify \
   -H 'Content-Type: application/json' \
-  -d '{"prover": "Z3", "content": "(assert (forall ((x Int)) (= (+ x 0) x)))(check-sat)"}'
+  -d '{"prover": "Z3", "content": "(set-logic QF_LIA)(declare-const x Int)(assert (not (> (+ x 1) x)))(check-sat)"}'
 ----
 
-The public instance is rate-limited and intended for evaluation. For
-sustained or private use, run your own instance — the container image is
-published at `+ghcr.io/hyperpolymath/echidna+`.
-
-=== Source and license
+== Source and license
 
 ECHIDNA is free software, licensed under MPL-2.0 (documentation under
 CC-BY-SA-4.0). Development
