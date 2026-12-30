@@ -10,8 +10,9 @@
 # only the lines changed since then, unless the way of testing itself changed.
 #
 # `judge` adds up the parts of a run. It fails if fewer than 80 % were noticed, or if
-# a part or a single change is missing. A test that no longer ends counts as noticed;
-# a change that does not compile is not counted.
+# a part or a single change is missing. A test that no longer ends counts as noticed.
+# A change that does not compile is not counted; if that is said of more than five,
+# and of one in five, something else is wrong, such as a full disk.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -56,13 +57,17 @@ judge() {
         echo "$asked changes were to be tried; $((noticed + missed + unviable)) have a result" >&2
         exit 1
     fi
-    if ((noticed + missed == 0)); then
+    if ((asked == 0)); then
         [[ -f "$first/only-changes" ]] || { echo "nothing was tried" >&2; exit 1; }
         echo "ok - nothing in the changed lines to try"
         return
     fi
     echo "noticed $noticed of $((noticed + missed)); $unviable more do not compile. Unnoticed:"
     sort "${@/%//mutants.out/missed.txt}"
+    if ((unviable > 5 && unviable * 100 > 20 * asked)); then
+        echo "not ok - too many do not compile" >&2
+        exit 1
+    fi
     if ((noticed * 100 < 80 * (noticed + missed))); then
         echo "not ok - fewer than 80 % were noticed" >&2
         exit 1
