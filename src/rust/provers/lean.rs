@@ -291,21 +291,18 @@ impl LeanBackend {
     }
 
     /// Check a Lean file and decide whether it is a proof: Lean must exit
-    /// 0 and report no `sorry` (see [`lean_check_accepts`]).
-    async fn check_lean_file(&self, path: &str) -> bool {
-        match self.run_lean_raw(&[path]).await {
-            Ok(run) => {
-                let accepted = lean_check_accepts(run.success, &run.stdout, &run.stderr);
-                if run.success && !accepted {
-                    tracing::warn!(
-                        file = %path,
-                        "Lean exited 0 but reported a declaration that uses 'sorry'; not a proof"
-                    );
-                }
-                accepted
-            },
-            Err(_) => false,
+    /// 0 and report no `sorry` (see [`lean_check_accepts`]). A Lean that did not
+    /// run is an error: it has said nothing about the proof.
+    async fn check_lean_file(&self, path: &str) -> Result<bool> {
+        let run = self.run_lean_raw(&[path]).await?;
+        let accepted = lean_check_accepts(run.success, &run.stdout, &run.stderr);
+        if run.success && !accepted {
+            tracing::warn!(
+                file = %path,
+                "Lean exited 0 but reported a declaration that uses 'sorry'; not a proof"
+            );
         }
+        Ok(accepted)
     }
 
     /// Run Lake command
@@ -1438,7 +1435,7 @@ impl ProverBackend for LeanBackend {
             }
         }
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            return Ok(self.check_lean_file(path).await);
+            return self.check_lean_file(path).await;
         }
         if let Some(source) = state.metadata.get("lean_source").and_then(|v| v.as_str()) {
             let temp_file = std::env::temp_dir().join(format!(
@@ -1450,7 +1447,7 @@ impl ProverBackend for LeanBackend {
                 .context("Failed to write temporary file")?;
             let accepted = self.check_lean_file(&temp_file.to_string_lossy()).await;
             let _ = tokio::fs::remove_file(&temp_file).await;
-            return Ok(accepted);
+            return accepted;
         }
 
         // No tactic leaves a state without goals (closing the last one is

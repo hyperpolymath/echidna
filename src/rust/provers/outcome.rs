@@ -208,8 +208,15 @@ impl fmt::Display for ProverOutcome {
 /// `limit_secs` is used only when the error is classified as `Timeout`, so
 /// the outcome preserves the budget that was in effect.
 pub fn classify_anyhow_error(err: &anyhow::Error, limit_secs: u64) -> ProverOutcome {
-    let msg = format!("{}", err);
+    // With its causes: "Failed to run coqc" alone does not say why.
+    let msg = format!("{err:#}");
     let lower = msg.to_lowercase();
+
+    // 0. The prover was not started, whatever bubblewrap says about it.
+    if lower.contains(super::sandbox::NO_SANDBOX) {
+        return ProverOutcome::SystemError { detail: msg };
+    }
+
     // A context such as "Failed to run coqc" hides the message of its cause.
     let caused_by_timeout = err.chain().any(|cause| {
         cause

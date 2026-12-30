@@ -44,6 +44,9 @@ use std::time::{Duration, Instant};
 /// their configuration says.
 pub const SANDBOX_VARIABLE: &str = "ECHIDNA_SANDBOX";
 
+/// How the error begins when a prover is not started for want of a sandbox.
+pub(crate) const NO_SANDBOX: &str = "no sandbox can be made here";
+
 /// What every prover may read: programs, libraries and their data.
 const SYSTEM: [&str; 9] = [
     "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/nix", "/gnu",
@@ -291,7 +294,12 @@ fn bwrap() -> Result<&'static Path> {
             }
         })
         .as_deref()
-        .map_err(|why| Error::other(format!("no sandbox can be made here: {why}")))
+        .map_err(|why| Error::other(format!("{NO_SANDBOX}: {why}")))
+}
+
+/// Whether a prover of this mode is started at all.
+pub(crate) fn can_start(mode: SandboxMode) -> bool {
+    mode == SandboxMode::None || bwrap().is_ok()
 }
 
 /// Why bubblewrap could not make a sandbox, with what helps.

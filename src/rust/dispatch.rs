@@ -774,7 +774,8 @@ impl ProverDispatcher {
         };
         let prover_config = ProverConfig { executable, ..base };
         let sandbox = ProverFactory::runs_external_binary(prover_kind)
-            .then(|| prover_config.sandbox.in_effect());
+            .then(|| prover_config.sandbox.in_effect())
+            .filter(|mode| crate::provers::sandbox::can_start(*mode));
 
         let prover = ProverFactory::create(prover_kind, prover_config)
             .context("Failed to create prover backend")?;
@@ -932,7 +933,15 @@ impl ProverDispatcher {
         let meets_minimum = trust_level >= self.config.min_trust_level;
 
         let message = if !verified {
-            "Proof verification failed".to_string()
+            match &outcome {
+                ProverOutcome::SystemError { detail } => {
+                    format!("The proof was not checked: {detail}")
+                },
+                ProverOutcome::ProverError { detail, .. } => {
+                    format!("Proof verification failed: {detail}")
+                },
+                _ => "Proof verification failed".to_string(),
+            }
         } else if !meets_minimum {
             format!(
                 "Proof verified but trust level {} does not meet minimum {}",

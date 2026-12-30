@@ -458,6 +458,7 @@ pub(crate) async fn check_text(
 mod tests {
     use super::*;
     use crate::core::{Goal, ProofState, Term};
+    use crate::provers::outcome::ProverOutcome;
     use crate::provers::{ProverFactory, ProverKind};
     use std::time::Instant;
 
@@ -642,6 +643,53 @@ mod tests {
             }
         }
         println!("never started a process: {unreached:?}");
+    }
+
+    /// A prover that cannot be started has said nothing about the proof. Every
+    /// backend has to report that as an error: "not proved" would be a verdict.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_prover_that_cannot_start_gives_no_verdict() {
+        let mut wrong = Vec::new();
+        for kind in ProverKind::all() {
+            if !ProverFactory::runs_external_binary(kind) {
+                continue;
+            }
+            let config = ProverConfig {
+                executable: "/nonexistent/prover".into(),
+                timeout: 5,
+                ..ProverConfig::default()
+            };
+            let backend = ProverFactory::create(kind, config).unwrap();
+            let built = ProofState {
+                goals: vec![Goal {
+                    id: "g".to_string(),
+                    target: Term::Const("p".to_string()),
+                    hypotheses: vec![],
+                }],
+                ..ProofState::default()
+            };
+            let parsed = backend.parse_string(sample(kind)).await.ok();
+            for (how, state) in [("built", Some(built)), ("parsed", parsed)] {
+                let Some(state) = state else { continue };
+                // Without a source these two look only for open goals.
+                if how == "built" && matches!(kind, ProverKind::Coq | ProverKind::Lean) {
+                    continue;
+                }
+                match backend.check(&state).await.unwrap() {
+                    ProverOutcome::Proved { .. } | ProverOutcome::NoProofFound { .. } => {
+                        wrong.push(format!("{kind:?} ({how}): a verdict"));
+                    },
+                    ProverOutcome::ProverError { detail, .. }
+                        if detail.to_lowercase().contains("failed to run")
+                            && !detail.contains("No such file") =>
+                    {
+                        wrong.push(format!("{kind:?} ({how}): no reason in `{detail}`"));
+                    },
+                    _ => {},
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// A source the backend for `kind` will hand to its prover.
