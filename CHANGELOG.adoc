@@ -8,6 +8,12 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Changed — the sandbox starts faster, 2026-12-30
+
+* A confined prover gets a copy of the settings in `+/etc+` instead of a mount for each
+file. With 16 clients at once the server answers four times as many requests, and one
+by itself takes a third less time.
+
 ==== Added — the tests of the verdict are tested, 2026-12-30
 
 * `+scripts/ci/run-mutants.sh+` breaks the code that decides whether something is

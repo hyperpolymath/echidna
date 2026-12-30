@@ -465,6 +465,35 @@ fn is_setting(path: &Path) -> bool {
     everyone && (entry.is_file() || SETTINGS.iter().any(|known| name.starts_with(known)))
 }
 
+/// Show a copy of the settings in `etc`: the files themselves, and the directories by
+/// mounting them there. A mount for each file, of which there may be a hundred, would
+/// take longer than all the rest, and mounts of several sandboxes wait for each other.
+fn settings(etc: &Path, confined: &mut std::process::Command) -> Result<Scratch> {
+    let copy = Scratch::new()?;
+    confined.arg("--bind").arg(copy.path()).arg(etc);
+    let all = std::fs::read_dir(etc).into_iter().flatten().flatten();
+    for entry in all.filter(|entry| is_setting(&entry.path())) {
+        let (path, own) = (entry.path(), copy.path().join(entry.file_name()));
+        if path.is_dir() {
+            std::fs::create_dir(own)?;
+            confined.arg("--ro-bind-try").arg(&path).arg(&path);
+        } else if path
+            .canonicalize()
+            .is_ok_and(|real| real.starts_with("/proc"))
+        {
+            // `mtab` is about the process that reads it.
+            std::os::unix::fs::symlink(std::fs::read_link(&path)?, own)?;
+        } else {
+            match std::fs::copy(&path, own) {
+                // It was replaced just now.
+                Err(e) if e.kind() == ErrorKind::NotFound => {},
+                copied => _ = copied?,
+            }
+        }
+    }
+    Ok(copy)
+}
+
 /// Whether a prover is given this environment variable.
 fn is_passed(name: &str) -> bool {
     VARIABLES.contains(&name) || name.starts_with("LC_")
@@ -736,13 +765,10 @@ fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<Sc
     for dir in SYSTEM {
         confined.args(["--ro-bind-try", dir, dir]);
     }
-    let settings = std::fs::read_dir("/etc").into_iter().flatten().flatten();
-    for path in settings.map(|entry| entry.path()).filter(|p| is_setting(p)) {
-        confined.arg("--ro-bind-try").arg(&path).arg(&path);
-    }
+    let settings = settings(Path::new("/etc"), &mut confined)?;
     confined.args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
     confined.arg("--dir").arg(&home).arg("--dir").arg(&cwd);
-    let mut copies = Vec::new();
+    let mut copies = vec![settings];
     for (path, view) in &views {
         let copy = match view {
             View::Copy if path.is_dir() => Scratch::of(path, deadline)?,
@@ -797,6 +823,41 @@ mod tests {
         );
         // Its parent is the home directory.
         assert_eq!(shown_for("bin/z3"), ["bin"]);
+    }
+
+    /// A prover gets the settings that every user may read, and none of the rest.
+    #[test]
+    fn settings_are_copied_without_what_is_private() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let etc = dir.path().join("etc");
+        for below in ["fonts", "ssh"] {
+            std::fs::create_dir_all(etc.join(below)).unwrap();
+            std::fs::write(etc.join(below).join("one"), "1").unwrap();
+        }
+        for (name, mode) in [("passwd", 0o644), ("shadow", 0o640)] {
+            std::fs::write(etc.join(name), name).unwrap();
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(etc.join(name), mode).unwrap();
+        }
+        // Where a system keeps the files of `/etc` elsewhere, a link would lead nowhere.
+        std::fs::write(dir.path().join("zone"), "UTC").unwrap();
+        symlink("../zone", etc.join("localtime")).unwrap();
+        symlink("/proc/self/mounts", etc.join("mtab")).unwrap();
+        symlink("nowhere", etc.join("broken")).unwrap();
+
+        let mut command = std::process::Command::new("bwrap");
+        let copy = settings(&etc, &mut command).unwrap();
+        let shown = |name: &str| copy.path().join(name);
+        let mut names: Vec<_> = copy.path().read_dir().unwrap().flatten().collect();
+        names.sort_by_key(std::fs::DirEntry::file_name);
+        let names: Vec<_> = names.iter().map(std::fs::DirEntry::file_name).collect();
+        assert_eq!(names, ["fonts", "localtime", "mtab", "passwd"]);
+        assert_eq!(std::fs::read(shown("localtime")).unwrap(), b"UTC");
+        assert!(!shown("localtime").is_symlink() && shown("mtab").is_symlink());
+        let mounted: Vec<_> = command.get_args().skip(3).collect();
+        let fonts = etc.join("fonts");
+        assert_eq!(mounted, ["--ro-bind-try".as_ref(), &*fonts, &*fonts]);
     }
 
     #[test]
