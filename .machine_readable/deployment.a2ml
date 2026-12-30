@@ -16,7 +16,6 @@ provider = "cloudflare"
 
 [surfaces.website]
 hostname = "nesy-prover.dev"
-host = "cloudflare-pages"
 built-by = ".github/workflows/pages.yml"
 content-root = "site/"
 extra-assets = "echidna-playground/"
@@ -66,32 +65,6 @@ app = "echidna-nesy"
 reason = "cost"
 action = "delete fly.toml and .github/workflows/fly-deploy.yml"
 note = "the fly deploy action was never on the repository permitted-actions list"
-
-[known-issues.actions-startup-failure]
-severity = "blocking"
-scope = "repository-wide"
-detected = "2026-07-27T22:45Z"
-symptom = "every workflow returns startup_failure, including pages.yml"
-# A minimal probe workflow (one SHA-pinned actions/checkout + echo) fails
-# identically, so this is not a fault in any workflow file.
-probe-also-fails = true
-ruled-out = [
-  "workflow-yaml-validity",
-  "unresolvable-action-shas",
-  "billing-or-visibility",
-  "ruleset-required-workflow",
-  "account-wide-outage",
-  "scalar-permissions-yaml-break",
-  "actions-policy",           # byte-identical to a healthy sibling repo
-]
-reason-not-exposed-by-api = true
-next-action = "read the banner on an Actions run page; it exists nowhere else"
-
-[known-issues.apex-no-origin]
-severity = "blocking-website"
-symptom = "TLS to cloudflare completes, request then hangs"
-cause = "cloudflare proxying to an origin that does not exist"
-note = "DNS records are likely already correct; the Pages project is what is missing"
 
 [diagnostics]
 # A startup-failed workflow registers NO check run, so `gh pr checks` reports
