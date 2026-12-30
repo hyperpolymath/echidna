@@ -40,7 +40,7 @@ podman run --rm -it echidna:wave3 just doctor
 
 ## Sandbox permission errors
 
-ECHIDNA uses Podman or bubblewrap for solver containment. On SELinux systems:
+ECHIDNA confines provers with bubblewrap, and does not start one where that is not possible. Install bubblewrap, and start a container of echidna with `--security-opt 'unmask=/proc/*'`. For development only, `ECHIDNA_SANDBOX=none` turns it off. If Podman itself has trouble on SELinux systems:
 
 ```bash
 sudo setsebool -P container_use_devices 1

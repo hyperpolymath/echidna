@@ -438,6 +438,7 @@ fn e2e_dispatch_result_json_roundtrip() {
         diagnostics: None,
         needs_review: false,
         arbitration: None,
+        sandbox: None,
     };
 
     let json = serde_json::to_string(&original).expect("DispatchResult must serialise to JSON");

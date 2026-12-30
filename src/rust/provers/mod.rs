@@ -166,28 +166,55 @@ pub struct ProverConfig {
     /// and HOL-Light already use it differently.
     pub project_root: Option<PathBuf>,
 
-    /// Whether the prover is confined (see [`sandbox`]). `ProverFactory::create`
-    /// refuses a mode that this machine does not offer.
+    /// How the prover is confined (see [`sandbox`]). It is not started where this
+    /// machine cannot do that.
     pub sandbox: SandboxMode,
 }
 
-/// How a prover is confined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// How a prover is confined. Written as `none` and `bwrap`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SandboxMode {
     /// Not at all: it runs with the rights of echidna itself.
-    #[default]
     None,
     /// By bubblewrap, in namespaces of its own.
     Bwrap,
 }
 
+/// Confined, unless the person who runs echidna decided otherwise with
+/// [`sandbox::SANDBOX_VARIABLE`].
+impl Default for SandboxMode {
+    fn default() -> Self {
+        Self::of_process().unwrap_or(Self::Bwrap)
+    }
+}
+
 impl SandboxMode {
-    /// This mode, or the one [`sandbox::SANDBOX_VARIABLE`] forces.
-    fn or_forced(self) -> Self {
+    /// What [`sandbox::SANDBOX_VARIABLE`] says, if it is set. A value that is not
+    /// understood is not taken for "none".
+    fn of_process() -> Option<Self> {
         match std::env::var(sandbox::SANDBOX_VARIABLE) {
-            Err(std::env::VarError::NotPresent) => self,
-            Ok(value) if matches!(value.as_str(), "" | "none" | "off") => self,
-            _ => Self::Bwrap,
+            Err(std::env::VarError::NotPresent) => None,
+            Ok(value) if value.is_empty() => None,
+            Ok(value) if matches!(value.as_str(), "none" | "off") => Some(Self::None),
+            _ => Some(Self::Bwrap),
+        }
+    }
+
+    /// The mode a prover with this one runs in: the variable can confine every
+    /// prover of a process, whatever its configuration says.
+    #[must_use]
+    pub fn in_effect(self) -> Self {
+        match Self::of_process() {
+            Some(Self::Bwrap) => Self::Bwrap,
+            _ => self,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Bwrap => "bwrap",
         }
     }
 }
@@ -222,7 +249,7 @@ impl Default for ProverConfig {
             neural_enabled: true,
             gnn_api_url: None,
             project_root: None,
-            sandbox: SandboxMode::None,
+            sandbox: SandboxMode::default(),
         }
     }
 }
@@ -417,9 +444,6 @@ impl ProverFactory {
         kind: ProverKind,
         config: ProverConfig,
     ) -> anyhow::Result<Box<dyn ProverBackend>> {
-        sandbox::require(config.sandbox)
-            .map_err(|e| anyhow::anyhow!("{kind:?} was not started, because {e}"))?;
-
         // Fill in default executable if not specified
         let config = if config.executable.as_os_str().is_empty() {
             ProverConfig {

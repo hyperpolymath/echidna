@@ -32,7 +32,7 @@ toc::[]
 
 | bubblewrap
 | any
-| `dnf install bubblewrap` / `apt install bubblewrap` — for `--sandbox bwrap`
+| `dnf install bubblewrap` / `apt install bubblewrap` — provers run in its sandbox
 
 | pkg-config + openssl-devel
 | system

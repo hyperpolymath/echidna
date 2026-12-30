@@ -27,6 +27,7 @@ pub(super) async fn verify_handler(
     // SMT query mode: when users send raw SMT-LIB with (check-sat) to Z3/CVC5,
     // run passthrough evaluation instead of proof-obligation negation semantics.
     if should_passthrough_smt_eval(&req) {
+        let sandbox = app_state.dispatcher.prover_config().sandbox.in_effect();
         let Json(raw) = verify_raw_handler(State(app_state), Json(req.clone())).await?;
         let smt_status = extract_smt_status(&raw.stdout);
 
@@ -50,6 +51,7 @@ pub(super) async fn verify_handler(
             mode: Some("smt-query".to_string()),
             smt_status,
             trust_level: None,
+            sandbox: Some(sandbox),
         }));
     }
 
@@ -69,6 +71,7 @@ pub(super) async fn verify_handler(
         mode: None,
         smt_status: None,
         trust_level: Some(result.trust_level as u8),
+        sandbox: result.sandbox,
     }))
 }
 
@@ -101,6 +104,7 @@ pub(super) async fn verify_parallel_handler(
         "outcome": result.outcome.status_str(),
         "provers_used": result.provers_used,
         "trust_level": result.trust_level as u8,
+        "sandbox": result.sandbox,
         "proof_time_ms": result.proof_time_ms,
         "goals_remaining": result.goals_remaining,
         "cross_checked": result.cross_checked,
@@ -320,6 +324,10 @@ pub(super) struct VerifyResponse {
     /// The dispatcher's trust level (1-5); absent in SMT query mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     trust_level: Option<u8>,
+    /// How the prover's program was confined, `none` or `bwrap`; absent when no
+    /// program ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sandbox: Option<echidna::provers::SandboxMode>,
 }
 
 /// Raw-content verification response. Skips `parse_string`/`export` round

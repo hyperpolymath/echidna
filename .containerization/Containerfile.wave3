@@ -149,6 +149,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # visualisation output.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    bubblewrap \
     libgmp10 \
     zlib1g \
     graphviz \
@@ -283,6 +284,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # libssl3/libgmp10 retained only for parity with the rest of this file.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    bubblewrap \
     libssl3 \
     libgmp10 \
     && rm -rf /var/lib/apt/lists/*
@@ -391,6 +393,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # libpcre2 are resolved from the system.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    bubblewrap \
     libpcre2-posix3 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -510,6 +513,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # (that apt line could only ever fail). Keep only the genuinely-needed bits.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    bubblewrap \
     libssl3 \
     libgmp10 \
     zlib1g \
@@ -640,6 +644,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    bubblewrap \
     libssl3 \
     libgmp10 \
     libffi8 \
@@ -743,6 +748,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # ACL2 at runtime runs a saved SBCL core image; only SBCL's C runtime is needed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    bubblewrap \
     libssl3 \
     sbcl \
     && rm -rf /var/lib/apt/lists/*
@@ -848,6 +854,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # SML/NJ runtime is needed to run the Twelf heap image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    bubblewrap \
     libssl3 \
     smlnj \
     && rm -rf /var/lib/apt/lists/*
@@ -989,6 +996,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # deps here are only those needed by the ECHIDNA Rust binary itself.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    bubblewrap \
     libssl3 \
     libgmp10 \
     && rm -rf /var/lib/apt/lists/*
@@ -1097,6 +1105,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    bubblewrap \
     libssl3 \
     && rm -rf /var/lib/apt/lists/*
 

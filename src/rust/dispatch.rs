@@ -4,7 +4,8 @@
 //!
 //! Connects the API layer to prover backends through the trust-hardening
 //! pipeline: integrity check -> prove -> axiom scan -> trust level. Provers are
-//! not sandboxed and certificates are not checked here (docs/DEBT.adoc C9).
+//! confined by bubblewrap unless the caller opts out; certificates are not checked
+//! here (docs/DEBT.adoc C9).
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,7 @@ use crate::integrity::solver_integrity::{
 };
 use crate::llm::LlmAdvisor;
 use crate::provers::outcome::{classify_anyhow_error, ProverOutcome};
-use crate::provers::{ProverConfig, ProverFactory, ProverKind};
+use crate::provers::{ProverConfig, ProverFactory, ProverKind, SandboxMode};
 use crate::verification::axiom_tracker::{AxiomTracker, AxiomUsage, DangerLevel};
 use crate::verification::confidence::{compute_trust_level, TrustFactors, TrustLevel};
 use crate::verification::result_arbiter::{
@@ -170,6 +171,10 @@ pub struct DispatchResult {
     /// policy-specific posterior/belief. `None` on single-prover paths.
     #[serde(default)]
     pub arbitration: Option<ArbitratedVerdict>,
+    /// How the prover's program was confined. `None` when no program ran: the
+    /// input could not be read, or the backend works inside echidna.
+    #[serde(default)]
+    pub sandbox: Option<SandboxMode>,
 }
 
 /// Why a parse that produced nothing is refused.
@@ -768,6 +773,8 @@ impl ProverDispatcher {
             IntegrityCheck::Failed(reason) => (base.executable.clone(), Some(reason)),
         };
         let prover_config = ProverConfig { executable, ..base };
+        let sandbox = ProverFactory::runs_external_binary(prover_kind)
+            .then(|| prover_config.sandbox.in_effect());
 
         let prover = ProverFactory::create(prover_kind, prover_config)
             .context("Failed to create prover backend")?;
@@ -844,6 +851,7 @@ impl ProverDispatcher {
                         diagnostics,
                         needs_review: false,
                         arbitration: None,
+                        sandbox: None,
                     },
                     solver_integrity_ok,
                 ));
@@ -976,6 +984,7 @@ impl ProverDispatcher {
                 diagnostics,
                 needs_review: false,
                 arbitration: None,
+                sandbox,
             },
             solver_integrity_ok,
         ))
@@ -1115,6 +1124,12 @@ impl ProverDispatcher {
                 Ok((result, integrity_ok)) => {
                     confirming_count += u32::from(result.outcome.is_proved() && integrity_ok);
                     provers_used.push(format!("{:?}", additional));
+                    // One prover that ran free is enough to say so.
+                    primary_result.sandbox = match (primary_result.sandbox, result.sandbox) {
+                        (free @ Some(SandboxMode::None), _)
+                        | (_, free @ Some(SandboxMode::None)) => free,
+                        (one, other) => one.or(other),
+                    };
                     attempts.push(ProverAttempt::new(
                         additional,
                         result.outcome.clone(),
@@ -1395,6 +1410,8 @@ impl ProverDispatcher {
                 diagnostics,
                 needs_review: false,
                 arbitration: None,
+                // Chapel starts its provers itself.
+                sandbox: Some(SandboxMode::None),
             })
         }
 
@@ -2027,6 +2044,7 @@ mod tests {
             diagnostics: None,
             needs_review: false,
             arbitration: None,
+            sandbox: Some(SandboxMode::Bwrap),
         };
 
         let json = serde_json::to_string(&result).unwrap();

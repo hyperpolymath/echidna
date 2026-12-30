@@ -1,6 +1,6 @@
 == ECHIDNA Environment Variables
 
-*Status*: canonical reference. Last revised: 2026-11-04.
+*Status*: canonical reference. Last revised: 2026-12-30.
 
 Every environment variable the system reads, with type, default, and the
 files that consume it. If you add a new env var, update this table in
@@ -36,6 +36,12 @@ another port (`+start_coprocessor_server(port)+`, or the second
 argument of `+src/julia/run_server.jl+`), then set its variable to
 match. No code constructs the bridge yet, and no recipe starts the
 router.
+
+|`+ECHIDNA_SANDBOX+` |`+none+`, `+off+` or `+bwrap+` |not set: provers are confined
+|`+src/rust/provers/mod.rs+` |`+none+` or `+off+`: provers are not confined unless
+`+--sandbox bwrap+` or a configuration asks for it. `+bwrap+`, or anything else: all
+are, whatever a flag or a configuration says. `+.cargo/config.toml+` sets `+none+`
+for `+cargo run+` and `+cargo test+`.
 |===
 
 === Interface listeners

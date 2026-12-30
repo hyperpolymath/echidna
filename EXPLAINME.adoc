@@ -38,8 +38,8 @@ ____
   axiom_tracker, confidence, mutation, pareto, statistics) and
   `src/rust/dispatch.rs`.
 * Integrity hashing: `src/rust/integrity/` (SHAKE3-512, BLAKE3).
-* Sandboxed execution: `src/rust/provers/sandbox.rs` (bubblewrap, when asked
-  for).
+* Sandboxed execution: `src/rust/provers/sandbox.rs` (bubblewrap, unless turned
+  off).
 * Cross-prover exchange: `src/rust/exchange/` (OpenTheory, Dedukti,
   TPTP, SMT-LIB, SMTCoq, Lambdapi — six formats; see
   link:src/rust/exchange/mod.rs[`src/rust/exchange/mod.rs:11`]).

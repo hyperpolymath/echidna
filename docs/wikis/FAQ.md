@@ -20,7 +20,7 @@ The full tier table lives in [`docs/PROVER_COUNT.adoc`](https://github.com/hyper
 
 ## Are proofs sandboxed?
 
-Only when you ask for it. `echidna prove --sandbox bwrap`, or `ECHIDNA_SANDBOX=bwrap` for every prover of a server, runs a prover under bubblewrap: without a network, and seeing only the system's programs, its own installation and the files it was given, read-only. Where no sandbox can be made, the prover is not started. Without it a prover has the rights of echidna itself. There is a time limit in both cases, but no limit on CPU or memory. See [`src/rust/provers/sandbox.rs`](https://github.com/hyperpolymath/echidna/blob/main/src/rust/provers/sandbox.rs).
+Yes. A prover runs under bubblewrap: without a network, and seeing only the system's programs, its own installation and the files it was given, read-only. Where no sandbox can be made, the prover is not started. `--sandbox none`, or `ECHIDNA_SANDBOX=none` for every prover of a process, turns it off for development; a prover then has the rights of echidna itself, and the result says so. A container needs `--security-opt 'unmask=/proc/*'`. There is a time limit in both cases, but no limit on CPU or memory. See [`src/rust/provers/sandbox.rs`](https://github.com/hyperpolymath/echidna/blob/main/src/rust/provers/sandbox.rs).
 
 ## How is trust scored?
 

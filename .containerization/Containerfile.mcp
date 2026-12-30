@@ -11,9 +11,10 @@
 # cooperate with an unprivileged build environment.
 #
 # Build:  podman build -f .containerization/Containerfile.mcp -t echidna:mcp .
-# Run:    podman run --rm -i echidna:mcp           # stdio MCP transport
+# Run:    podman run --rm -i --security-opt 'unmask=/proc/*' echidna:mcp
 # Use:    {"mcpServers":{"echidna":{"command":"podman",
-#           "args":["run","--rm","-i","echidna:mcp"]}}}
+#           "args":["run","--rm","-i","--security-opt","unmask=/proc/*",
+#                   "echidna:mcp"]}}}
 
 # =============================================================================
 # Stage 1: Rust builder — echidna + echidna-mcp + echidna-wire + typed_wasm

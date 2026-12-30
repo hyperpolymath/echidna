@@ -3,9 +3,9 @@
 //! Running a prover where it can do no harm.
 //!
 //! A prover reads files that anyone may have written, and many of them can
-//! run programs. [`Command`] is the only command that `process` starts. When
-//! its configuration asks for it, it runs under bubblewrap, in namespaces of
-//! its own, where a prover
+//! run programs. [`Command`] is the only command that `process` starts. Unless its
+//! configuration says otherwise it runs under bubblewrap, in namespaces of its
+//! own, where a prover
 //!
 //! * reaches no network and sees no process outside;
 //! * finds no file but the system's programs and libraries, the directory where
@@ -39,8 +39,9 @@ use std::process::ExitStatus;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Set to `bwrap`, it confines every prover of this process, whatever its
-/// configuration says. Any value but `none`, `off` and nothing counts.
+/// Set to `none` or `off`, provers of this process are not confined unless their
+/// configuration asks for it. Set to `bwrap` or anything else, all are, whatever
+/// their configuration says.
 pub const SANDBOX_VARIABLE: &str = "ECHIDNA_SANDBOX";
 
 /// What every prover may read: programs, libraries and their data.
@@ -168,7 +169,7 @@ impl Command {
         let configured = config.library_paths.iter().chain(&config.project_root);
         Self {
             command: std::process::Command::new(program),
-            mode: config.sandbox.or_forced(),
+            mode: config.sandbox.in_effect(),
             configured: configured.cloned().collect(),
             project: config
                 .project_root
@@ -303,14 +304,6 @@ fn refusal(said: &str) -> String {
         format!("{said}. In a container, start it with `--security-opt 'unmask=/proc/*'`")
     } else {
         said.to_string()
-    }
-}
-
-/// Refuse a mode that this machine does not offer.
-pub(crate) fn require(mode: SandboxMode) -> Result<()> {
-    match mode.or_forced() {
-        SandboxMode::None => Ok(()),
-        SandboxMode::Bwrap => bwrap().map(drop),
     }
 }
 
