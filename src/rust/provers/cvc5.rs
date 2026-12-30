@@ -24,7 +24,7 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use crate::exchange::smtlib::{SmtLibCommand, SmtLibExchange};
 use crate::nesting::nested;
 use crate::provers::outcome::{classify_anyhow_error, ProverOutcome};
-use crate::provers::smt_verdict::{conjoin, script_verdict, ScriptVerdict};
+use crate::provers::smt_verdict::{conjoin, script_verdict, ScriptVerdict, NOTHING_TO_CHECK};
 use crate::provers::{ProverBackend, ProverConfig, ProverKind};
 
 /// CVC5 backend configuration
@@ -507,7 +507,7 @@ impl ProverBackend for CVC5Backend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         if state.goals.is_empty() && !state.metadata.contains_key("cvc5_source") {
-            return Ok(true);
+            return Err(anyhow!("CVC5: {NOTHING_TO_CHECK}"));
         }
         Ok(self.run_state(state).await? == ScriptVerdict::Discharged)
     }
@@ -516,8 +516,9 @@ impl ProverBackend for CVC5Backend {
         let start = std::time::Instant::now();
         let elapsed_ms = || start.elapsed().as_millis() as u64;
         if state.goals.is_empty() && !state.metadata.contains_key("cvc5_source") {
-            return Ok(ProverOutcome::Proved {
-                elapsed_ms: elapsed_ms(),
+            return Ok(ProverOutcome::InvalidInput {
+                reason: NOTHING_TO_CHECK.to_string(),
+                location: None,
             });
         }
         Ok(match self.run_state(state).await {
