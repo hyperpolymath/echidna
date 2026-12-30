@@ -9,8 +9,10 @@ ____
 *Read this first — the counts differ because they count different
 things.* There is no single "`number of provers`". The two figures most
 often confused: *141* is the number of `+ProverKind+` _enum variants_;
-*105* is the number of _backend implementation files_ in
-`+src/rust/provers/+`. Both are correct. A surface quoting one of them
+*99* is the number of _backend implementation files_ in
+`+src/rust/provers/+`. Both are correct. (Until 2026-12-30 this page said 105,
+from a command that also counted helper files, and other documents still quote
+that. MiniSat, CaDiCaL and Kissat share one file since then.) A surface quoting one of them
 as "`the`" count without saying which is drift — that is why historical
 counts (12, 30, 48, 74, 105, 128) are scattered across older documents.
 Prefer citing this file to quoting any number.
@@ -30,10 +32,10 @@ references and the full 141-variant declaration inventory.
 |Total `+ProverKind+` variants in `+crates/echidna-core/src/prover_kind.rs+` |*141*
 |`+V+` below
 
-|Backend implementation files in `+src/rust/provers/+` |*105* |`+F+`
+|Backend implementation files in `+src/rust/provers/+` |*99* |`+F+`
 below
 
-|Implementations providing `+suggest_tactics+` |*102* |`+S+` below
+|Implementations providing `+suggest_tactics+` |*100* |`+S+` below
 
 |Exposed by default REST API (`+Tier 1+` / core) |*12*
 (`+GET /api/provers+`) |`+C+` below
@@ -145,7 +147,7 @@ numbers — they are records, not claims about today.
 
 *Cause 2 — counting different things and calling both "`provers`".* This
 is the harmful one, because both numbers are defensible in isolation.
-141 counts enum variants; 105 counts implementation files; 102 counts
+141 counts enum variants; 99 counts implementation files; 100 counts
 implementations exposing `+suggest_tactics+`; 12 counts the
 default-exposed core. A document that says "`N prover backends`" without
 naming the denominator will be read as a claim about all four.
@@ -318,10 +320,10 @@ root.
 awk '/pub enum ProverKind/{f=1;next} f&&/^\}/{exit} f' crates/echidna-core/src/prover_kind.rs \
   | grep -cE '^\s*[A-Z][A-Za-z0-9_]*\s*,'
 
-# F — backend implementation files (105)
-ls src/rust/provers/*.rs | grep -cv 'mod\.rs$'
+# F — backend implementation files (99)
+git grep -l 'impl ProverBackend for' -- 'src/rust/provers/*.rs' | wc -l
 
-# S — implementations providing suggest_tactics (102)
+# S — implementations providing suggest_tactics (100)
 git grep -l 'fn suggest_tactics' -- 'src/rust/provers/*.rs' | wc -l
 
 # C — Tier-1 core, exposed by default at GET /api/provers (12)
