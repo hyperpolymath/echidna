@@ -167,3 +167,58 @@ async fn absent_override_starts_the_binary_on_the_default_address() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// The first proof used to end the process: it was handed to the library's C
+/// interface, which cannot start its runtime inside the server's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_proof_gets_the_prover_s_verdict_and_the_server_lives_on() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("graphql-verdicts");
+    std::fs::create_dir_all(&bin).unwrap();
+    // Accepts every file but one that says `1 = 2`.
+    let script = "#!/bin/sh\nfor last; do :; done\n! grep -q '1 = 2' \"$last\"\n";
+    std::fs::write(bin.join("coqc"), script).unwrap();
+    std::fs::set_permissions(bin.join("coqc"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = reservation.local_addr().unwrap().to_string();
+    drop(reservation);
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut command = server();
+    command
+        .env("ECHIDNA_GRAPHQL_ADDR", &address)
+        .env("ECHIDNA_SANDBOX", "none")
+        .env("PATH", format!("{}:{path}", bin.display()));
+    let _process = RunningServer(command.spawn().unwrap());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{address}");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while client.get(format!("{base}/health")).send().await.is_err() {
+        assert!(Instant::now() < deadline, "the server never answered");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    for (statement, status, outcome) in [
+        ("1 = 2", "FAILED", "NO_PROOF_FOUND"),
+        ("1 = 1", "SUCCESS", "PROVED"),
+    ] {
+        let proof = format!("Theorem t : {statement}. Proof. reflexivity. Qed.");
+        let query = format!(
+            r#"mutation {{
+                submitProof(prover: COQ, goal: "{proof}") {{ status }}
+                verifyProof(prover: "Coq", content: "{proof}") {{ outcome }}
+                empty: verifyProof(prover: "Vampire", content: "nonsense") {{ outcome }}
+            }}"#
+        );
+        let request = client
+            .post(&base)
+            .json(&serde_json::json!({ "query": query }));
+        let answer: serde_json::Value = request.send().await.unwrap().json().await.unwrap();
+        let data = &answer["data"];
+        assert_eq!(data["submitProof"]["status"], status, "{answer}");
+        assert_eq!(data["verifyProof"]["outcome"], outcome, "{answer}");
+        assert_eq!(data["empty"]["outcome"], "INVALID_INPUT", "{answer}");
+    }
+}
