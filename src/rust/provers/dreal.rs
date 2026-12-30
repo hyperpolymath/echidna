@@ -25,8 +25,6 @@ use anyhow::{bail, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::smt_verdict::{conjoin, script_verdict, ScriptVerdict};
 use super::z3::SmtParser;
@@ -147,16 +145,12 @@ impl DRealBackend {
 
     /// Feed `command` to a fresh dReal process and return what it printed
     async fn run_commands(&self, command: &str) -> Result<String> {
-        let mut cmd = Command::new(&self.config.executable);
+        let mut cmd = self.config.command(&self.config.executable);
 
         // dReal reads SMT-LIB from stdin when given `-` as argument
         cmd.arg("--in")
             .arg("--precision")
-            .arg(format!("{}", self.precision))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .arg(format!("{}", self.precision));
 
         // Append any user-supplied arguments (e.g., --polytope, --forall)
         for arg in &self.config.args {
@@ -295,7 +289,9 @@ impl ProverBackend for DRealBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("--version")
             .output_within(version_limit(self.config.timeout))
             .await

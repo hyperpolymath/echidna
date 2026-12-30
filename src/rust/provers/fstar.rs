@@ -12,7 +12,6 @@ use super::process::{version_limit, OutputWithin};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -106,7 +105,7 @@ impl FStarBackend {
     async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
         verdict::check_file(
             "F*",
-            Command::new(&self.config.executable).arg(path),
+            self.config.command(&self.config.executable).arg(path),
             self.config.timeout + 5,
             |out| self.parse_result(out),
         )
@@ -121,7 +120,9 @@ impl ProverBackend for FStarBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("--version")
             .output_within(version_limit(self.config.timeout))
             .await

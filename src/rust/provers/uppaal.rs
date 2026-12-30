@@ -23,7 +23,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
@@ -132,7 +131,7 @@ impl UppaalBackend {
 
     /// Run `verifyta` and read the verdict.
     async fn run_verifyta(&self, model: &Path, queries: Option<&Path>) -> Result<bool> {
-        let mut cmd = Command::new(&self.config.executable);
+        let mut cmd = self.config.command(&self.config.executable);
         cmd.arg(model).args(queries);
         verdict::check_file("UPPAAL", &mut cmd, self.config.timeout, |out| {
             self.parse_result(out)

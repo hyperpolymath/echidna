@@ -15,7 +15,6 @@ use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResul
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 /// Whether a query was solved.
 ///
@@ -52,7 +51,7 @@ impl ProverBackend for LambdaPrologBackend {
         ProverKind::LambdaProlog
     }
     async fn version(&self) -> Result<String> {
-        Ok(version_or_note(&self.binary(), "lambda-prolog", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "lambda-prolog", &self.config).await)
     }
     async fn parse_file(&self, p: PathBuf) -> Result<ProofState> {
         let c = super::bounded_read_proof_file(&p)
@@ -92,7 +91,7 @@ impl ProverBackend for LambdaPrologBackend {
                 "λProlog: the source uses `{word}`, so its output is not evidence of an answer"
             ));
         }
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         let out = check_text("λProlog", &mut cmd, "check.mod", src, &self.config).await?;
         Ok(out.status.success() && query_succeeded(&super::verdict::combined(&out)))
     }

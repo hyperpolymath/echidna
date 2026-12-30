@@ -17,7 +17,6 @@
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -164,7 +163,7 @@ impl ProverBackend for SPASSBackend {
     async fn version(&self) -> Result<String> {
         let output = run_without_input(
             "SPASS",
-            &mut Command::new(&self.config.executable),
+            &mut self.config.command(&self.config.executable),
             self.config.timeout.clamp(1, 30),
         )
         .await?;
@@ -281,7 +280,8 @@ impl ProverBackend for SPASSBackend {
             // exit with "Error in opening file N for reading".
             let output = super::process::run(
                 "SPASS",
-                Command::new(&self.config.executable)
+                self.config
+                    .command(&self.config.executable)
                     .arg(format!("-TimeLimit={}", self.config.timeout))
                     .arg(source_path.map_or(file.path(), std::path::Path::new)),
                 "",

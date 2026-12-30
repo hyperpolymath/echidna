@@ -8,7 +8,6 @@
 
 use anyhow::Result;
 use std::process::Output;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 use super::ProverConfig;
@@ -21,7 +20,7 @@ pub(super) async fn run(config: &ProverConfig, args: &[&str]) -> Result<Output> 
     let program = config.executable.display();
     run_without_input(
         &format!("Version probe at {program}"),
-        Command::new(&config.executable).args(args),
+        config.command(&config.executable).args(args),
         config.timeout.clamp(1, 10),
     )
     .await
@@ -190,7 +189,7 @@ mod tests {
             for name in [
                 "z3", "cvc5", "alt-ergo", "vampire", "eprover", "glpk", "minizinc", "opensmt",
             ] {
-                let mut child = Command::new(std::env::current_exe().unwrap())
+                let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", &test_name, "--nocapture"])
                     .env(CHILD_BACKEND, name)
                     .env(CHILD_EXECUTABLE, &config.executable)

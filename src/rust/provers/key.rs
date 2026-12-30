@@ -37,7 +37,6 @@ use super::process::{run_without_input, version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -184,7 +183,8 @@ impl KeyBackend {
     async fn run_problem(&self, problem: &Path) -> Result<bool> {
         let output = run_without_input(
             "KeY",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .args(["--auto", "--no-gui"])
                 .args(["--max-steps", &self.max_steps.to_string()])
                 .arg(problem),
@@ -421,7 +421,9 @@ impl ProverBackend for KeyBackend {
 
     /// Query the KeY installation for its version string
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("--version")
             .output_within(version_limit(self.config.timeout))
             .await
@@ -582,7 +584,8 @@ impl ProverBackend for KeyBackend {
                         let input = self.to_key_format(state)?;
                         let output = super::process::run(
                             "KeY",
-                            Command::new(&self.config.executable)
+                            self.config
+                                .command(&self.config.executable)
                                 .args(["--auto", "--script"])
                                 .arg(&tactic_str),
                             &input,

@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 use tracing::{debug, info, trace, warn};
 
@@ -83,11 +83,8 @@ impl HolLightBackend {
 
         // Start OCaml with HOL Light loaded
         let (mut child, group) = KillGroup::spawn(
-            Command::new(self.ocaml())
-                .current_dir(&hol_dir)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped()),
+            self.config.command(self.ocaml()).current_dir(&hol_dir),
+            [Stdio::piped(), Stdio::piped(), Stdio::piped()],
         )
         .context("Failed to start OCaml for HOL Light")?;
 
@@ -168,7 +165,10 @@ impl HolLightBackend {
         );
         let output = super::process::run(
             "HOL Light",
-            Command::new(self.ocaml()).current_dir(&hol_dir),
+            self.config
+                .command(self.ocaml())
+                .current_dir(&hol_dir)
+                .input_names(dir.path()),
             &commands,
             self.config.timeout,
         )

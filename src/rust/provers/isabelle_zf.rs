@@ -18,8 +18,6 @@ use super::process::{version_limit, OutputWithin};
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
@@ -49,7 +47,9 @@ impl ProverBackend for IsabelleZfBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(self.binary())
+        let output = self
+            .config
+            .command(self.binary())
             .arg("version")
             .output_within(version_limit(self.config.timeout))
             .await;
@@ -104,15 +104,13 @@ impl ProverBackend for IsabelleZfBackend {
         tokio::fs::write(&input, source.as_bytes())
             .await
             .context("Isabelle/ZF: writing input")?;
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         cmd.arg("build")
             .arg("-d")
             .arg(tmp_dir.path())
             .arg("-l")
             .arg("ZF") // ZF object logic
-            .arg("Check")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .arg("Check");
         for arg in &self.config.args {
             cmd.arg(arg);
         }

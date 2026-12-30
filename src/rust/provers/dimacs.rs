@@ -151,7 +151,7 @@ pub(super) async fn solve(
     dimacs: &str,
     parse_answer: fn(&str) -> Result<bool>,
 ) -> Result<bool> {
-    let mut command = tokio::process::Command::new(&config.executable);
+    let mut command = config.command(&config.executable);
     let output = super::process::run(prover, &mut command, dimacs, config.timeout).await?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     verdict(prover, &stdout, &output, parse_answer)

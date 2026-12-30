@@ -24,7 +24,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -115,7 +114,8 @@ impl GNATproveBackend {
     async fn run_project(&self, gpr: &std::path::Path) -> Result<bool> {
         let output = run_without_input(
             "GNATprove",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg("-P")
                 .arg(gpr)
                 .arg("--mode=prove")

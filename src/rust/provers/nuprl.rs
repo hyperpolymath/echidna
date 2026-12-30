@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 pub struct NuprlBackend {
@@ -88,7 +87,7 @@ impl ProverBackend for NuprlBackend {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let output = run_without_input(
                 "Nuprl",
-                Command::new(&self.config.executable).arg(path),
+                self.config.command(&self.config.executable).arg(path),
                 self.config.timeout + 5,
             )
             .await?;
@@ -102,7 +101,7 @@ impl ProverBackend for NuprlBackend {
         let input = super::verdict::required_source("Nuprl", state, "nuprl_source")?;
         let output = super::process::run(
             "Nuprl",
-            &mut Command::new(&self.config.executable),
+            &mut self.config.command(&self.config.executable),
             input,
             self.config.timeout + 5,
         )

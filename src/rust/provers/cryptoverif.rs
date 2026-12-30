@@ -52,8 +52,6 @@ use super::process::OutputWithin;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -114,12 +112,11 @@ impl CryptoVerifBackend {
     /// Run CryptoVerif on one file and read its verdict. The file extension
     /// (`.ocv` or `.cv`) selects the input language.
     async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .args(&self.config.args)
             .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .output_within(self.config.timeout)
             .await
             .context("Failed to run cryptoverif")?;
@@ -331,7 +328,7 @@ mod tests {
             args,
             ..Default::default()
         });
-        if Command::new("cryptoverif")
+        if tokio::process::Command::new("cryptoverif")
             .arg("-help")
             .output()
             .await

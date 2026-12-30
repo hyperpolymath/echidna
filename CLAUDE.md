@@ -36,7 +36,6 @@ echidna/
 │   │   ├── provers/        # Per-backend ProverBackend impls (see docs/PROVER_COUNT.adoc for the tier table)
 │   │   ├── verification/   # Trust pipeline (portfolio, certificates, axioms, confidence, mutation, pareto, statistics)
 │   │   ├── integrity/      # Solver binary integrity (SHAKE3-512, BLAKE3)
-│   │   ├── executor/       # Sandboxed solver execution (Podman, bubblewrap)
 │   │   ├── exchange/       # Cross-prover proof exchange (OpenTheory, Dedukti)
 │   │   ├── dispatch.rs     # Full trust-hardening dispatch pipeline
 │   │   ├── agent/          # Agentic proof search (actor model)
@@ -109,7 +108,7 @@ The trust-hardening pipeline applies the following checks before any proof resul
 2. SMT portfolio solving / cross-checking
 3. Proof certificate checking (Alethe, DRAT/LRAT, TSTP, Lean4 kernel, Coq kernel)
 4. Axiom usage tracking (4 danger levels: Safe, Noted, Warning, Reject)
-5. Solver sandboxing (Podman, bubblewrap, unsandboxed-with-explicit-opt-in)
+5. Solver sandboxing (bubblewrap, with `--sandbox bwrap` or `ECHIDNA_SANDBOX`)
 6. 5-level trust hierarchy for confidence scoring
 7. Mutation testing for specifications
 8. Prover dispatch pipeline
@@ -123,7 +122,7 @@ The trust-hardening pipeline applies the following checks before any proof resul
 - `src/rust/dispatch.rs`: Full trust-hardening dispatch pipeline
 - `src/rust/verification/`: Portfolio, certificates, axiom tracker, confidence, mutation, pareto, statistics
 - `src/rust/integrity/`: Solver binary integrity (SHAKE3-512, BLAKE3)
-- `src/rust/executor/`: Sandboxed solver execution
+- `src/rust/provers/sandbox.rs`: the one `Command` that provers are started with, confined by bubblewrap on request
 - `src/rust/exchange/`: OpenTheory, Dedukti proof exchange
 - `src/rust/core.rs`: Core types (Term, ProofState, Tactic, Goal, Context, Theorem)
 - `src/rust/gnn/`: GNN integration (graph construction, embeddings, inference client, guided search)

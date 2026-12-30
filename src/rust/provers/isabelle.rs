@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
 // ---------------------------------------------------------------------------
@@ -366,8 +365,8 @@ impl PideServer {
         }
     }
 
-    pub async fn start(&mut self, executable: &PathBuf, limit_secs: u64) -> Result<()> {
-        let mut cmd = TokioCommand::new(executable);
+    pub async fn start(&mut self, config: &ProverConfig, limit_secs: u64) -> Result<()> {
+        let mut cmd = config.command(&config.executable);
         cmd.arg("server");
         let mut server = Session::start(&mut cmd).context("Failed to start Isabelle server")?;
         let line = server.first_line("Isabelle server", limit_secs).await?;
@@ -469,7 +468,9 @@ impl ProverBackend for IsabelleBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = tokio::process::Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("version")
             .output_within(version_limit(self.config.timeout))
             .await
@@ -692,7 +693,7 @@ impl ProverBackend for IsabelleBackend {
             .await
             .context("Failed to write ROOT file")?;
 
-        let mut cmd = tokio::process::Command::new(&self.config.executable);
+        let mut cmd = self.config.command(&self.config.executable);
         cmd.arg("build");
         if let Some(pr) = project_root_arg.as_ref() {
             cmd.arg("-d").arg(pr);

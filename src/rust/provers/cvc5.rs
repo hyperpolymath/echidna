@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::fs;
-use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use super::process::{run_without_input, Session};
@@ -120,7 +119,9 @@ impl CVC5Backend {
 
         let output = run_without_input(
             "CVC5",
-            Command::new(&self.config.base.executable)
+            self.config
+                .base
+                .command(&self.config.base.executable)
                 .arg("--lang=smt2")
                 .arg(&temp_file),
             self.config.base.timeout,
@@ -158,7 +159,7 @@ impl CVC5Backend {
     }
 
     fn start_session(&self) -> std::io::Result<Session> {
-        let mut cmd = Command::new(&self.config.base.executable);
+        let mut cmd = self.config.base.command(&self.config.base.executable);
         // Without `--print-success` an `assert` or `push` answers nothing.
         cmd.arg("--lang=smt2").arg("--print-success");
 

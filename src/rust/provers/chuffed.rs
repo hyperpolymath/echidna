@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 pub struct ChuffedBackend {
@@ -37,7 +36,7 @@ impl ProverBackend for ChuffedBackend {
         // real process response instead of returning a constant without exec.
         let output = run_without_input(
             "fzn-chuffed --help",
-            Command::new(&self.config.executable).arg("--help"),
+            self.config.command(&self.config.executable).arg("--help"),
             self.config.timeout.clamp(1, 10),
         )
         .await?;
@@ -90,7 +89,7 @@ impl ProverBackend for ChuffedBackend {
         let (path, _guard) = verdict::source_file("Chuffed", state, "chuffed_source", ".fzn")?;
         verdict::check_file(
             "Chuffed",
-            Command::new(&self.config.executable).arg(path),
+            self.config.command(&self.config.executable).arg(path),
             self.config.timeout + 5,
             |out| self.parse_result(out),
         )

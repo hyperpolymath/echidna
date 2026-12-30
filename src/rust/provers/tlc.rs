@@ -22,7 +22,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
@@ -134,7 +133,7 @@ impl TLCBackend {
     /// Run TLC and read the verdict. Without `cfg` TLC reads the
     /// configuration next to the module.
     async fn run_tlc(&self, module: &Path, cfg: Option<&Path>) -> Result<bool> {
-        let mut cmd = Command::new(&self.config.executable);
+        let mut cmd = self.config.command(&self.config.executable);
         cmd.arg(module);
         if let Some(cfg) = cfg {
             cmd.arg("-config").arg(cfg);

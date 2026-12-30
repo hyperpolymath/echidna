@@ -67,7 +67,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -182,7 +181,7 @@ impl QepcadBackend {
         }
         let output = super::process::run(
             "QEPCAD-B",
-            &mut Command::new(&self.config.executable),
+            &mut self.config.command(&self.config.executable),
             script,
             self.config.timeout + 5,
         )

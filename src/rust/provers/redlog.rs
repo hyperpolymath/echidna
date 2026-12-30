@@ -60,7 +60,6 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -144,7 +143,7 @@ impl RedlogBackend {
         let script = self.to_redlog(state)?;
         let output = super::process::run(
             "Redlog",
-            &mut Command::new(&self.config.executable),
+            &mut self.config.command(&self.config.executable),
             &script,
             self.config.timeout + 5,
         )
@@ -164,7 +163,7 @@ impl ProverBackend for RedlogBackend {
         // non-empty stdout line.
         let output = super::process::run(
             "Redlog",
-            &mut Command::new(&self.config.executable),
+            &mut self.config.command(&self.config.executable),
             ";end;\n",
             super::process::version_limit(self.config.timeout),
         )

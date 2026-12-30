@@ -22,7 +22,6 @@ use super::process::{run_without_input, version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Definition, Goal, ProofState, Tactic, TacticResult, Term};
@@ -284,7 +283,9 @@ impl ProverBackend for TamarinBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("--version")
             .output_within(version_limit(self.config.timeout))
             .await
@@ -401,7 +402,8 @@ impl ProverBackend for TamarinBackend {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             let output = run_without_input(
                 "Tamarin",
-                Command::new(&self.config.executable)
+                self.config
+                    .command(&self.config.executable)
                     .arg("--prove")
                     .arg(path),
                 self.config.timeout + 10,
@@ -431,7 +433,8 @@ impl ProverBackend for TamarinBackend {
         // Run tamarin-prover --prove which attempts automatic proof of all lemmas
         let output = run_without_input(
             "Tamarin",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg("--prove")
                 .arg(&tmp_file),
             self.config.timeout + 10,

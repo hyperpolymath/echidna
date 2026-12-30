@@ -141,7 +141,7 @@ tour:
     echo "     src/rust/provers/         - 30 prover backend implementations"
     echo "     src/rust/verification/    - Trust pipeline (portfolio, certificates, axioms)"
     echo "     src/rust/integrity/       - Solver binary integrity (SHAKE3-512, BLAKE3)"
-    echo "     src/rust/executor/        - Sandboxed execution (Podman, bubblewrap)"
+    echo "     src/rust/provers/sandbox.rs - Sandboxed execution (bubblewrap, when asked for)"
     echo "     src/rust/exchange/        - Cross-prover proof exchange"
     echo "     src/rust/agent/           - Agentic proof search (actor model)"
     echo ""

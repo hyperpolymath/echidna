@@ -14,7 +14,6 @@
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -51,7 +50,9 @@ impl ProverBackend for OpenSmtBackend {
     async fn version(&self) -> Result<String> {
         let output = run_without_input(
             "OpenSMT",
-            Command::new(&self.config.executable).arg("--version"),
+            self.config
+                .command(&self.config.executable)
+                .arg("--version"),
             self.config.timeout.clamp(1, 30),
         )
         .await?;
@@ -90,7 +91,7 @@ impl ProverBackend for OpenSmtBackend {
         let source = verdict::required_source("OpenSMT", state, "opensmt_source")?;
         tptp_output::check_source(
             "OpenSMT",
-            &mut Command::new(&self.config.executable),
+            &mut self.config.command(&self.config.executable),
             source,
             ".smt2",
             self.config.timeout + 5,

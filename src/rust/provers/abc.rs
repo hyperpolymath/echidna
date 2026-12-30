@@ -31,7 +31,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -208,21 +207,19 @@ impl AbcBackend {
     }
 
     /// Run an ABC command script and read its verdict.
-    async fn run_script(&self, script: &str) -> Result<bool> {
+    async fn run_script(&self, script: &str, design: Option<&std::path::Path>) -> Result<bool> {
         let tmp_dir =
             tempfile::tempdir().context("Failed to create temporary directory for ABC")?;
         let tmp_file = tmp_dir.path().join("verify.abc");
         tokio::fs::write(&tmp_file, script)
             .await
             .context("Failed to write temporary ABC script file")?;
-        let output = run_without_input(
-            "ABC",
-            Command::new(&self.config.executable)
-                .arg("-f")
-                .arg(&tmp_file),
-            self.config.timeout,
-        )
-        .await?;
+        let mut command = self.config.command(&self.config.executable);
+        command.arg("-f").arg(&tmp_file);
+        if let Some(design) = design {
+            command.input_names(design);
+        }
+        let output = run_without_input("ABC", &mut command, self.config.timeout).await?;
         let proved = self.parse_result(&verdict::combined(&output))?;
         if proved {
             verdict::require_success("ABC", &output)?;
@@ -231,7 +228,12 @@ impl AbcBackend {
     }
 
     /// Read one design and check its outputs with `verify_cmd`.
-    async fn run_design(&self, read_cmd: &str, verify_cmd: &str) -> Result<bool> {
+    async fn run_design(
+        &self,
+        read_cmd: &str,
+        design: &std::path::Path,
+        verify_cmd: &str,
+    ) -> Result<bool> {
         // On a single design these compare it with its own source file, so
         // they answer "equivalent" even when an output is asserted.
         if matches!(verify_cmd, "cec" | "dsec") {
@@ -240,9 +242,10 @@ impl AbcBackend {
             ));
         }
         // The engines work on an AIG, which `strash` builds.
-        self.run_script(&format!(
-            "{read_cmd}\nstrash\n{verify_cmd}\nprint_status\nquit\n"
-        ))
+        self.run_script(
+            &format!("{read_cmd}\nstrash\n{verify_cmd}\nprint_status\nquit\n"),
+            Some(design),
+        )
         .await
     }
 
@@ -606,7 +609,7 @@ impl ProverBackend for AbcBackend {
                 Some("v") => format!("read_verilog {}", path),
                 _ => format!("read {}", path),
             };
-            return self.run_design(&read_cmd, &verify_cmd).await;
+            return self.run_design(&read_cmd, p, &verify_cmd).await;
         }
 
         // Without the source there is only a list of goal names, and the
@@ -630,6 +633,7 @@ impl ProverBackend for AbcBackend {
             return self
                 .run_design(
                     &format!("{read_cmd} {}", design_file.display()),
+                    &design_file,
                     &verify_cmd,
                 )
                 .await;
@@ -645,8 +649,11 @@ impl ProverBackend for AbcBackend {
                 "ABC: a script that uses `echo`, `source` or `!` can print its own verdict"
             ));
         }
-        self.run_script(&format!("{source}\n{verify_cmd}\nprint_status\nquit\n"))
-            .await
+        self.run_script(
+            &format!("{source}\n{verify_cmd}\nprint_status\nquit\n"),
+            None,
+        )
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {

@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 pub struct MinlogBackend {
     config: ProverConfig,
 }
@@ -132,7 +131,7 @@ impl ProverBackend for MinlogBackend {
         }
         // Minlog is a read-eval-print loop: feed it the text, so that it ends at
         // the end of the input instead of waiting for more after a file.
-        let mut command = Command::new(&self.config.executable);
+        let mut command = self.config.command(&self.config.executable);
         if let Some(dir) = state
             .metadata
             .get("source_path")

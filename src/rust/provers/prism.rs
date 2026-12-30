@@ -24,7 +24,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -147,7 +146,7 @@ impl PrismBackend {
     async fn run_prism(&self, files: &[&Path]) -> Result<bool> {
         let output = run_without_input(
             "PRISM",
-            Command::new(&self.config.executable).args(files),
+            self.config.command(&self.config.executable).args(files),
             self.config.timeout,
         )
         .await?;

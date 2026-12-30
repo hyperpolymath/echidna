@@ -17,8 +17,6 @@ use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResul
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 pub struct NitpickBackend {
     config: ProverConfig,
@@ -61,7 +59,9 @@ impl ProverBackend for NitpickBackend {
         ProverKind::Nitpick
     }
     async fn version(&self) -> Result<String> {
-        match Command::new(self.binary())
+        match self
+            .config
+            .command(self.binary())
             .arg("version")
             .output_within(version_limit(self.config.timeout))
             .await
@@ -116,13 +116,8 @@ impl ProverBackend for NitpickBackend {
         tokio::fs::write(&input, src.as_bytes())
             .await
             .context("Nitpick: writing")?;
-        let mut cmd = Command::new(self.binary());
-        cmd.arg("process")
-            .arg("-e")
-            .arg("nitpick")
-            .arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut cmd = self.config.command(self.binary());
+        cmd.arg("process").arg("-e").arg("nitpick").arg(&input);
         for a in &self.config.args {
             cmd.arg(a);
         }

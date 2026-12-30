@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 pub struct MiniZincBackend {
     config: ProverConfig,
 }
@@ -87,7 +86,8 @@ impl ProverBackend for MiniZincBackend {
         let (path, _guard) = verdict::source_file("MiniZinc", state, "minizinc_source", ".mzn")?;
         verdict::check_file(
             "MiniZinc",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg("--solver")
                 .arg("gecode")
                 .arg(path),

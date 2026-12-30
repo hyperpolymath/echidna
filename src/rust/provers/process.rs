@@ -9,14 +9,16 @@
 //!
 //! On Unix a prover leads a process group of its own and the whole group is
 //! killed, so the prover behind a wrapper script that does not `exec` it goes
-//! too. Not reached: a process that moves itself to another group or session,
-//! and a helper that closed its output and outlives a prover that ended by
-//! itself. Elsewhere only the direct child is killed.
+//! too. Not reached, unless the prover runs in a [`sandbox`](super::sandbox): a
+//! process that moves itself to another group or session, and a helper that
+//! closed its output and outlives a prover that ended by itself. Elsewhere only
+//! the direct child is killed.
 //!
 //! A terminal's Ctrl-C reaches only the foreground group, which a prover is
 //! not in. A program that runs provers should therefore start
 //! [`stop_provers_on_signal`].
 
+use super::sandbox::Command;
 use super::ProverConfig;
 use anyhow::{anyhow, Context, Result};
 use std::io::{Error, ErrorKind};
@@ -24,7 +26,7 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 
 /// The most a prover may write to each of its output streams. A run that
 /// writes more is killed and fails: a verdict read from part of an answer
@@ -102,9 +104,15 @@ fn is_ignored(signal: i32) -> bool {
 }
 
 impl KillGroup {
-    /// Start `command` as the leader of its own group. Drop the guard before
-    /// the child: dropping the child may reap it.
-    pub(crate) fn spawn(command: &mut Command) -> std::io::Result<(Child, Self)> {
+    /// Start `command`, with standard input, output and error as given, as the
+    /// leader of its own group. Drop the guard before the child: dropping the
+    /// child may reap it.
+    pub(crate) fn spawn(
+        command: &Command,
+        [stdin, stdout, stderr]: [Stdio; 3],
+    ) -> std::io::Result<(Child, Self)> {
+        let mut command = command.build()?;
+        command.stdin(stdin).stdout(stdout).stderr(stderr);
         command.kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
@@ -150,20 +158,17 @@ impl Drop for KillGroup {
 /// its group, after `limit` ([`ErrorKind::TimedOut`]), after `most` bytes on
 /// one output stream, and when this future is dropped.
 async fn run_group(
-    command: &mut Command,
+    command: &Command,
     input: Option<&str>,
     limit: Duration,
     most: u64,
 ) -> std::io::Result<Output> {
-    command
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let (mut child, group) = KillGroup::spawn(command)?;
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let (mut child, group) = KillGroup::spawn(command, [stdin, Stdio::piped(), Stdio::piped()])?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let feed = async {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
@@ -191,7 +196,10 @@ async fn run_group(
         ))
     })?;
     group.disarm();
-    Ok(output)
+    match command.sandbox_failure(&output) {
+        Some(error) => Err(error),
+        None => Ok(output),
+    }
 }
 
 async fn read_at_most(
@@ -275,11 +283,8 @@ pub(crate) struct Session {
 impl Session {
     pub(crate) fn start(command: &mut Command) -> std::io::Result<Self> {
         // Nobody reads standard error: a pipe would fill up and block.
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let (mut child, group) = KillGroup::spawn(command)?;
+        let streams = [Stdio::piped(), Stdio::piped(), Stdio::null()];
+        let (mut child, group) = KillGroup::spawn(command, streams)?;
         let missing = || Error::other("has no standard streams");
         Ok(Self {
             stdin: child.stdin.take().ok_or_else(missing)?,
@@ -383,7 +388,8 @@ pub(crate) async fn version_matching(
 
 async fn version_output(config: &ProverConfig, args: &[&str]) -> Result<Output> {
     let program = &config.executable;
-    Command::new(program)
+    config
+        .command(program)
         .args(args)
         .output_within(version_limit(config.timeout))
         .await
@@ -401,10 +407,11 @@ fn first_line(preferred: &[u8], other: &[u8]) -> String {
 
 /// The version `program` prints, or `name@unavailable` when it fails and
 /// `name@not-installed` when it cannot be run.
-pub(crate) async fn version_or_note(program: &Path, name: &str, timeout_secs: u64) -> String {
-    match Command::new(program)
+pub(crate) async fn version_or_note(program: &Path, name: &str, config: &ProverConfig) -> String {
+    match config
+        .command(program)
         .arg("--version")
-        .output_within(version_limit(timeout_secs))
+        .output_within(version_limit(config.timeout))
         .await
     {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -445,6 +452,10 @@ mod tests {
     use crate::core::{Goal, ProofState, Term};
     use crate::provers::{ProverFactory, ProverKind};
     use std::time::Instant;
+
+    fn plain(program: impl AsRef<std::ffi::OsStr>) -> Command {
+        ProverConfig::default().command(program)
+    }
 
     /// A script whose `body` runs with the paths of its own files in `$0`.
     fn script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
@@ -488,14 +499,11 @@ mod tests {
         let started = Instant::now();
         // More than a pipe holds, so that the write blocks too.
         let input = "x".repeat(1 << 20);
-        let error = run("P", &mut Command::new(&executable), &input, 1)
+        let error = run("P", &mut plain(&executable), &input, 1)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("timed out"), "{error}");
-        let error = Command::new(&executable)
-            .output_within(1)
-            .await
-            .unwrap_err();
+        let error = plain(&executable).output_within(1).await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(10));
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -507,7 +515,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let executable = hanging(dir.path());
         let program = executable.clone();
-        let started = tokio::spawn(async move { Command::new(program).output_within(60).await });
+        let started = tokio::spawn(async move { plain(program).output_within(60).await });
         for _ in 0..500 {
             if survivors(&executable).len() == 2 {
                 break;
@@ -532,12 +540,12 @@ mod tests {
         );
         let limit = Duration::from_secs(20);
         for stream in ["1", "2"] {
-            let mut command = Command::new(&executable);
+            let mut command = plain(&executable);
             let output = run_group(command.args(["5000", stream]), None, limit, 5000)
                 .await
                 .unwrap();
             assert_eq!(output.stdout.len() + output.stderr.len(), 5000);
-            let mut command = Command::new(&executable);
+            let mut command = plain(&executable);
             let error = run_group(command.args(["5001", stream]), None, limit, 5000)
                 .await
                 .unwrap_err();
@@ -556,7 +564,7 @@ mod tests {
         );
         let slot = tokio::sync::Mutex::new(None);
         let say = |command: &'static str, limit| {
-            let start = || Session::start(&mut Command::new(&executable));
+            let start = || Session::start(&mut plain(&executable));
             ask("P", &slot, start, command, limit, |_| true)
         };
         assert_eq!(say("a", 10).await.unwrap(), "to a\n");
@@ -648,7 +656,9 @@ mod tests {
     }
 
     /// Guards the rule for code to come: only this module starts a process, so
-    /// every run has its limits and its group is killed.
+    /// every run has its limits and its group is killed, and only
+    /// `ProverConfig::command` makes one, so none leaves the sandbox out. The
+    /// sandbox itself starts one process: the question whether it works.
     #[test]
     fn every_backend_uses_a_limited_run() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/rust/provers");
@@ -656,14 +666,14 @@ mod tests {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if ["process.rs", "test_fixture.rs"].contains(&&*name) {
+            if ["process.rs", "sandbox.rs", "test_fixture.rs"].contains(&&*name) {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
             let code = text.split("\n#[cfg(test)]").next().unwrap();
             let code = code.split("\n#[cfg(all(test").next().unwrap();
             let squeezed: String = code.split_whitespace().collect();
-            for start in [".output()", ".spawn()", ".status()"] {
+            for start in [".output()", ".spawn()", ".status()", "process::Command"] {
                 if squeezed.contains(start) {
                     faults.push(format!("{name}: {start}"));
                 }

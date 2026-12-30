@@ -21,7 +21,6 @@ use super::process::{run_without_input, version_limit, OutputWithin};
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::{verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
@@ -148,7 +147,8 @@ impl SpinBackend {
         let model = std::path::absolute(model).context("SPIN: model path")?;
         let output = run_without_input(
             "SPIN",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg("-run")
                 .arg(&model)
                 .current_dir(work_dir.path()),
@@ -232,7 +232,9 @@ impl ProverBackend for SpinBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("-V")
             .output_within(version_limit(self.config.timeout))
             .await

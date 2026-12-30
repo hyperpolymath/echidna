@@ -612,7 +612,7 @@ impl ProverDispatcher {
             ProofSource::Content(content),
             obligation_class,
             integrity,
-            self.base_config(),
+            self.prover_config(),
         )
         .await
     }
@@ -624,7 +624,7 @@ impl ProverDispatcher {
 
     /// The prover configuration the dispatcher uses when the caller gives
     /// none: defaults, with the dispatch timeout.
-    fn base_config(&self) -> ProverConfig {
+    pub fn prover_config(&self) -> ProverConfig {
         ProverConfig {
             timeout: self.config.timeout,
             ..Default::default()
@@ -1027,7 +1027,7 @@ impl ProverDispatcher {
                 ProofSource::Content(content),
                 None,
                 primary_integrity,
-                self.base_config(),
+                self.prover_config(),
             )
             .await?;
 
@@ -1108,7 +1108,7 @@ impl ProverDispatcher {
                     ProofSource::Content(content),
                     None,
                     integrity,
-                    self.base_config(),
+                    self.prover_config(),
                 )
                 .await;
             match run {

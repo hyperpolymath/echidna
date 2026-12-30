@@ -77,8 +77,9 @@ pub(crate) enum Commands {
         #[arg(long)]
         project_root: Option<PathBuf>,
 
-        /// Sandbox mode for prover invocation (safe-learning b).
-        /// One of: none (default), bwrap, podman.
+        /// How the prover is confined: `bwrap` (bubblewrap: no network, its
+        /// own files only) or `none`. `ECHIDNA_SANDBOX=bwrap` confines every
+        /// prover, whatever is given here.
         #[arg(long, default_value = "none")]
         sandbox: String,
 

@@ -130,8 +130,6 @@ impl MetamathBackend {
 
     /// Run `verify proof *` over the database at `path`.
     async fn verify_database(&self, path: &std::path::Path) -> Result<bool> {
-        use tokio::process::Command;
-
         let name = path.display().to_string();
         if name.contains(['"', '\n', '\r']) {
             return Err(anyhow!(
@@ -140,8 +138,12 @@ impl MetamathBackend {
         }
         let output = super::process::run(
             "Metamath",
-            &mut Command::new(&self.config.executable),
-            &format!("read \"{name}\"\nverify proof *\nexit\n"),
+            self.config
+                .command(&self.config.executable)
+                .input_names(path),
+            // Without the first line metamath waits for a key after a screenful,
+            // so a database with a few errors ran into the time limit.
+            &format!("set scroll continuous\nread \"{name}\"\nverify proof *\nexit\n"),
             self.config.timeout,
         )
         .await?;

@@ -19,7 +19,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 pub struct LiquidHaskellBackend {
     config: ProverConfig,
@@ -105,7 +104,7 @@ impl LiquidHaskellBackend {
     async fn run_file(&self, path: &std::path::Path) -> Result<bool> {
         verdict::check_file(
             "Liquid Haskell",
-            Command::new(&self.config.executable).arg(path),
+            self.config.command(&self.config.executable).arg(path),
             self.config.timeout + 30,
             |out| self.parse_result(out),
         )

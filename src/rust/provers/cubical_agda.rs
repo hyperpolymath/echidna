@@ -16,8 +16,6 @@ use super::process::OutputWithin;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
@@ -99,12 +97,12 @@ impl ProverBackend for CubicalAgdaBackend {
             tokio::fs::create_dir_all(parent).await?;
         }
         tokio::fs::write(&input, source).await?;
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .current_dir(dir.path())
             .arg("--cubical")
             .arg(&file)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .output_within(self.config.timeout)
             .await
             .context("Failed to run Cubical Agda")?;

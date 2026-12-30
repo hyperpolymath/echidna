@@ -12,13 +12,12 @@
 //! - QF_BV: Bitvectors
 //! - Arrays, datatypes, quantifiers, etc.
 
+use super::sandbox::Command;
 use anyhow::{anyhow, bail, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::outcome::{classify_anyhow_error, ProverOutcome};
 use super::smt_verdict::{conjoin, script_verdict, solver_error, ScriptVerdict};
@@ -39,14 +38,9 @@ impl Z3Backend {
 
     /// Z3 reading an SMT-LIB script from standard input
     fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.config.executable);
+        let mut cmd = self.config.command(&self.config.executable);
         cmd.arg("-in") // Read from stdin
-            .arg("-smt2") // SMT-LIB 2.0 format
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // A run abandoned at the time limit must not keep a core busy.
-            .kill_on_drop(true);
+            .arg("-smt2"); // SMT-LIB 2.0 format
 
         // Add custom arguments
         for arg in &self.config.args {

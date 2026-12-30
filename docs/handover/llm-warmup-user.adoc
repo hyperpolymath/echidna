@@ -82,9 +82,9 @@ Every proof goes through:
 
 === Sandboxed execution
 
-Provers run in sandboxes: - *Podman* — Full container isolation -
-*bubblewrap* — Lightweight namespace isolation - *none* — Direct
-execution (trusted provers only)
+With `+--sandbox bwrap+` or `+ECHIDNA_SANDBOX=bwrap+` a prover runs under
+bubblewrap, without a network and with its own files only. Without either it
+runs with the rights of echidna itself.
 
 === API endpoints
 

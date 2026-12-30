@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 pub struct ImandraBackend {
@@ -124,7 +123,7 @@ impl ProverBackend for ImandraBackend {
             let source = super::bounded_read_proof_file(path).await?;
             let output = run_without_input(
                 "Imandra",
-                Command::new(&self.config.executable).arg(path),
+                self.config.command(&self.config.executable).arg(path),
                 self.config.timeout + 5,
             )
             .await?;
@@ -139,7 +138,7 @@ impl ProverBackend for ImandraBackend {
         };
         let output = super::process::run(
             "Imandra",
-            &mut Command::new(&self.config.executable),
+            &mut self.config.command(&self.config.executable),
             &input,
             self.config.timeout + 5,
         )

@@ -169,9 +169,10 @@ dispatch pipeline — Tier-1 core through Tier-3 niche. The live
 membership list is `+ProverKind::all()+` in `+src/rust/provers/mod.rs+`;
 the human-readable mirror is
 link:docs/PROVER_COUNT.adoc[`+docs/PROVER_COUNT.adoc+`].
-* *Trust-hardening pipeline*: solver integrity, certificate checking,
-axiom tracking, sandboxing, mutation testing, Pareto ranking, Bayesian
-confidence — wired in `+src/rust/dispatch.rs+`.
+* *Trust-hardening pipeline*: solver integrity, axiom tracking and trust levels
+in `+src/rust/dispatch.rs+`; the sandbox for provers, used when asked for, in
+`+src/rust/provers/sandbox.rs+`; and the modules for certificates, mutation,
+Pareto ranking and statistics, which the dispatcher does not use yet.
 * *Build system*: Justfile, CI/CD workflows under `+.github/workflows/+`
 * *Containers*: `+Containerfile+`,
 `+.containerization/Containerfile.wave3+`, Podman configurations

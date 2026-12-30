@@ -6,7 +6,6 @@ use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 pub struct GLPKBackend {
     config: ProverConfig,
 }
@@ -105,7 +104,10 @@ impl ProverBackend for GLPKBackend {
         let (path, _guard) = verdict::source_file("GLPK", state, "glpk_source", ".lp")?;
         verdict::check_file(
             "GLPK",
-            Command::new(&self.config.executable).arg("--lp").arg(path),
+            self.config
+                .command(&self.config.executable)
+                .arg("--lp")
+                .arg(path),
             self.config.timeout + 5,
             |out| self.parse_result(out),
         )

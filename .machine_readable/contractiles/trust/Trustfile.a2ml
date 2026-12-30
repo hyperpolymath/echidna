@@ -134,10 +134,10 @@ file PRs against non-main branches.
 ## Sandbox
 
 ### T040-solver-execution-sandboxed
-- description: src/rust/executor uses Podman or bubblewrap (no bare-process exec)
-- run: grep -qE 'podman|bubblewrap|bwrap' src/rust/executor/*.rs
+- description: every backend starts its prover through provers::sandbox, and the sandbox holds a hostile one
+- run: cargo test --locked --lib every_backend_uses_a_limited_run && ECHIDNA_REQUIRE_SANDBOX=1 cargo test --locked --test sandbox_test
 - severity: critical
-- recovery: dispatcher must refuse to run any backend that bypasses executor; revert
+- recovery: dispatcher must refuse to run any backend that bypasses provers::sandbox; revert
 
 ### T041-blake3-binary-integrity
 - description: src/rust/integrity uses BLAKE3 + SHAKE3-512 for prover binary verification

@@ -29,7 +29,6 @@ use super::process::{check_text, version_or_note};
 use anyhow::{Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
@@ -80,7 +79,7 @@ impl ProverBackend for AbellaBackend {
     }
 
     async fn version(&self) -> Result<String> {
-        Ok(version_or_note(&self.binary(), "abella", self.config.timeout).await)
+        Ok(version_or_note(&self.binary(), "abella", &self.config).await)
     }
 
     async fn parse_file(&self, path: PathBuf) -> Result<ProofState> {
@@ -120,7 +119,7 @@ impl ProverBackend for AbellaBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = super::verdict::required_source("Abella", state, "abella_source")?;
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         let out = check_text("Abella", &mut cmd, "check.thm", source, &self.config).await?;
         Ok(out.status.success() && proof_completed(&super::verdict::combined(&out)))
     }

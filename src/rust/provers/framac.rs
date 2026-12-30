@@ -24,7 +24,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -459,7 +458,8 @@ impl FramaCBackend {
     ) -> Result<bool> {
         let output = run_without_input(
             "Frama-C",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .arg("-wp")
                 .arg("-wp-prover")
                 .arg(wp_prover)

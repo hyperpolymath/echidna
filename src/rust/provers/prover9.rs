@@ -16,7 +16,6 @@ use super::process::{version_limit, OutputWithin};
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use tokio::process::Command;
 
 use super::{tptp_output, verdict, ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult};
@@ -90,7 +89,9 @@ impl ProverBackend for Prover9Backend {
 
     async fn version(&self) -> Result<String> {
         // Prover9 does not have a standard --version flag; extract from help
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("--help")
             .output_within(version_limit(self.config.timeout))
             .await;
@@ -129,7 +130,7 @@ impl ProverBackend for Prover9Backend {
         one_goal(source)?;
         tptp_output::check_source(
             "Prover9",
-            Command::new(&self.config.executable).arg("-f"),
+            self.config.command(&self.config.executable).arg("-f"),
             source,
             ".p9",
             self.config.timeout + 5,

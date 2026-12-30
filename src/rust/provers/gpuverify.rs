@@ -23,7 +23,6 @@
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -131,7 +130,7 @@ impl GpuVerifyBackend {
 
     /// Run GPUVerify on a kernel file and read the verdict.
     async fn run_kernel(&self, kernel: &Path) -> Result<bool> {
-        let mut cmd = Command::new(self.binary());
+        let mut cmd = self.config.command(self.binary());
         cmd.arg(kernel).args(&self.config.args);
         let out = run_without_input("GPUVerify", &mut cmd, self.config.timeout + 10).await?;
         let proved = self.parse_output(
@@ -155,7 +154,7 @@ impl ProverBackend for GpuVerifyBackend {
         // Version discovery is a short availability probe, not a proof run.
         let output = run_without_input(
             "GPUVerify: --version",
-            Command::new(self.binary()).arg("--version"),
+            self.config.command(self.binary()).arg("--version"),
             self.config.timeout.min(10),
         )
         .await?;

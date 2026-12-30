@@ -17,8 +17,6 @@ use anyhow::Context;
 use anyhow::Result;
 use async_trait::async_trait;
 use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::process::Command;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{ProofState, Tactic, TacticResult, Term};
@@ -101,11 +99,11 @@ impl ProverBackend for RocqBackend {
         tokio::fs::write(&input, source)
             .await
             .context("Rocq: writing input")?;
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg("compile")
             .arg(&input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .output_within(self.config.timeout)
             .await
             .context("Failed to run Rocq")?;
@@ -199,10 +197,10 @@ impl ProverBackend for RocqBackend {
             return Ok(vec![]);
         }
 
-        let output = Command::new(&self.config.executable)
+        let output = self
+            .config
+            .command(&self.config.executable)
             .arg(temp_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .output_within(self.config.timeout)
             .await;
 

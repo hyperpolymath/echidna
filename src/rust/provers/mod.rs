@@ -104,6 +104,7 @@ pub mod pvs;
 pub mod qepcad;
 pub mod redlog;
 pub mod rocq;
+pub mod sandbox;
 pub mod satallax;
 pub mod scip;
 pub mod seahorn;
@@ -167,28 +168,30 @@ pub struct ProverConfig {
     /// and HOL-Light already use it differently.
     pub project_root: Option<PathBuf>,
 
-    /// Sandbox mode for prover invocation (safe-learning b, 2026-04-26).
-    ///
-    /// `None` (the default) runs the prover as a plain subprocess, with the
-    /// rights of echidna itself. `Bwrap` and `Podman` are refused by
-    /// `ProverFactory::create`: `crate::executor::sandbox` can isolate a
-    /// process, but no backend uses it.
+    /// Whether the prover is confined (see [`sandbox`]). `ProverFactory::create`
+    /// refuses a mode that this machine does not offer.
     pub sandbox: SandboxMode,
 }
 
-/// Sandbox mode for prover invocation.
-///
-/// Stays a separate enum from `executor::sandbox::SandboxKind` so the
-/// CLI surface is stable across executor refactors.
+/// How a prover is confined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SandboxMode {
-    /// No sandbox — direct subprocess. Backwards-compatible default.
+    /// Not at all: it runs with the rights of echidna itself.
     #[default]
     None,
-    /// Bubblewrap namespace isolation. Not implemented, so refused.
+    /// By bubblewrap, in namespaces of its own.
     Bwrap,
-    /// Podman container isolation. Not implemented, so refused.
-    Podman,
+}
+
+impl SandboxMode {
+    /// This mode, or the one [`sandbox::SANDBOX_VARIABLE`] forces.
+    fn or_forced(self) -> Self {
+        match std::env::var(sandbox::SANDBOX_VARIABLE) {
+            Err(std::env::VarError::NotPresent) => self,
+            Ok(value) if matches!(value.as_str(), "" | "none" | "off") => self,
+            _ => Self::Bwrap,
+        }
+    }
 }
 
 impl std::str::FromStr for SandboxMode {
@@ -197,11 +200,17 @@ impl std::str::FromStr for SandboxMode {
         match s.to_ascii_lowercase().as_str() {
             "none" | "off" | "" => Ok(SandboxMode::None),
             "bwrap" | "bubblewrap" => Ok(SandboxMode::Bwrap),
-            "podman" | "container" => Ok(SandboxMode::Podman),
             other => Err(format!(
-                "unknown sandbox mode: {other} (expected one of: none, bwrap, podman)"
+                "unknown sandbox mode: {other} (expected one of: none, bwrap)"
             )),
         }
+    }
+}
+
+impl ProverConfig {
+    /// The command that runs `program` as this configuration says.
+    pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> sandbox::Command {
+        sandbox::Command::new(program, self)
     }
 }
 
@@ -410,15 +419,8 @@ impl ProverFactory {
         kind: ProverKind,
         config: ProverConfig,
     ) -> anyhow::Result<Box<dyn ProverBackend>> {
-        // No backend starts its prover through the executor yet. Running it
-        // unconfined for a caller who asked for a sandbox would be worse than
-        // not running it.
-        anyhow::ensure!(
-            config.sandbox == SandboxMode::None,
-            "sandbox mode {:?} is not implemented: {kind:?} would run without isolation, \
-             so it was not started",
-            config.sandbox
-        );
+        sandbox::require(config.sandbox)
+            .map_err(|e| anyhow::anyhow!("{kind:?} was not started, because {e}"))?;
 
         // Fill in default executable if not specified
         let config = if config.executable.as_os_str().is_empty() {

@@ -23,7 +23,6 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
 
 use super::process::run_without_input;
 
@@ -138,7 +137,8 @@ impl AlloyBackend {
         let solutions = tempfile::tempdir().context("Alloy: output directory")?;
         let output = run_without_input(
             "Alloy",
-            Command::new(&self.config.executable)
+            self.config
+                .command(&self.config.executable)
                 .args(["exec", "-f", "-o"])
                 .arg(solutions.path())
                 .arg(model),

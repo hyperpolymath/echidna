@@ -8,6 +8,28 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Added — a sandbox for provers, 2026-12-29
+
+* `+--sandbox bwrap+` runs a prover under bubblewrap. It reaches no network, sees
+no other process, and finds no file but the system's programs, its own installation
+and what its command names. All of that is read-only, except directories below the
+temporary directory. Environment variables that provers do not use are withheld. A prover
+that is abandoned goes with everything it started, also a helper in a session of
+its own. `+ECHIDNA_SANDBOX=bwrap+` confines every prover of a process, for servers.
+Where no sandbox can be made, the prover is not started.
+* Every backend starts its prover with one type, `+provers::sandbox::Command+`. The
+runner accepts no other, so a backend cannot start one unconfined.
+* `+--sandbox podman+` is gone: a container goes on when the client that started it
+is killed. The unused module `+executor+` is removed.
+* Checking a Coq or an Idris 2 file no longer leaves `+.vo+`, `+.glob+` or `+build+`
+beside it.
+
+==== Fixed — Metamath waited for a key
+
+* Metamath stops for "Press <return> for more" after a screenful, so a database
+with a few errors ran into the time limit instead of being refused. The backend
+turns that off.
+
 ==== Fixed — proof files that stopped the program, 2026-12-29
 
 * A term nested some thousand levels deep, or a chain such as `+a + a + a …+` of

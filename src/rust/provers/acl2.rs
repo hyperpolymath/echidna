@@ -16,13 +16,14 @@
 //! - Executable specifications
 
 use super::process::{version_limit, KillGroup, OutputWithin};
+use super::sandbox::Command;
 use anyhow::{anyhow, Context as AnyhowContext, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::Mutex;
 
 use crate::core::{Context, Definition, Goal, ProofState, Tactic, TacticResult, Term, Theorem};
@@ -348,17 +349,15 @@ impl ACL2Backend {
             self.config.executable.to_str().unwrap_or("acl2")
         };
 
-        let mut cmd = Command::new(exe);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        let mut cmd = self.config.command(exe);
 
         for arg in &self.config.args {
             cmd.arg(arg);
         }
 
         let (process, group) =
-            KillGroup::spawn(&mut cmd).context("Failed to start ACL2 process")?;
+            KillGroup::spawn(&cmd, [Stdio::piped(), Stdio::piped(), Stdio::piped()])
+                .context("Failed to start ACL2 process")?;
 
         Ok(ACL2Session {
             _group: group,
@@ -1293,6 +1292,7 @@ pub(super) async fn run_acl2_events(
         .context("Failed to write temp file")?;
     let token = crate::ids::temp_token();
     let driver = acl2_driver(&input.display().to_string(), &token);
+    command.input_names(dir.path());
 
     let output = super::process::run(prover, &mut command, &driver, limit_secs).await?;
     verdict::require_success(prover, &output)?;
@@ -1333,17 +1333,19 @@ impl ProverBackend for ACL2Backend {
 
     async fn version(&self) -> Result<String> {
         // ACL2 outputs version on startup
-        let output = Command::new(
-            self.config
-                .executable
-                .to_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("acl2"),
-        )
-        .arg("--help")
-        .output_within(version_limit(self.config.timeout))
-        .await
-        .context("Failed to get ACL2 version")?;
+        let output = self
+            .config
+            .command(
+                self.config
+                    .executable
+                    .to_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("acl2"),
+            )
+            .arg("--help")
+            .output_within(version_limit(self.config.timeout))
+            .await
+            .context("Failed to get ACL2 version")?;
 
         let version_str = String::from_utf8_lossy(&output.stdout);
         // Parse version from output
@@ -1495,7 +1497,7 @@ impl ProverBackend for ACL2Backend {
         };
         match run_acl2_events(
             "ACL2",
-            Command::new(executable),
+            self.config.command(executable),
             &events,
             self.config.timeout,
         )
@@ -1536,7 +1538,13 @@ impl ProverBackend for ACL2Backend {
         } else {
             self.goal_events(state).await?
         };
-        run_acl2_events("ACL2", Command::new(exec), &source, self.config.timeout).await
+        run_acl2_events(
+            "ACL2",
+            self.config.command(exec),
+            &source,
+            self.config.timeout,
+        )
+        .await
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
@@ -1831,7 +1839,13 @@ mod tests {
             "(set-ld-error-action :continue state) (defthm bad (equal x y))",
             "(SET-LD-SKIP-PROOFSP t state) (defthm bad (equal x y))",
         ] {
-            let result = run_acl2_events("ACL2", Command::new("/nonexistent"), source, 10).await;
+            let result = run_acl2_events(
+                "ACL2",
+                ProverConfig::default().command("/nonexistent"),
+                source,
+                10,
+            )
+            .await;
             let error = result.unwrap_err().to_string();
             assert!(!error.contains("Failed to spawn"), "{source}: {error}");
         }
@@ -1851,7 +1865,8 @@ mod tests {
             (format!("(encapsulate () {bad})"), false),
             (format!("{good}(defthm"), false),
         ] {
-            let got = run_acl2_events("ACL2", Command::new("acl2"), &source, 60).await;
+            let got =
+                run_acl2_events("ACL2", ProverConfig::default().command("acl2"), &source, 60).await;
             assert_eq!(got.unwrap(), proved, "{source}");
         }
         let backend = ACL2Backend::new(ProverConfig {
