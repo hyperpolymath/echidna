@@ -839,7 +839,7 @@ impl HOL4Parser {
         let body = if self.try_consume(".") {
             self.parse_term()?
         } else {
-            self.parse_quantified(quantifier.clone())?
+            nested(|| self.parse_quantified(quantifier.clone()))?
         };
 
         Ok(HOL4Term::Quant {
@@ -855,7 +855,7 @@ impl HOL4Parser {
         let body = if self.try_consume(".") {
             self.parse_term()?
         } else {
-            self.parse_lambda()?
+            nested(|| self.parse_lambda())?
         };
 
         Ok(HOL4Term::Abs {
@@ -2727,6 +2727,22 @@ mod tests {
             assert_eq!(names, ["a", "b"], "{statement}");
         }
         Ok(())
+    }
+
+    /// Each variable of a binder is a level of the tree, so the limit counts it.
+    #[test]
+    fn a_binder_with_too_many_variables_is_refused() {
+        for binder in ["!", "?", "\\"] {
+            let read = |variables: usize| {
+                let text = format!("{binder}{}. x", "x ".repeat(variables));
+                HOL4Parser::new(&text).parse_term()
+            };
+            read(100).unwrap();
+            for variables in [crate::nesting::MAX_NESTING, 100_000] {
+                let error = read(variables).unwrap_err().to_string();
+                assert!(error.contains("levels deep"), "{binder}: {error}");
+            }
+        }
     }
 
     #[test]
