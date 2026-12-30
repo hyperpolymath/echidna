@@ -480,21 +480,17 @@ grep -c planned .proven/coverage.tsv   # 24
 
 ==== C9. The dispatcher leaves out steps that the documents promised
 
-Since 2026-12-29 a prover can be confined (`+provers::sandbox+`), but only when
-`+--sandbox bwrap+` or `+ECHIDNA_SANDBOX+` asks for it, and the result does not say
-whether it was. Ruling D-D (ULTRAPLAN) makes the sandbox the default. The
-production image holds bubblewrap, and `+scripts/ci/check-image-sandbox.sh+` shows
-that Z3 and Lean work in it, when the container is started with `+--security-opt
-'unmask=/proc/*'+`. The images in `+.containerization/+` do not hold it yet. The coprocessors and
-`+drat-trim+` start their programs without it. The dispatcher checks no
+Since 2026-12-30 provers are confined by default (`+provers::sandbox+`), as ruling
+D-D (ULTRAPLAN) says, and the result notes an opt-out. The coprocessors and
+`+drat-trim+` still start their programs without it. A directory below the
+temporary directory is shown writable, because echidna works there, so a prover can
+change a proof that lies there. The dispatcher checks no
 certificate (`+has_certificate+` is always false) and does not use the mutation,
 Pareto or statistics modules. Trustfile contracts T032 to T034 said it does; they
 were withdrawn on 2026-12-29 until it is so.
 
-To close it, put bubblewrap in the other images, make the sandbox the
-default and record an opt-out in the result, start the coprocessors through
-`+provers::sandbox::Command+`, and wire in the other steps, each
-with its contract.
+To close it, show only the directories writable that echidna made, start the coprocessors and `+drat-trim+` through
+`+provers::sandbox::Command+`, and wire in the other steps, each with its contract.
 
 ==== C10. The translators between SMT-LIB and TPTP change the meaning of a formula
 

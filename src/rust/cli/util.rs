@@ -71,6 +71,9 @@ pub(crate) fn report_dispatch(
         formatter.error(&format!("✗ {failed}: {}", result.message))?;
     }
     formatter.info(&format!("Trust: {}", result.trust_level))?;
+    if result.sandbox == Some(echidna::provers::SandboxMode::None) {
+        formatter.info("Sandbox: none, the prover ran with your rights")?;
+    }
     formatter.info(&result.message)?;
     Ok(result.verified)
 }
@@ -86,7 +89,7 @@ pub(crate) fn dispatch_config(
     executable: Option<PathBuf>,
     library: Vec<PathBuf>,
     project_root: Option<PathBuf>,
-    sandbox: &str,
+    sandbox: Option<&str>,
 ) -> Result<ProverConfig> {
     let mut config = create_config(
         kind,
@@ -161,10 +164,12 @@ pub(crate) fn create_config(
     executable: Option<PathBuf>,
     library: Vec<PathBuf>,
     project_root: Option<PathBuf>,
-    sandbox: &str,
+    sandbox: Option<&str>,
 ) -> Result<ProverConfig> {
-    let sandbox_mode: echidna::provers::SandboxMode =
-        sandbox.parse().map_err(|e: String| anyhow::anyhow!(e))?;
+    let sandbox_mode = match sandbox {
+        Some(mode) => mode.parse().map_err(|e: String| anyhow::anyhow!(e))?,
+        None => echidna::provers::SandboxMode::default(),
+    };
 
     let config = ProverConfig {
         timeout,

@@ -25,13 +25,13 @@ fn config(sandbox: SandboxMode) -> ProverConfig {
 }
 
 /// Whether to go on: this machine can make a sandbox, or has to.
-fn sandbox_here() -> bool {
-    let made = ProverFactory::create(ProverKind::Z3, config(SandboxMode::Bwrap));
-    match made {
+async fn sandbox_here() -> bool {
+    let mut command = config(SandboxMode::Bwrap).command("/bin/true");
+    match output_within(&mut command, LIMIT).await {
         Ok(_) => true,
-        Err(why) if std::env::var_os("ECHIDNA_REQUIRE_SANDBOX").is_some() => panic!("{why:#}"),
+        Err(why) if std::env::var_os("ECHIDNA_REQUIRE_SANDBOX").is_some() => panic!("{why}"),
         Err(why) => {
-            eprintln!("SKIPPED: {why:#}");
+            eprintln!("SKIPPED: {why}");
             false
         },
     }
@@ -94,7 +94,7 @@ async fn leaves_no_mark(what: &str, attack: &str, proof: &Path) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_prover_is_held() {
-    if !sandbox_here() {
+    if !sandbox_here().await {
         return;
     }
     // Two directories outside the temporary one: the user's proof, and a
@@ -172,7 +172,7 @@ fn running(mark: &str) -> bool {
 /// sandbox takes it along.
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_outlives_an_abandoned_run() {
-    if !sandbox_here() {
+    if !sandbox_here().await {
         return;
     }
     for (sandbox, seconds, survives) in [
@@ -197,7 +197,7 @@ async fn nothing_outlives_an_abandoned_run() {
 /// Real provers say in the sandbox what they say outside.
 #[tokio::test(flavor = "multi_thread")]
 async fn real_provers_answer_the_same() {
-    if !sandbox_here() {
+    if !sandbox_here().await {
         return;
     }
     let cases = [

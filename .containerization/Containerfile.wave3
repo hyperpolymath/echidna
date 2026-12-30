@@ -148,6 +148,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # requirement (NOT bundled in the binary), graphviz `dot` is needed for
 # visualisation output.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libgmp10 \
     zlib1g \
@@ -282,6 +283,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # (ProVerif uses no GMP — the prior "big-integer" comment was inaccurate).
 # libssl3/libgmp10 retained only for parity with the rest of this file.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libssl3 \
     libgmp10 \
@@ -390,6 +392,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # libgfortran, libstdc++, libmetis, libgomp, …). Only libc/libm (base image) and
 # libpcre2 are resolved from the system.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libpcre2-posix3 \
     && rm -rf /var/lib/apt/lists/*
@@ -509,6 +512,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # Ubuntu-24.04 / time_t-64 packages that DO NOT EXIST on debian bookworm
 # (that apt line could only ever fail). Keep only the genuinely-needed bits.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libssl3 \
     libgmp10 \
@@ -639,6 +643,7 @@ LABEL org.opencontainers.image.version="2.3.0"
 LABEL org.opencontainers.image.vendor="hyperpolymath"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libssl3 \
     libgmp10 \
@@ -742,6 +747,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 
 # ACL2 at runtime runs a saved SBCL core image; only SBCL's C runtime is needed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libssl3 \
     sbcl \
@@ -847,6 +853,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 
 # SML/NJ runtime is needed to run the Twelf heap image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libssl3 \
     smlnj \
@@ -988,6 +995,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # /usr/local/bin below). metamath-exe is pure C / libc-only, so runtime
 # deps here are only those needed by the ECHIDNA Rust binary itself.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libssl3 \
     libgmp10 \
@@ -1096,6 +1104,7 @@ LABEL org.opencontainers.image.version="2.3.0"
 LABEL org.opencontainers.image.vendor="hyperpolymath"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libssl3 \
     && rm -rf /var/lib/apt/lists/*

@@ -208,11 +208,11 @@ impl FfiProverConfig {
             timeout: (self.timeout_ms / 1000),
             neural_enabled: self.neural_enabled,
             gnn_api_url: None,
-            // EI-1 / safe-learning b: FFI callers default to the legacy
-            // single-file path; project_root + sandbox stay opt-in via
-            // the Rust API. A future FFI ABI bump can expose them.
+            // FFI callers name no project root. The sandbox is on unless
+            // `ECHIDNA_SANDBOX` says otherwise. A future FFI ABI bump can
+            // expose both.
             project_root: None,
-            sandbox: crate::provers::SandboxMode::None,
+            sandbox: crate::provers::SandboxMode::default(),
         }
     }
 }

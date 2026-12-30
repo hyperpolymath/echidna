@@ -8,6 +8,21 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Changed — provers are confined by default, 2026-12-30
+
+* *Every prover runs under bubblewrap now, and is not started where that is not
+possible.* Install bubblewrap, and start a container with `+--security-opt
+'unmask=/proc/*'+`. This holds for the command line, the server and the C interface.
+* `+--sandbox none+`, or `+ECHIDNA_SANDBOX=none+` for a whole process, turns it off for
+development. `+cargo run+` and `+cargo test+` in this repository do so.
+* `+trust.sandbox+` in a result, and `+sandbox+` in an answer of the server, say how the
+prover was confined: `+bwrap+`, `+none+`, or null when no program ran.
+* All images hold bubblewrap, and the units in `+deploy/hetzner+` and
+`+container/compose.toml+` give the option.
+* Lean, and Z3 and cvc5 behind `+/api/verify+`, reported a prover that could not be
+started as a proof that failed. It is an error now, as it was for the other provers,
+and an error says what caused it.
+
 ==== Fixed — a right proof that failed in the sandbox, 2026-12-30
 
 * Agda writes a file beside the proof. The sandbox did not allow that, so with

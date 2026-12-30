@@ -42,6 +42,7 @@ pub(super) async fn prove_handler(
         goals: result.goals_remaining,
         message,
         trust_level: result.trust_level as u8,
+        sandbox: result.sandbox,
     }))
 }
 
@@ -70,4 +71,7 @@ pub(super) struct ProveResponse {
     /// 1 to 5. Level 1 means the solver binary failed the integrity gate,
     /// among other causes.
     trust_level: u8,
+    /// How the prover's program was confined, `none` or `bwrap`; `null` when no
+    /// program ran.
+    sandbox: Option<echidna::provers::SandboxMode>,
 }

@@ -89,6 +89,7 @@ mod stage1_integration {
             diagnostics: None,
             needs_review: false,
             arbitration: None,
+            sandbox: None,
         };
 
         // The trust_level field must be readable as a TrustLevel.

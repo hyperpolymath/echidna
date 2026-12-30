@@ -78,10 +78,11 @@ pub(crate) enum Commands {
         project_root: Option<PathBuf>,
 
         /// How the prover is confined: `bwrap` (bubblewrap: no network, its
-        /// own files only) or `none`. `ECHIDNA_SANDBOX=bwrap` confines every
-        /// prover, whatever is given here.
-        #[arg(long, default_value = "none")]
-        sandbox: String,
+        /// own files only) or `none`, which is for development and is noted
+        /// in the result. `bwrap` when not given, unless `ECHIDNA_SANDBOX`
+        /// says `none`; `ECHIDNA_SANDBOX=bwrap` overrules what is given here.
+        #[arg(long)]
+        sandbox: Option<String>,
 
         /// Result form. `human` (default) prints the usual report; `json`
         /// prints exactly one `echidna.prove.result/1` object (JCS-canonical

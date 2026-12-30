@@ -215,6 +215,7 @@ fn e2e_dispatch_result_invariants() {
         diagnostics: None,
         needs_review: false,
         arbitration: None,
+        sandbox: None,
     };
 
     assert!(

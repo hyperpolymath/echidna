@@ -195,6 +195,7 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # `perl` + `fontconfig` are Isabelle's launcher-script requirements.
 # `curl` is needed for the HEALTHCHECK below.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     ca-certificates \
     libssl3 \
     libgmp10 \

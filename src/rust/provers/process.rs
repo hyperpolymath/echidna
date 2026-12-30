@@ -19,7 +19,7 @@
 //! [`stop_provers_on_signal`].
 
 use super::sandbox::Command;
-use super::ProverConfig;
+use super::{ProverConfig, SandboxMode};
 use anyhow::{anyhow, Context, Result};
 use std::io::{Error, ErrorKind};
 use std::path::Path;
@@ -158,6 +158,21 @@ impl Drop for KillGroup {
     }
 }
 
+tokio::task_local! {
+    /// How the programs were confined that this task has started, see [`watched`].
+    static CONFINED: std::cell::Cell<Option<SandboxMode>>;
+}
+
+/// The result of `run`, and how the programs that it started were confined: the
+/// weakest mode, or nothing if it started none.
+pub(crate) async fn watched<F: std::future::Future>(run: F) -> (F::Output, Option<SandboxMode>) {
+    let watch = async {
+        let result = run.await;
+        (result, CONFINED.with(std::cell::Cell::get))
+    };
+    CONFINED.scope(std::cell::Cell::new(None), watch).await
+}
+
 /// Run to completion with `input`, or nothing, on standard input. Killed, with
 /// its group, after `limit` ([`ErrorKind::TimedOut`]), after `most` bytes on
 /// one output stream, and when this future is dropped.
@@ -174,6 +189,9 @@ async fn run_group(
     };
     let start = std::time::Instant::now();
     let (mut child, group) = KillGroup::spawn(command, [stdin, Stdio::piped(), Stdio::piped()])?;
+    // Nobody may be watching.
+    let _ =
+        CONFINED.try_with(|seen| seen.set(SandboxMode::weakest(seen.get(), Some(command.mode()))));
     // Copying files for it was part of the run.
     let left = limit.saturating_sub(start.elapsed());
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
@@ -458,6 +476,7 @@ pub(crate) async fn check_text(
 mod tests {
     use super::*;
     use crate::core::{Goal, ProofState, Term};
+    use crate::provers::outcome::ProverOutcome;
     use crate::provers::{ProverFactory, ProverKind};
     use std::time::Instant;
 
@@ -642,6 +661,53 @@ mod tests {
             }
         }
         println!("never started a process: {unreached:?}");
+    }
+
+    /// A prover that cannot be started has said nothing about the proof. Every
+    /// backend has to report that as an error: "not proved" would be a verdict.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_prover_that_cannot_start_gives_no_verdict() {
+        let mut wrong = Vec::new();
+        for kind in ProverKind::all() {
+            if !ProverFactory::runs_external_binary(kind) {
+                continue;
+            }
+            let config = ProverConfig {
+                executable: "/nonexistent/prover".into(),
+                timeout: 5,
+                ..ProverConfig::default()
+            };
+            let backend = ProverFactory::create(kind, config).unwrap();
+            let built = ProofState {
+                goals: vec![Goal {
+                    id: "g".to_string(),
+                    target: Term::Const("p".to_string()),
+                    hypotheses: vec![],
+                }],
+                ..ProofState::default()
+            };
+            let parsed = backend.parse_string(sample(kind)).await.ok();
+            for (how, state) in [("built", Some(built)), ("parsed", parsed)] {
+                let Some(state) = state else { continue };
+                // Without a source these two look only for open goals.
+                if how == "built" && matches!(kind, ProverKind::Coq | ProverKind::Lean) {
+                    continue;
+                }
+                match backend.check(&state).await.unwrap() {
+                    ProverOutcome::Proved { .. } | ProverOutcome::NoProofFound { .. } => {
+                        wrong.push(format!("{kind:?} ({how}): a verdict"));
+                    },
+                    ProverOutcome::ProverError { detail, .. }
+                        if detail.to_lowercase().contains("failed to run")
+                            && !detail.contains("No such file") =>
+                    {
+                        wrong.push(format!("{kind:?} ({how}): no reason in `{detail}`"));
+                    },
+                    _ => {},
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// A source the backend for `kind` will hand to its prover.

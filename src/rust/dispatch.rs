@@ -4,7 +4,8 @@
 //!
 //! Connects the API layer to prover backends through the trust-hardening
 //! pipeline: integrity check -> prove -> axiom scan -> trust level. Provers are
-//! not sandboxed and certificates are not checked here (docs/DEBT.adoc C9).
+//! confined by bubblewrap unless the caller opts out; certificates are not checked
+//! here (docs/DEBT.adoc C9).
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,8 @@ use crate::integrity::solver_integrity::{
 };
 use crate::llm::LlmAdvisor;
 use crate::provers::outcome::{classify_anyhow_error, ProverOutcome};
-use crate::provers::{ProverConfig, ProverFactory, ProverKind};
+use crate::provers::process::watched;
+use crate::provers::{ProverConfig, ProverFactory, ProverKind, SandboxMode};
 use crate::verification::axiom_tracker::{AxiomTracker, AxiomUsage, DangerLevel};
 use crate::verification::confidence::{compute_trust_level, TrustFactors, TrustLevel};
 use crate::verification::result_arbiter::{
@@ -170,6 +172,10 @@ pub struct DispatchResult {
     /// policy-specific posterior/belief. `None` on single-prover paths.
     #[serde(default)]
     pub arbitration: Option<ArbitratedVerdict>,
+    /// How the prover's program was confined. `None` when no program ran, for
+    /// example because the backend works inside echidna.
+    #[serde(default)]
+    pub sandbox: Option<SandboxMode>,
 }
 
 /// Why a parse that produced nothing is refused.
@@ -768,7 +774,6 @@ impl ProverDispatcher {
             IntegrityCheck::Failed(reason) => (base.executable.clone(), Some(reason)),
         };
         let prover_config = ProverConfig { executable, ..base };
-
         let prover = ProverFactory::create(prover_kind, prover_config)
             .context("Failed to create prover backend")?;
 
@@ -781,13 +786,19 @@ impl ProverDispatcher {
         let prover_started = Instant::now();
         // A parse that yields nothing is invalid input too: exported, it is an
         // empty file, which some backends accept as proved.
-        let (content, parse_result) = match source {
-            ProofSource::Content(text) => (text.to_string(), prover.parse_string(text).await),
-            ProofSource::File(path) => match crate::provers::bounded_read_proof_file(path).await {
-                Ok(text) => (text, prover.parse_file(path.to_path_buf()).await),
-                Err(e) => (String::new(), Err(e.context("Failed to read proof file"))),
-            },
+        // Some backends ask their prover already here.
+        let parse = async {
+            match source {
+                ProofSource::Content(text) => (text.to_string(), prover.parse_string(text).await),
+                ProofSource::File(path) => {
+                    match crate::provers::bounded_read_proof_file(path).await {
+                        Ok(text) => (text, prover.parse_file(path.to_path_buf()).await),
+                        Err(e) => (String::new(), Err(e.context("Failed to read proof file"))),
+                    }
+                },
+            }
         };
+        let ((content, parse_result), parse_sandbox) = watched(parse).await;
         let content = content.as_str();
         let parsed = match parse_result {
             Ok(s) if parsed_nothing(&s) => Err((
@@ -844,6 +855,7 @@ impl ProverDispatcher {
                         diagnostics,
                         needs_review: false,
                         arbitration: None,
+                        sandbox: parse_sandbox,
                     },
                     solver_integrity_ok,
                 ));
@@ -853,10 +865,8 @@ impl ProverDispatcher {
         // Step 3: Run the rich `check()` variant — gives us a full outcome
         // classification in one pass.  The boolean `verified` flag is
         // derived from `outcome.is_proved()` so the two views stay in sync.
-        let outcome = prover
-            .check(&state)
-            .await
-            .context("Failed to verify proof")?;
+        let (outcome, check_sandbox) = watched(prover.check(&state)).await;
+        let outcome = outcome.context("Failed to verify proof")?;
         let verified = outcome.is_proved();
         let prover_elapsed_ms = prover_started.elapsed().as_millis() as u64;
         self.record_prover_result(prover_kind, &outcome, prover_elapsed_ms)?;
@@ -924,7 +934,15 @@ impl ProverDispatcher {
         let meets_minimum = trust_level >= self.config.min_trust_level;
 
         let message = if !verified {
-            "Proof verification failed".to_string()
+            match &outcome {
+                ProverOutcome::SystemError { detail } => {
+                    format!("The proof was not checked: {detail}")
+                },
+                ProverOutcome::ProverError { detail, .. } => {
+                    format!("Proof verification failed: {detail}")
+                },
+                _ => "Proof verification failed".to_string(),
+            }
         } else if !meets_minimum {
             format!(
                 "Proof verified but trust level {} does not meet minimum {}",
@@ -976,6 +994,7 @@ impl ProverDispatcher {
                 diagnostics,
                 needs_review: false,
                 arbitration: None,
+                sandbox: SandboxMode::weakest(parse_sandbox, check_sandbox),
             },
             solver_integrity_ok,
         ))
@@ -1115,6 +1134,8 @@ impl ProverDispatcher {
                 Ok((result, integrity_ok)) => {
                     confirming_count += u32::from(result.outcome.is_proved() && integrity_ok);
                     provers_used.push(format!("{:?}", additional));
+                    primary_result.sandbox =
+                        SandboxMode::weakest(primary_result.sandbox, result.sandbox);
                     attempts.push(ProverAttempt::new(
                         additional,
                         result.outcome.clone(),
@@ -1395,6 +1416,8 @@ impl ProverDispatcher {
                 diagnostics,
                 needs_review: false,
                 arbitration: None,
+                // Chapel starts its provers itself.
+                sandbox: Some(SandboxMode::None),
             })
         }
 
@@ -1948,6 +1971,35 @@ mod tests {
         assert_eq!(result.trust_level, TrustLevel::Level1, "{result:?}");
         Ok(())
     }
+
+    /// Lean is asked already when its file is parsed, and here nothing is left to
+    /// check after that. It ran all the same.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_result_says_how_the_programs_ran_that_did_run() -> Result<()> {
+        let sandbox_of = |kind, program: &str, text: &'static str| {
+            let base = ProverConfig {
+                executable: program.into(),
+                sandbox: SandboxMode::None,
+                ..ProverConfig::default()
+            };
+            async move {
+                ProverDispatcher::new()
+                    .verify_with_config(kind, ProofSource::Content(text), base)
+                    .await
+                    .map(|result| result.sandbox)
+            }
+        };
+        let (lean, z3) = (ProverKind::Lean, ProverKind::Z3);
+        let smt = "(assert false)\n(check-sat)\n";
+        let ran = Some(SandboxMode::None.in_effect());
+        assert_eq!(sandbox_of(lean, "/bin/true", "-- nothing\n").await?, ran);
+        assert_eq!(sandbox_of(z3, "/bin/true", smt).await?, ran);
+        assert_eq!(sandbox_of(z3, "/nonexistent", smt).await?, None);
+        assert_eq!(sandbox_of(z3, "/bin/true", "").await?, None);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn test_poisoned_dispatch_health_rejects_snapshots_and_proofs() {
         let dispatcher = ProverDispatcher::new();
@@ -2027,6 +2079,7 @@ mod tests {
             diagnostics: None,
             needs_review: false,
             arbitration: None,
+            sandbox: Some(SandboxMode::Bwrap),
         };
 
         let json = serde_json::to_string(&result).unwrap();

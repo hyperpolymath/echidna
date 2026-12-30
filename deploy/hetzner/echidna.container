@@ -33,6 +33,9 @@ HealthInterval=30s
 HealthOnFailure=kill
 Tmpfs=/tmp:rw,size=256m
 NoNewPrivileges=true
+# Every prover runs in a sandbox of its own, and is not started without one. The
+# sandbox needs a /proc without the masks that podman puts on it.
+Unmask=/proc/*
 PodmanArgs=--memory=1500m --pids-limit=512
 
 [Service]
