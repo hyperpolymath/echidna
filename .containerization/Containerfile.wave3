@@ -34,10 +34,10 @@
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS rust-builder
 
 RUN apk add --no-cache \
-    rust \
     build-base \
+    openssl-dev \
     pkgconf \
-    openssl-dev
+    rust
 
 WORKDIR /build
 
@@ -69,7 +69,7 @@ RUN cargo build --locked --release --bin echidna && \
 # TARGET: tamarin — symbolic security-protocol analysis
 # #############################################################################
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS tamarin-installer
-RUN apk add --no-cache curl ca-certificates gmp unzip zlib
+RUN apk add --no-cache ca-certificates curl gmp unzip zlib
 # Maude, on which Tamarin works. Tamarin asks it for its version and refuses one
 # that it does not know, 3.2 for example. The zip holds the program and its
 # prelude, which it finds with MAUDE_LIB.
@@ -137,7 +137,8 @@ ENV MAUDE_LIB="/opt/maude"
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -148,6 +149,8 @@ EXPOSE 50051
 # server` fails the integrity gate for any unpinned binary. A named solver
 # that is not found fails the build.
 RUN /app/bin/echidna integrity pin --solver tamarin
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -206,7 +209,8 @@ COPY --from=proverif-builder /opt/proverif-export/bin/proverif /usr/local/bin/pr
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -217,6 +221,8 @@ EXPOSE 50051
 # server` fails the integrity gate for any unpinned binary. A named solver
 # that is not found fails the build.
 RUN /app/bin/echidna integrity pin --solver proverif
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -284,7 +290,8 @@ RUN set -eux; \
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs && ldconfig
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs && ldconfig
 
 EXPOSE 8000
 EXPOSE 8081
@@ -295,6 +302,8 @@ EXPOSE 50051
 # server` fails the integrity gate for any unpinned binary. A named solver
 # that is not found fails the build.
 RUN /app/bin/echidna integrity pin --solver scip
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -355,7 +364,8 @@ ENV PATH="/app/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/lib"
 ENV LD_LIBRARY_PATH="/usr/local/lib"
 
-RUN mkdir -p /app/proofs /app/config /app/logs && ldconfig
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs && ldconfig
 
 EXPOSE 8000
 EXPOSE 8081
@@ -364,6 +374,8 @@ EXPOSE 50051
 # No solver pin: this image ships the OR-Tools libraries but no
 # `ortools_solve` binary, so it is not pinned and the server refuses
 # this prover. Only echidna itself is pinned, above.
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -476,7 +488,8 @@ ENV PATH="/app/bin:/opt/polyml/bin:/opt/HOL4/bin:${PATH}"
 ENV HOLDIR="/opt/HOL4"
 ENV ECHIDNA_PROVER_PATH="/opt/HOL4/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -488,6 +501,8 @@ EXPOSE 50051
 # server` fails the integrity gate for any unpinned binary. A named solver
 # that is not found fails the build.
 RUN /app/bin/echidna integrity pin --solver hol4
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=120s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -585,7 +600,8 @@ ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ACL2_SYSTEM_BOOKS="/opt/acl2/books"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -599,6 +615,8 @@ EXPOSE 50051
 # change to the image behind the launcher fails the gate; a missing one fails
 # the build.
 RUN /app/bin/echidna integrity pin --solver acl2
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -664,7 +682,8 @@ COPY --from=twelf-builder /opt/twelf/bin/twelf-server /usr/local/bin/twelf-serve
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -675,6 +694,8 @@ EXPOSE 50051
 # server` fails the integrity gate for any unpinned binary. A named solver
 # that is not found fails the build.
 RUN /app/bin/echidna integrity pin --solver twelf
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -720,7 +741,10 @@ RUN set -eux; for db in set.mm iset.mm; do \
         curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
             "https://raw.githubusercontent.com/metamath/set.mm/${SETMM_COMMIT}/${db}" -o "${db}"; \
     done; \
-    printf '%s\n' '64629d385b79eec75efba7e7b7461e2c35b9dfdbd545cc3d0d85affc78961bbc  set.mm' '6379b09d4af9284e523f1f0f5f09ad94f5d2078a8d4a7633d2f057e31079ce5e  iset.mm' | sha256sum -c -
+    printf '%s\n' \
+        '64629d385b79eec75efba7e7b7461e2c35b9dfdbd545cc3d0d85affc78961bbc  set.mm' \
+        '6379b09d4af9284e523f1f0f5f09ad94f5d2078a8d4a7633d2f057e31079ce5e  iset.mm' \
+        | sha256sum -c -
 
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS metamath
 
@@ -763,7 +787,8 @@ ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_METAMATH_DB_DIR="/app/metamath-db"
 ENV ECHIDNA_PROVER_PATH="/app/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -774,6 +799,8 @@ EXPOSE 50051
 # server` fails the integrity gate for any unpinned binary. A named solver
 # that is not found fails the build.
 RUN /app/bin/echidna integrity pin --solver metamath
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -853,7 +880,8 @@ COPY --from=imandra-installer /usr/local/bin/imandra /usr/local/bin/imandra
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -862,6 +890,8 @@ EXPOSE 50051
 # No solver pin: this image ships only the Imandra licence stub, so it
 # is not pinned and the server refuses this prover. Only echidna itself
 # is pinned, above.
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]

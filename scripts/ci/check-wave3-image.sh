@@ -6,7 +6,7 @@
 #
 # Usage: check-wave3-image.sh PROVER IMAGE
 set -euo pipefail
-[ $# -eq 2 ] || { echo "usage: $0 PROVER IMAGE" >&2; exit 2; }
+[[ $# -eq 2 ]] || { echo "usage: $0 PROVER IMAGE" >&2; exit 2; }
 prover=$1 image=$2
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
@@ -15,10 +15,10 @@ chmod 755 "$work"
 case $prover in
 tamarin)
     end=spthy
-    # The secret goes out in the wrong one.
+    # The key goes out in the wrong one.
     theory() {
-        printf '%s\n' "theory $1" begin 'rule Make: [ Fr(~k) ] --[ Secret(~k) ]-> ['"$2"' ]' \
-            'lemma secret: "All k #i. Secret(k) @ i ==> not (Ex #j. K(k) @ j)"' end
+        printf '%s\n' "theory $1" begin 'rule Make: [ Fr(~k) ] --[ Made(~k) ]-> ['"$2"' ]' \
+            'lemma kept: "All k #i. Made(k) @ i ==> not (Ex #j. K(k) @ j)"' end
     }
     theory Right '' > "$work/right.$end"
     theory Wrong ' Out(~k)' > "$work/wrong.$end"
@@ -72,15 +72,15 @@ chmod 644 "$work"/*
 failed=0
 # expect NAME STATUS EXIT
 expect() {
-    local out rc=0
+    local name=$1 status=$2 exit_code=$3 out rc=0
     out=$(podman run --rm --security-opt 'unmask=/proc/*' -v "$work:/work:ro,Z" "$image" \
-        prove "/work/$1.$end" --prover "$prover" --output json 2> "$work/said") || rc=$?
-    if [ "$rc" -eq "$3" ] &&
-        jq -e --arg status "$2" '.status == $status and .trust.sandbox == "bwrap" and .trust.level >= 2' \
+        prove "/work/$name.$end" --prover "$prover" --output json 2> "$work/said") || rc=$?
+    if [[ $rc -eq $exit_code ]] &&
+        jq -e --arg status "$status" '.status == $status and .trust.sandbox == "bwrap" and .trust.level >= 2' \
             <<<"$out" > /dev/null; then
-        echo "ok   $prover, the $1 goal: $2"
+        echo "ok   $prover, the $name goal: $status"
     else
-        printf 'FAIL %s, the %s goal: exit %s\n%s\n' "$prover" "$1" "$rc" "$out"
+        printf 'FAIL %s, the %s goal: exit %s\n%s\n' "$prover" "$name" "$rc" "$out"
         tail -n 20 "$work/said"
         failed=1
     fi

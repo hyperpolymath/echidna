@@ -15,6 +15,7 @@ container, so contract T023 holds and is no longer a known breach. Every downloa
 a checksum or a commit.
 * A download that fails stops the build. It used to leave a placeholder in the image:
 ProVerif was one in the weekly build of 2026-12-27.
+* The images run as the user `+nonroot+` and no longer as root.
 * Twelf is one native program, built with MLton, and SML/NJ is gone from its image. SBCL
 for ACL2 comes from the SBCL project.
 * The weekly build has every image prove a right goal and refuse a wrong one, in the
