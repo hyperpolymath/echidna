@@ -14,6 +14,9 @@ use crate::dispatch::{parsed_nothing, EMPTY_PARSE_REASON};
 use crate::provers::outcome::ProverOutcome;
 use crate::provers::ProverBackend;
 
+const UNCONFIRMED: &str = "No goal is left, but the prover has not confirmed the proof as a \
+                           whole. Submit the finished proof to have it checked.";
+
 /// What `prover` says of the proof. That it could not be asked is an outcome too.
 pub async fn judge(prover: &dyn ProverBackend, state: &ProofState) -> ProverOutcome {
     prover
@@ -29,9 +32,9 @@ pub async fn judge(prover: &dyn ProverBackend, state: &ProofState) -> ProverOutc
 pub enum Standing {
     /// The prover has checked it.
     Proved,
-    /// Goals are left to prove.
+    /// Goals are left to prove, or the prover has not confirmed that none is.
     Open,
-    /// No goal is left, and the prover does not accept it.
+    /// The prover does not accept it as it was submitted.
     Refused,
     /// The prover did not finish in time.
     TimedOut,
@@ -70,7 +73,7 @@ impl Session {
         self.standing
     }
 
-    /// Why there is no proof, unless goals are left.
+    /// Why there is no proof, unless it is that goals are left.
     pub fn reason(&self) -> Option<&str> {
         self.reason.as_deref()
     }
@@ -93,6 +96,11 @@ impl Session {
         (self.standing, self.reason) = (Standing::Open, None);
         if self.state.is_complete() {
             self.check().await;
+        }
+        // A prover that checks the text as it was submitted does not see the tactics.
+        // Then it neither confirms nor refuses what they did.
+        if self.standing == Standing::Refused {
+            (self.standing, self.reason) = (Standing::Open, Some(UNCONFIRMED.to_string()));
         }
         Ok(Ok(()))
     }

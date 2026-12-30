@@ -19,9 +19,15 @@ the same where it got that far. This concerns the servers in `+src/interfaces+`;
 went through the library's C interface, which cannot start its runtime inside the
 server's.
 * All three keep one kind of session now, `+echidna::session+`. A proof is a success
-when its prover has checked it, also after a tactic has closed the last goal. A
-refused proof is `+failed+`, one without a verdict `+error+` or `+timeout+`, and the
-message says why. A text that states nothing is refused.
+when its prover has checked it, also after a tactic has closed the last goal; until
+the prover confirms that, it stays `+in_progress+`. A refused proof is `+failed+`, one
+without a verdict `+error+` or `+timeout+`, and the message says why. A text that states
+nothing is refused.
+* *A Coq file that begins with a comment, a licence for instance, was refused for
+stating nothing*, by every way into echidna. So was one that says `+Corollary+` or
+`+Local Lemma+`, or anything that the parser could not read. Coq judges the file as it
+is; the parser only has to see that it states something. Of 650 files, the standard
+library among them, 508 reach Coq now and 397 did before; the others state nothing.
 * The C functions behind that interface (`+echidna_verify_proof+` and eight others in
 `+src/rust/ffi+`) are removed. They answered "valid" or "applied" without looking at a
 proof, and nothing else called them.

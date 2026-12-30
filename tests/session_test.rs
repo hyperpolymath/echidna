@@ -58,9 +58,9 @@ async fn a_text_that_states_nothing_opens_no_session() {
 async fn closing_the_last_goal_does_not_prove() {
     for (closing, said, standing) in [
         (TacticResult::QED, true, Standing::Proved),
-        (TacticResult::QED, false, Standing::Refused),
+        (TacticResult::QED, false, Standing::Open),
         (TacticResult::Success(stated()), true, Standing::Proved),
-        (TacticResult::Success(stated()), false, Standing::Refused),
+        (TacticResult::Success(stated()), false, Standing::Open),
     ] {
         let prover = MockProver::new(ProverKind::Lean);
         prover.add_parse_result(Ok(common::simple_proof_state()));
@@ -78,6 +78,7 @@ async fn closing_the_last_goal_does_not_prove() {
 
         assert_eq!(session.apply(&Tactic::Simplify).await.unwrap(), Ok(()));
         assert_eq!(session.standing(), standing, "{said}");
+        assert_eq!(session.reason().is_some(), !said);
     }
 }
 
