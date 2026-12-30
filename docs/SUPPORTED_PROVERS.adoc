@@ -62,22 +62,27 @@ crash the server and the other 11 provers remain available.
 sudo apt install z3        # Debian/Ubuntu
 brew install z3            # macOS
 
-# 2. Build and run the server
+# 2. Pin the Z3 you installed: only a pinned binary counts as verified.
+#    This writes its hash to config/solver-manifest.toml.
+cargo run --bin echidna -- integrity pin --solver z3
+
+#    Then build and run the server
 cargo run --bin echidna -- server --cors
 
 # 3. In another terminal — health check
 curl http://127.0.0.1:8081/api/health
 # → {"status":"ok","version":"2.1.0"}
 
-# 4. Prove a satisfiable SMT-LIB goal
+# 4. Prove that x + 1 > x. An SMT-LIB script is a refutation: assert the
+#    negation of the claim, and "unsat" proves it.
 curl -X POST http://127.0.0.1:8081/api/prove \
   -H 'Content-Type: application/json' \
   -d '{
         "prover": "Z3",
-        "content": "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (> x 0))\n(check-sat)\n",
+        "content": "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (not (> (+ x 1) x)))\n(check-sat)\n",
         "timeout": 30
       }'
-# → {"success":true,"goals":1,"message":"Proof verified successfully"}
+# → {"success":true,"goals":1,"message":"Proof verified successfully","trust_level":2}
 ----
 
 For a browser UI, open `+src/ui/public/prove.html+` directly in any

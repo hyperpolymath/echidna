@@ -188,8 +188,8 @@ fixed one.
 
 The last row was seen while modelling the backends, and first recorded as open;
 its seed is nominal. The repair is #597's: a script is a refutation everywhere,
-and `unsat` proves the claim. **That reading is an owner decision, put to the
-owner in #597.** The Z3, CVC5 and dReal fixes in this system are #597's too,
+and `unsat` proves the claim. The owner confirmed that reading on 2026-12-29,
+after the run. The Z3, CVC5 and dReal fixes in this system are #597's too,
 except the missing-binary row. It found several of these defects independently.
 
 Seeds are those of the unshrunk route during development. Defects were fixed
