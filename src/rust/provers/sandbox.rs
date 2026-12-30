@@ -533,6 +533,13 @@ impl Scratch {
         self.0.path()
     }
 
+    /// A copy of `dir` for a backend that starts several programs, each of which needs
+    /// what the last one wrote there: every command by itself gets a new copy. Nothing
+    /// if `dir` is too large.
+    pub(crate) fn copy_of(dir: &Path, limit: Duration) -> Result<Option<Self>> {
+        aside(|| Self::of(dir, Instant::now() + limit))
+    }
+
     /// A copy of `dir`, made before `deadline`, unless it is too large. It is
     /// whole: a prover that got a part of a proof might find nothing wrong.
     fn of(dir: &Path, deadline: Instant) -> Result<Option<Self>> {
