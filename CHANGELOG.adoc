@@ -8,6 +8,15 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Changed — SAT solvers prove by refutation, 2026-12-30
+
+* *The answers of MiniSat, CaDiCaL and Kissat turn round.* A DIMACS file is the
+negation of the claim, as an SMT-LIB script is: `+UNSATISFIABLE+` means proved, and
+`+SATISFIABLE+` means not proved. The owner ruled so for every solver.
+* A goal that did not come from a file is the claim itself, so the solver is given
+its negation. Hypotheses are supported now.
+* The tactic `+add-clause+` adds a lemma, which has to be proved as well.
+
 ==== Added — a sandbox for provers, 2026-12-29
 
 * `+--sandbox bwrap+` runs a prover under bubblewrap. It reaches no network, sees
