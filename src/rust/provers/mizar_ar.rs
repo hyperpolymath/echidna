@@ -76,7 +76,7 @@ impl ProverBackend for MizARBackend {
         // The article itself: a proof script in echidna's own tactic notation
         // is not Mizar, and MizAR's answer about it would mean nothing.
         let article = verdict::required_source("MizAR", state, "mizar_ar_source")?;
-        let dir = tempfile::tempdir().context("MizAR: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("MizAR: tempdir")?;
         let path = dir.path().join("article.miz");
         tokio::fs::write(&path, article).await?;
 

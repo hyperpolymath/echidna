@@ -11,9 +11,8 @@
 //! * finds no file but the system's programs and libraries, the directory where
 //!   this prover is installed for one user, and what its command names: the proof
 //!   file with its directory, the library paths, the project root. All of these
-//!   are read-only, except directories below the temporary directory. That is
-//!   where echidna puts what it makes for a run, but a proof that a user keeps
-//!   in one can be changed too;
+//!   are read-only, except a [`Scratch`], where echidna puts what it makes for a
+//!   run;
 //! * can write beside the proof and in the project all the same, as Agda, PVS
 //!   and Lake do: it sees a copy of those directories in their place, which goes
 //!   when the run ends. A directory of more than `MOST_FILES` entries or
@@ -216,7 +215,7 @@ impl Command {
 
     /// The command to start, with the copies it works on. Drop these when it has
     /// ended.
-    pub(crate) fn build(&self) -> Result<(tokio::process::Command, Vec<ScratchCopy>)> {
+    pub(crate) fn build(&self) -> Result<(tokio::process::Command, Vec<Scratch>)> {
         let (command, copies) = match self.mode {
             SandboxMode::None => (copy(&self.command), Vec::new()),
             SandboxMode::Bwrap => aside(|| confine(self, bwrap()?))?,
@@ -376,9 +375,11 @@ impl Shown {
         if SYSTEM.iter().any(|dir| path.starts_with(dir)) {
             return;
         }
-        // Where echidna puts what it makes for a run.
-        let scratch = path.starts_with(&self.temp) && path != self.temp;
-        let view = if scratch { View::Writable } else { view };
+        let view = if is_scratch(path) {
+            View::Writable
+        } else {
+            view
+        };
         let shown = self.views.entry(path.to_path_buf()).or_insert(view);
         *shown = view.max(*shown);
     }
@@ -477,45 +478,73 @@ fn paths_in(argument: &OsStr, cwd: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Where the copies are that provers work on now, or that are being made.
-static COPIES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Every [`Scratch`] there is now, without symbolic links.
+static SCRATCH: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-fn copies() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
-    COPIES
+fn all_scratch() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    SCRATCH
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Remove every copy. For when this program ends and drops no value any more.
-pub(crate) fn remove_copies() {
-    for copy in copies().iter() {
-        let _ = std::fs::remove_dir_all(copy);
+/// Whether `dir` is a [`Scratch`] or in one. A link in one that leads out is not:
+/// an earlier run may have put it there.
+fn is_scratch(dir: &Path) -> bool {
+    dir.canonicalize()
+        .is_ok_and(|dir| all_scratch().iter().any(|own| dir.starts_with(own)))
+}
+
+/// Remove every [`Scratch`]. For when this program ends and drops no value any
+/// more.
+pub(crate) fn remove_scratch() {
+    for dir in all_scratch().iter() {
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
-/// A copy of a directory for one run, removed with this value.
+/// A new directory of echidna's own for one run, removed with this value.
+///
+/// A confined prover may write in it, and echidna reads there what it wrote. In
+/// any other directory, also a temporary one, a prover changes only a copy. So
+/// a backend makes its working directory with this, never with `tempfile`.
 #[derive(Debug)]
-pub(crate) struct ScratchCopy(tempfile::TempDir);
+pub struct Scratch(tempfile::TempDir);
 
-impl ScratchCopy {
+impl Scratch {
+    pub fn new() -> Result<Self> {
+        Self::below(&std::env::temp_dir())
+    }
+
+    fn below(temp: &Path) -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("echidna-")
+            .tempdir_in(temp)?;
+        all_scratch().push(dir.path().canonicalize()?);
+        Ok(Self(dir))
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+
     /// A copy of `dir`, made before `deadline`, unless it is too large. It is
     /// whole: a prover that got a part of a proof might find nothing wrong.
     fn of(dir: &Path, deadline: Instant) -> Result<Option<Self>> {
-        let copy = tempfile::Builder::new().prefix("echidna-copy-").tempdir()?;
-        copies().push(copy.path().to_path_buf());
-        let copy = Self(copy);
+        let copy = Self::new()?;
         let mut left = Left {
             files: MOST_FILES,
             bytes: MOST_BYTES,
             deadline,
         };
-        Ok(left.copy_directory(dir, copy.0.path())?.then_some(copy))
+        Ok(left.copy_directory(dir, copy.path())?.then_some(copy))
     }
 }
 
-impl Drop for ScratchCopy {
+impl Drop for Scratch {
     fn drop(&mut self) {
-        copies().retain(|path| path != self.0.path());
+        if let Ok(own) = self.path().canonicalize() {
+            all_scratch().retain(|path| *path != own);
+        }
     }
 }
 
@@ -529,7 +558,8 @@ struct Left {
 impl Left {
     /// Copy the directory `from` into `to`, which exists. False if it is too
     /// large. What this process cannot read is left out: a prover that runs
-    /// without the sandbox could not read it either.
+    /// without the sandbox could not read it either. So is a [`Scratch`]: with the
+    /// temporary directory in the project, `to` itself is below `from`.
     fn copy_directory(&mut self, from: &Path, to: &Path) -> Result<bool> {
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
@@ -545,6 +575,8 @@ impl Left {
             self.files = files;
             let whole = if about.is_symlink() {
                 std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
+                true
+            } else if about.is_dir() && is_scratch(&source) {
                 true
             } else if about.is_dir() {
                 std::fs::create_dir(&target)?;
@@ -649,7 +681,7 @@ fn views(
         shown.name(cwd, View::Copy);
     }
     for path in run.command.get_args().flat_map(|arg| paths_in(arg, cwd)) {
-        let to_be_written = || path.parent().is_some_and(|d| d.starts_with(&shown.temp));
+        let to_be_written = || path.parent().is_some_and(is_scratch);
         if path.exists() || to_be_written() {
             shown.name(&path, View::Copy);
         }
@@ -671,7 +703,7 @@ fn views(
     Ok(shown.views)
 }
 
-fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<ScratchCopy>)> {
+fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<Scratch>)> {
     let deadline = Instant::now() + run.limit;
     let command = &run.command;
     let cwd = match command.get_current_dir() {
@@ -700,11 +732,11 @@ fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<Sc
     let mut copies = Vec::new();
     for (path, view) in &views {
         let copy = match view {
-            View::Copy if path.is_dir() => ScratchCopy::of(path, deadline)?,
+            View::Copy if path.is_dir() => Scratch::of(path, deadline)?,
             _ => None,
         };
         let (option, source) = match (&copy, view) {
-            (Some(copy), _) => ("--bind", copy.0.path()),
+            (Some(copy), _) => ("--bind", copy.path()),
             (None, View::Writable) => ("--bind-try", path.as_path()),
             (None, _) => ("--ro-bind-try", path.as_path()),
         };
@@ -752,6 +784,44 @@ mod tests {
         );
         // Its parent is the home directory.
         assert_eq!(shown_for("bin/z3"), ["bin"]);
+    }
+
+    #[test]
+    fn only_a_scratch_directory_is_writable() {
+        let scratch = Scratch::new().unwrap();
+        let users = tempfile::tempdir().unwrap();
+        let below = scratch.path().join("below");
+        std::fs::create_dir(&below).unwrap();
+        let out = scratch.path().join("out");
+        std::os::unix::fs::symlink(users.path(), &out).unwrap();
+
+        assert!(is_scratch(scratch.path()) && is_scratch(&below));
+        assert!(!is_scratch(users.path()));
+        assert!(!is_scratch(&out), "a link that leads out");
+
+        let was = scratch.path().to_path_buf();
+        drop(scratch);
+        std::fs::create_dir(&was).unwrap();
+        assert!(!is_scratch(&was), "it is echidna's no more");
+        std::fs::remove_dir(&was).unwrap();
+    }
+
+    /// Regression: the copy held a copy of itself, and so on.
+    #[test]
+    fn a_copy_does_not_hold_itself() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("proof"), "p").unwrap();
+        let temp = project.path().join("tmp");
+        std::fs::create_dir(&temp).unwrap();
+        let copy = Scratch::below(&temp).unwrap();
+        let mut left = Left {
+            files: 100,
+            bytes: 100,
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        assert!(left.copy_directory(project.path(), copy.path()).unwrap());
+        assert_eq!(std::fs::read(copy.path().join("proof")).unwrap(), b"p");
+        assert_eq!(copy.path().join("tmp").read_dir().unwrap().count(), 0);
     }
 
     #[test]
@@ -810,7 +880,7 @@ mod tests {
         std::fs::write(&file, "a").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
         std::os::unix::fs::symlink("lib/a.agda", from.path().join("link")).unwrap();
-        let copy = ScratchCopy::of(from.path(), soon).unwrap().unwrap();
+        let copy = Scratch::of(from.path(), soon).unwrap().unwrap();
         let place = copy.0.path().to_path_buf();
         let same = place.join("lib/a.agda");
         assert_eq!(std::fs::read(&same).unwrap(), b"a");
@@ -820,11 +890,11 @@ mod tests {
         };
         assert_eq!(about(&same), about(&file));
         assert_eq!(std::fs::read(place.join("link")).unwrap(), b"a");
-        assert!(copies().contains(&place), "it is removed on Ctrl-C");
+        assert!(all_scratch().contains(&place), "it is removed on Ctrl-C");
         drop(copy);
-        assert!(!place.exists() && !copies().contains(&place));
+        assert!(!place.exists() && !all_scratch().contains(&place));
 
-        let late = ScratchCopy::of(from.path(), Instant::now() - Duration::from_secs(1));
+        let late = Scratch::of(from.path(), Instant::now() - Duration::from_secs(1));
         assert_eq!(late.unwrap_err().kind(), ErrorKind::TimedOut);
         // There is no room for the copy: nobody gets a part of the file.
         let mut full = std::fs::OpenOptions::new()
@@ -841,7 +911,7 @@ mod tests {
         // Larger than allowed, without writing that much.
         let large = std::fs::File::create(from.path().join("large")).unwrap();
         large.set_len(MOST_BYTES).unwrap();
-        assert!(ScratchCopy::of(from.path(), soon).unwrap().is_none());
+        assert!(Scratch::of(from.path(), soon).unwrap().is_none());
     }
 
     #[test]

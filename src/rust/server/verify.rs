@@ -209,10 +209,7 @@ pub(super) async fn verify_raw_handler(
     // Write content to a temp file with the right extension.
     // The directory is this request's own: the file name is fixed, so a
     // shared one would hand one client's proof to another client's solver.
-    let tmp = match tempfile::Builder::new()
-        .prefix("echidna_verify_raw_")
-        .tempdir()
-    {
+    let tmp = match echidna::provers::sandbox::Scratch::new() {
         Ok(dir) => dir,
         Err(e) => {
             return Ok(Json(VerifyRawResponse::no_answer(format!(

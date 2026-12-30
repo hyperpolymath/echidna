@@ -384,8 +384,8 @@ impl ProverBackend for CBMCBackend {
         };
 
         // Write C source to a temporary file (CBMC requires a file)
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for CBMC")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for CBMC")?;
         let tmp_file = tmp_dir.path().join("program.c");
         tokio::fs::write(&tmp_file, &c_source)
             .await

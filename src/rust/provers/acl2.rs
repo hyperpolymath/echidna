@@ -1282,10 +1282,7 @@ pub(super) async fn run_acl2_events(
         return Err(anyhow!("{prover}: the source has no event to prove"));
     }
 
-    let dir = tempfile::Builder::new()
-        .prefix("echidna-acl2-")
-        .tempdir()
-        .context("Failed to create ACL2 temp dir")?;
+    let dir = super::sandbox::Scratch::new().context("Failed to create ACL2 temp dir")?;
     let input = dir.path().join("check.lisp");
     tokio::fs::write(&input, source)
         .await

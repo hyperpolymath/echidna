@@ -236,10 +236,7 @@ impl CoqBackend {
     /// not beside the source, which is read-only in a sandbox and the user's
     /// everywhere.
     async fn compile(&self, source: &Path) -> Result<std::process::Output> {
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-coq-")
-            .tempdir()
-            .context("Failed to create Coq temp dir")?;
+        let dir = super::sandbox::Scratch::new().context("Failed to create Coq temp dir")?;
         // The object file must be named after the source.
         let object = dir
             .path()

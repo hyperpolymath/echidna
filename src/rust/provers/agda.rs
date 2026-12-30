@@ -418,10 +418,7 @@ impl ProverBackend for AgdaBackend {
         }
         if let Some(source) = state.metadata.get("agda_source").and_then(|v| v.as_str()) {
             // Agda wants the file name to match the top-level module name.
-            let dir = tempfile::Builder::new()
-                .prefix("echidna-agda-")
-                .tempdir()
-                .context("Agda: tempdir")?;
+            let dir = super::sandbox::Scratch::new().context("Agda: tempdir")?;
             let module = module_name(source).unwrap_or("Check");
             let file = format!("{}.agda", module.replace('.', "/"));
             let input = dir.path().join(&file);

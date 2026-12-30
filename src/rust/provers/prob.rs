@@ -233,7 +233,7 @@ impl ProverBackend for ProBBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tmp_dir = tempfile::tempdir().context("ProB: temporary directory")?;
+        let tmp_dir = super::sandbox::Scratch::new().context("ProB: temporary directory")?;
         let machine = tmp_dir.path().join("EchidnaProblem.mch");
         if state.metadata.contains_key("prob_source") {
             let source = verdict::required_source("ProB", state, "prob_source")?;

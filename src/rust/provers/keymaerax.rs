@@ -174,7 +174,7 @@ impl KeYmaeraXBackend {
     }
 
     async fn run_source(&self, kyx: &str) -> Result<bool> {
-        let dir = tempfile::tempdir().context("KeYmaera X: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("KeYmaera X: tempdir")?;
         let path = dir.path().join("problem.kyx");
         tokio::fs::write(&path, kyx.as_bytes())
             .await

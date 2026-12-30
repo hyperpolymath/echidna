@@ -617,10 +617,7 @@ impl ProverBackend for MizarBackend {
         check_article_text(source)?;
         // Mizar takes article names of at most eight characters, so the
         // directory carries the unique part.
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-mizar-")
-            .tempdir()
-            .context("Failed to create Mizar temp dir")?;
+        let dir = super::sandbox::Scratch::new().context("Failed to create Mizar temp dir")?;
         let article = dir.path().join("article.miz");
         fs::write(&article, source)
             .await

@@ -200,7 +200,7 @@ impl ProverBackend for TLAPSBackend {
             .nth(1)
             .filter(|m| m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
             .context("TLAPS: the source has no MODULE header")?;
-        let dir = tempfile::tempdir().context("TLAPS: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("TLAPS: tempdir")?;
         let path = dir.path().join(format!("{module}.tla"));
         tokio::fs::write(&path, input.as_bytes()).await?;
         self.run_file(&path, &input).await

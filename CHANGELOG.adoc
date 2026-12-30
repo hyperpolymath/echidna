@@ -8,6 +8,13 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — a proof below the temporary directory, 2026-12-30
+
+* The sandbox showed every directory below the temporary directory writable, because
+echidna works there. So a hostile prover could change a proof that a user kept there.
+Only the directories that echidna made for the run are writable now.
+* Those directories are removed on Ctrl-C as well.
+
 ==== Changed — provers are confined by default, 2026-12-30
 
 * *Every prover runs under bubblewrap now, and is not started where that is not

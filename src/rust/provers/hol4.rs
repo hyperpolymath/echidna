@@ -2370,10 +2370,7 @@ impl ProverBackend for Hol4Backend {
         {
             bail!("HOL4: the script states no theorem");
         }
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-hol4-")
-            .tempdir()
-            .context("Failed to create HOL4 temp dir")?;
+        let dir = super::sandbox::Scratch::new().context("Failed to create HOL4 temp dir")?;
         let input = dir.path().join("checkScript.sml");
         tokio::fs::write(&input, source)
             .await

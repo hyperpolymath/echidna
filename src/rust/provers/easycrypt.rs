@@ -236,7 +236,7 @@ impl ProverBackend for EasyCryptBackend {
         }
         // Without a source there is no proof either: `to_ec` writes `admit`.
         let source = verdict::required_source("EasyCrypt", state, "ec_source")?;
-        let dir = tempfile::tempdir().context("EasyCrypt: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("EasyCrypt: tempdir")?;
         let path = dir.path().join("echidna_goal.ec");
         tokio::fs::write(&path, source.as_bytes())
             .await

@@ -142,8 +142,8 @@ impl SpinBackend {
     async fn run_model(&self, model: &Path) -> Result<bool> {
         // SPIN writes `pan.c` and `pan` to the current directory and runs
         // them, so two runs that share a directory can swap verifiers.
-        let work_dir =
-            tempfile::tempdir().context("Failed to create working directory for SPIN")?;
+        let work_dir = super::sandbox::Scratch::new()
+            .context("Failed to create working directory for SPIN")?;
         let model = std::path::absolute(model).context("SPIN: model path")?;
         let output = run_without_input(
             "SPIN",
@@ -369,8 +369,8 @@ impl ProverBackend for SpinBackend {
         };
 
         // Write Promela to a temporary file (spin -run requires a file)
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for SPIN")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for SPIN")?;
         let tmp_file = tmp_dir.path().join("model.pml");
         tokio::fs::write(&tmp_file, &promela_code)
             .await

@@ -47,7 +47,7 @@ pub(crate) struct KillGroup {
     #[cfg(unix)]
     leader: Option<nix::unistd::Pid>,
     /// Dropped after the group has been killed.
-    _copies: Vec<super::sandbox::ScratchCopy>,
+    _copies: Vec<super::sandbox::Scratch>,
 }
 
 /// The leaders of the groups that are guarded now.
@@ -79,7 +79,7 @@ pub async fn stop_provers_on_signal() -> std::io::Result<()> {
         number = received(SignalKind::hangup()) => number?,
     };
     live().iter().copied().for_each(kill_group);
-    super::sandbox::remove_copies();
+    super::sandbox::remove_scratch();
     std::process::exit(128 + number)
 }
 
@@ -455,9 +455,7 @@ pub(crate) async fn check_text(
     source: &str,
     config: &ProverConfig,
 ) -> Result<Output> {
-    let dir = tempfile::Builder::new()
-        .prefix("echidna-")
-        .tempdir()
+    let dir = super::sandbox::Scratch::new()
         .with_context(|| format!("{prover}: creating the input directory"))?;
     let input = dir.path().join(file_name);
     tokio::fs::write(&input, source)
@@ -750,6 +748,13 @@ mod tests {
             for start in [".output()", ".spawn()", ".status()", "process::Command"] {
                 if squeezed.contains(start) {
                     faults.push(format!("{name}: {start}"));
+                }
+            }
+            // The sandbox would not know it for echidna's own, so what a prover
+            // writes there would be lost.
+            for made in ["tempdir()", "tempdir_in("] {
+                if squeezed.contains(made) {
+                    faults.push(format!("{name}: {made} instead of sandbox::Scratch"));
                 }
             }
         }

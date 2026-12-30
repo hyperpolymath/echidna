@@ -512,8 +512,8 @@ impl ProverBackend for SeaHornBackend {
             return Err(anyhow!("SeaHorn: the program has no assertion to verify"));
         }
         // Determine input: either a referenced file or generated C source
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for SeaHorn")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for SeaHorn")?;
 
         let input_path =
             if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
