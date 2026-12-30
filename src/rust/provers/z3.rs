@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::outcome::{classify_anyhow_error, ProverOutcome};
-use super::smt_verdict::{conjoin, script_verdict, solver_error, ScriptVerdict};
+use super::smt_verdict::{conjoin, script_verdict, solver_error, ScriptVerdict, NOTHING_TO_CHECK};
 use super::{ProverBackend, ProverConfig, ProverKind};
 use crate::core::{Context as ProofContext, Goal, ProofState, Tactic, TacticResult, Term};
 use crate::nesting::{deepen, nested};
@@ -338,7 +338,7 @@ impl ProverBackend for Z3Backend {
         }
 
         if state.goals.is_empty() {
-            return Ok(true);
+            return Err(anyhow!("Z3: {NOTHING_TO_CHECK}"));
         }
         if state
             .goals
@@ -396,10 +396,11 @@ impl ProverBackend for Z3Backend {
             });
         }
 
-        // Short-circuit trivial cases exactly as `verify_proof` does.
+        // Short-circuit these cases exactly as `verify_proof` does.
         if state.goals.is_empty() {
-            return Ok(ProverOutcome::Proved {
-                elapsed_ms: start.elapsed().as_millis() as u64,
+            return Ok(ProverOutcome::InvalidInput {
+                reason: NOTHING_TO_CHECK.to_string(),
+                location: None,
             });
         }
         if state
