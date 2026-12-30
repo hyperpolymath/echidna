@@ -45,18 +45,7 @@ impl MiniSatBackend {
 
     /// Convert clauses back to DIMACS CNF format string
     fn to_dimacs(num_vars: usize, clauses: &[Vec<i64>]) -> String {
-        let mut output = String::new();
-        output.push_str("c ECHIDNA MiniSat Export\n");
-        output.push_str("c Generated DIMACS CNF file\n");
-        output.push_str(&format!("p cnf {} {}\n", num_vars, clauses.len()));
-
-        for clause in clauses {
-            let lits: Vec<String> = clause.iter().map(|l| l.to_string()).collect();
-            output.push_str(&lits.join(" "));
-            output.push_str(" 0\n");
-        }
-
-        output
+        super::dimacs::write("MiniSat", num_vars, clauses)
     }
 
     /// Convert a clause (`Vec<i64>`) into a Term representation
@@ -145,56 +134,7 @@ impl ProverBackend for MiniSatBackend {
     }
 
     async fn apply_tactic(&self, state: &ProofState, tactic: &Tactic) -> Result<TacticResult> {
-        match tactic {
-            Tactic::Custom {
-                prover,
-                command,
-                args,
-            } if prover == "minisat" => match command.as_str() {
-                "add-clause" => {
-                    let literals: Result<Vec<i64>, _> =
-                        args.iter().map(|a| a.parse::<i64>()).collect();
-
-                    match literals {
-                        Ok(lits) => {
-                            let new_state = super::dimacs::add_clause(state, &lits, tactic);
-                            Ok(TacticResult::Success(new_state))
-                        },
-                        Err(_) => Ok(TacticResult::Error(
-                            "add-clause requires integer literal arguments".to_string(),
-                        )),
-                    }
-                },
-
-                "unit-propagate" => {
-                    let mut new_state = state.clone();
-                    new_state.proof_script.push(tactic.clone());
-                    Ok(TacticResult::Success(new_state))
-                },
-
-                "resolution" => {
-                    let mut new_state = state.clone();
-                    new_state.proof_script.push(tactic.clone());
-                    Ok(TacticResult::Success(new_state))
-                },
-
-                _ => Ok(TacticResult::Error(format!(
-                    "Unknown MiniSat tactic: {}",
-                    command
-                ))),
-            },
-
-            Tactic::Simplify => {
-                let mut new_state = state.clone();
-                new_state.proof_script.push(tactic.clone());
-                Ok(TacticResult::Success(new_state))
-            },
-
-            _ => Ok(TacticResult::Error(format!(
-                "Tactic {:?} not supported for MiniSat",
-                tactic
-            ))),
-        }
+        Ok(super::dimacs::apply_tactic("MiniSat", state, tactic))
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
@@ -244,24 +184,7 @@ impl ProverBackend for MiniSatBackend {
     }
 
     async fn suggest_tactics(&self, state: &ProofState, limit: usize) -> Result<Vec<Tactic>> {
-        let tactics = vec![
-            Tactic::Custom {
-                prover: "minisat".to_string(),
-                command: "add-clause".to_string(),
-                args: vec!["1".to_string(), "2".to_string()],
-            },
-            Tactic::Custom {
-                prover: "minisat".to_string(),
-                command: "unit-propagate".to_string(),
-                args: vec![],
-            },
-            Tactic::Custom {
-                prover: "minisat".to_string(),
-                command: "resolution".to_string(),
-                args: vec![],
-            },
-            Tactic::Simplify,
-        ];
+        let tactics = super::dimacs::tactics("minisat");
 
         Ok(
             crate::provers::gnn_augment_tactics(&self.config, state, "minisat", tactics, limit)

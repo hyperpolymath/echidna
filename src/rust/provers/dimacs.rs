@@ -11,7 +11,7 @@
 //! cannot be put to the solver whole (a term that is not a clause set, a premise
 //! the encoding would drop, no clause at all) is an error, never `true`.
 
-use crate::core::{Goal, Hypothesis, ProofState, Tactic, Term};
+use crate::core::{Goal, Hypothesis, ProofState, Tactic, TacticResult, Term};
 use anyhow::{anyhow, bail, Result};
 use std::process::Output;
 
@@ -170,6 +170,68 @@ pub(super) fn add_clause(state: &ProofState, clause: &[i64], tactic: &Tactic) ->
     state.goals.extend(lemmas);
     state.proof_script.push(tactic.clone());
     state
+}
+
+/// The tactics that the backend of `prover` knows. All but `add-clause` are only
+/// written down in the proof script; the solver does that work itself.
+pub(super) fn apply_tactic(prover: &str, state: &ProofState, tactic: &Tactic) -> TacticResult {
+    let noted = || {
+        let mut state = state.clone();
+        state.proof_script.push(tactic.clone());
+        TacticResult::Success(state)
+    };
+    match tactic {
+        Tactic::Custom {
+            prover: named,
+            command,
+            args,
+        } if *named == prover.to_lowercase() => match command.as_str() {
+            "add-clause" => {
+                let clause: std::result::Result<Vec<i64>, _> =
+                    args.iter().map(|literal| literal.parse()).collect();
+                match clause {
+                    Ok(clause) => TacticResult::Success(add_clause(state, &clause, tactic)),
+                    Err(_) => TacticResult::Error(
+                        "add-clause requires integer literal arguments".to_string(),
+                    ),
+                }
+            },
+            "unit-propagate" | "resolution" => noted(),
+            _ => TacticResult::Error(format!("Unknown {prover} tactic: {command}")),
+        },
+        Tactic::Simplify => noted(),
+        _ => TacticResult::Error(format!("Tactic {tactic:?} not supported for {prover}")),
+    }
+}
+
+/// The tactics to suggest for the backend named `prover`.
+pub(super) fn tactics(prover: &str) -> Vec<Tactic> {
+    let custom = |command: &str, args: &[&str]| Tactic::Custom {
+        prover: prover.to_string(),
+        command: command.to_string(),
+        args: args.iter().map(|arg| (*arg).to_string()).collect(),
+    };
+    vec![
+        custom("add-clause", &["1", "2"]),
+        custom("unit-propagate", &[]),
+        custom("resolution", &[]),
+        Tactic::Simplify,
+    ]
+}
+
+/// A clause set as a DIMACS file.
+pub(super) fn write(prover: &str, num_vars: usize, clauses: &[Vec<i64>]) -> String {
+    let mut text = format!(
+        "c ECHIDNA {prover} Export\nc Generated DIMACS CNF file\np cnf {num_vars} {}\n",
+        clauses.len()
+    );
+    for clause in clauses {
+        for literal in clause {
+            text.push_str(&format!("{literal} "));
+        }
+        text.push_str("0\n");
+    }
+    text
 }
 
 /// A clause set that no assignment satisfies exactly if every goal of `state`
@@ -362,6 +424,32 @@ mod tests {
         let mut defined = state(vec![goal(&[&[1]], lit(1))]);
         defined.goals[0].hypotheses[0].body = Some(lit(2));
         assert!(negated_claim("P", &defined).is_err());
+    }
+
+    #[test]
+    fn the_suggested_tactics_are_known_to_their_backend_only() {
+        let before = refutation("p cnf 1 1\n1 0\n").unwrap();
+        for tactic in tactics("cadical") {
+            let known = apply_tactic("CaDiCaL", &before, &tactic);
+            let TacticResult::Success(after) = known else {
+                panic!("{tactic:?}: {known:?}");
+            };
+            assert_eq!(after.proof_script.len(), 1);
+            // A lemma is one more goal, and nothing else is.
+            let lemma =
+                matches!(&tactic, Tactic::Custom { command, .. } if command == "add-clause");
+            assert_eq!(after.goals.len(), 1 + usize::from(lemma));
+            let other = apply_tactic("Kissat", &before, &tactic);
+            let refused = matches!(other, TacticResult::Error(_));
+            assert_eq!(refused, !matches!(tactic, Tactic::Simplify), "{tactic:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_clause_is_written_as_one() {
+        let text = write("P", 2, &[vec![1, -2], vec![]]);
+        assert!(text.ends_with("p cnf 2 2\n1 -2 0\n0\n"), "{text}");
+        assert_eq!(parse(&text).unwrap().2, [vec![1, -2], vec![]]);
     }
 
     #[test]
