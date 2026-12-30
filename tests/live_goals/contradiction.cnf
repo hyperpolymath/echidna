@@ -1,0 +1,4 @@
+c The negated claim: not both p and not p.
+p cnf 1 2
+1 0
+-1 0

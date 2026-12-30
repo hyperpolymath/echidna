@@ -100,6 +100,9 @@ checkers (SPIN, NuSMV, TLC, UPPAAL), auto-active verifiers (Dafny,
 Why3), security tools (Tamarin, ProVerif, CryptoVerif, EasyCrypt), and
 more.
 
+The SAT solvers read a DIMACS file as the SMT solvers read a script: it states the
+negation of the claim, and `+UNSATISFIABLE+` proves it.
+
 These are reachable via the Rust API:
 
 [source,rust]

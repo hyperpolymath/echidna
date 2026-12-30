@@ -33,57 +33,59 @@ contractile-tour:
 
 # ── MUST (Physical State Checks) ──────────────────────────────────────
 # Source: .machine_readable/contractiles/must/Mustfile.a2ml
+# The recipes run what is written there.
 
-must-check: must-license-present must-readme-present must-spdx-headers must-no-banned-files
-    @echo 'All must checks passed'
+must-check: must-spdx-headers
+    scripts/ci/check-contracts.sh must
 
 must-license-present:
-    test -f LICENSE
+    scripts/ci/check-contracts.sh license-present
 
 must-readme-present:
-    test -f README.adoc || test -f README.md
+    scripts/ci/check-contracts.sh readme-present
 
 must-spdx-headers:
     find . -name '*.rs' -o -name '*.res' -o -name '*.gleam' | head -20 | xargs -r grep -L 'SPDX-License-Identifier' | wc -l | grep -q '^0$'
 
 must-no-banned-files:
-    test ! -f Dockerfile && test ! -f Makefile
+    scripts/ci/check-contracts.sh no-dockerfiles no-makefiles
 
 # ── TRUST (Integrity & Provenance Verification) ───────────────────────
 # Source: .machine_readable/contractiles/trust/Trustfile.a2ml
+# The recipes run what is written there.
 
-trust-verify: trust-license-content trust-no-secrets trust-gpg-signed trust-shas-pinned trust-no-fake-shas trust-cargo-lock-tracked trust-axiom-tracker trust-sandbox-enforced trust-totality-enforced trust-no-banned-token-in-abi
-    @echo 'All trust verifications passed'
+trust-verify:
+    scripts/ci/check-contracts.sh trust
 
 trust-license-content:
-    grep -qE 'SPDX-License-Identifier|MIT|Apache|MPL|AGPL|PMPL' LICENSE
+    scripts/ci/check-contracts.sh T001
 
 trust-no-secrets:
-    test ! -f .env && test ! -f credentials.json && test ! -f .env.local && test ! -f .secrets
+    scripts/ci/check-contracts.sh T002
 
 trust-gpg-signed:
-    git log -1 --pretty='%G?' | grep -qE '[GN]'
+    scripts/ci/check-contracts.sh T010
 
 trust-shas-pinned:
-    ! grep -rE 'uses: [^/]+/[^@]+@(main|master|v[0-9]+\.?[0-9]*\.?[0-9]*)' .github/workflows/ | grep -v '^#'
+    scripts/ci/check-contracts.sh T020
 
 trust-no-fake-shas:
-    @if [ -x scripts/verify-action-shas.sh ]; then bash scripts/verify-action-shas.sh 2>&1 | (! grep -q 'FAKE'); else echo 'T021 SKIP: scripts/verify-action-shas.sh not present'; fi
+    scripts/ci/check-contracts.sh T021
 
 trust-cargo-lock-tracked:
-    test -f Cargo.lock && git ls-files --error-unmatch Cargo.lock > /dev/null
+    scripts/ci/check-contracts.sh T022
 
 trust-axiom-tracker:
-    grep -q 'AxiomTracker\|axiom_tracker' src/rust/dispatch.rs
+    scripts/ci/check-contracts.sh T030
 
 trust-sandbox-enforced:
-    cargo test --locked --lib every_backend_uses_a_limited_run && ECHIDNA_REQUIRE_SANDBOX=1 cargo test --locked --test sandbox_test
+    scripts/ci/check-contracts.sh T040
 
 trust-totality-enforced:
-    grep -q '%default total' src/abi/echidnaabi.ipkg
+    scripts/ci/check-contracts.sh T050
 
 trust-no-banned-token-in-abi:
-    @if grep -rnE 'believe_me|assert_total|postulate|prim__crash' src/abi/ 2>/dev/null | grep -v -- "--" | head -1; then echo "T051 FAIL: banned token in src/abi/"; exit 1; else echo 'T051 OK'; fi
+    scripts/ci/check-contracts.sh T051
 
 # ── ADJUST (Adaptive Maintenance) ─────────────────────────────────────
 # Source: .machine_readable/contractiles/adjust/Adjustfile.a2ml

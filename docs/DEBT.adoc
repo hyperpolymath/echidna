@@ -461,8 +461,10 @@ jobs pass.
 *2026-12-28:* the owner chose to write the tests. Eight of the 35 are covered
 (end-to-end, runtime, reflexive, lifecycle, regression, proof regression,
 type-safe and drift), 27 are left, and the check now also refuses a row whose
-reference is not a file of this repository. Of sweep 2 only `+CTR+` is left: no
-gate runs the Must and Trust contracts, and several fail as they are written.
+reference is not a file of this repository.
+
+*2026-12-29:* eleven are covered, 24 are left. Sweep 2 is done: the Must and Trust
+contracts are run on every pull request (`+scripts/ci/check-contracts.sh+`).
 
 The check is doing its job: those IDs are declared and not covered. The
 owner decides how it closes: cover the IDs (sweep 2), or take the
@@ -472,24 +474,27 @@ them `+covered+` without a reference would be a silent green.
 [source,bash]
 ----
 bash scripts/ci/check-proven-coverage.sh >/dev/null 2>&1; echo "exit=$?"   # 1
-bash scripts/ci/check-proven-coverage.sh 2>&1 | grep -c 'expected a covered'   # 27
-grep -c planned .proven/coverage.tsv   # 27
+bash scripts/ci/check-proven-coverage.sh 2>&1 | grep -c 'expected a covered'   # 24
+grep -c planned .proven/coverage.tsv   # 24
 ----
 
 ==== C9. The dispatcher leaves out steps that the documents promised
 
 Since 2026-12-29 a prover can be confined (`+provers::sandbox+`), but only when
 `+--sandbox bwrap+` or `+ECHIDNA_SANDBOX+` asks for it, and the result does not say
-whether it was. Ruling D-D (ULTRAPLAN) makes the sandbox the default, once it
-is shown to work in the production container. The coprocessors and
+whether it was. Ruling D-D (ULTRAPLAN) makes the sandbox the default. The
+production image holds bubblewrap, and `+scripts/ci/check-image-sandbox.sh+` shows
+that Z3 and Lean work in it, when the container is started with `+--security-opt
+'unmask=/proc/*'+`. The images in `+.containerization/+` do not hold it yet. The coprocessors and
 `+drat-trim+` start their programs without it. The dispatcher checks no
 certificate (`+has_certificate+` is always false) and does not use the mutation,
-Pareto or statistics modules, although Trustfile contracts T032 to T034 say it
-does.
+Pareto or statistics modules. Trustfile contracts T032 to T034 said it does; they
+were withdrawn on 2026-12-29 until it is so.
 
-To close it, run the sandbox tests in the production image, make the sandbox the
+To close it, put bubblewrap in the other images, make the sandbox the
 default and record an opt-out in the result, start the coprocessors through
-`+provers::sandbox::Command+`, and wire in or withdraw the other steps.
+`+provers::sandbox::Command+`, and wire in the other steps, each
+with its contract.
 
 ==== C10. The translators between SMT-LIB and TPTP change the meaning of a formula
 

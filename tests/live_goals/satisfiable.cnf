@@ -1,0 +1,4 @@
+c These clauses can be satisfied, so they prove nothing.
+p cnf 2 2
+1 2 0
+-1 0

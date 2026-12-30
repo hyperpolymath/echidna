@@ -13,7 +13,7 @@ REF	covered	rust	tests/reflexive_test.rs
 LCY	covered	rust	tests/interrupt_test.rs
 REG	covered	rust	tests/live_service_regressions.rs
 REG	covered	rust	tests/arbitration_regression_test.rs
-CTR	planned	-	s2 the Must and Trust contracts are not run by any gate, and several fail as written
+CTR	covered	bash	scripts/ci/test-check-contracts.sh
 PRF	covered	idris2	.github/workflows/idris2-abi-ci.yml
 PRF	covered	agda	.github/workflows/agda-meta-checker.yml
 TSF	covered	idris2	scripts/abi-fixtures.sh
