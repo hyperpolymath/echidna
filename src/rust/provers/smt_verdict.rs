@@ -17,6 +17,10 @@
 
 use super::outcome::ProverOutcome;
 
+/// A state without a script and without a goal: whoever asks about it claims
+/// nothing, so nothing is proved.
+pub(crate) const NOTHING_TO_CHECK: &str = "there is no script and no goal to check";
+
 /// What a solver run says about a script.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptVerdict {

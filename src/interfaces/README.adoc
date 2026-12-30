@@ -63,12 +63,9 @@ cd src/interfaces/rest && cargo run
 
 === Integration with ECHIDNA Core
 
-All interfaces communicate with the ECHIDNA core via: - *Option 1:* FFI
-(Foreign Function Interface) - direct Rust calls - *Option 2:* IPC
-(Inter-Process Communication) - message passing - *Option 3:* Shared
-library - dynamic linking
-
-*TODO:* Implement core integration layer
+The servers use the core library directly. A proof that a client works on is an
+`+echidna::session::Session+`, the same in all three: it is a success when its prover
+has checked it, and on no other ground.
 
 === Architecture
 

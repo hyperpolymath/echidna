@@ -23,6 +23,11 @@ use std::cell::Cell;
 /// one level takes over 4 KiB.
 pub const MAX_NESTING: usize = 256;
 
+/// The text would build a tree taller than [`MAX_NESTING`].
+#[derive(Debug, thiserror::Error)]
+#[error("nested more than {MAX_NESTING} levels deep")]
+pub struct TooDeep;
+
 /// Stack kept free below a recursive call. One level of the largest parser
 /// (PVS, eleven functions) takes about 20 KiB in an unoptimised build.
 const RED_ZONE: usize = 128 * 1024;
@@ -70,7 +75,7 @@ impl Drop for Part {
 
 fn check() -> Result<()> {
     if DEPTH.get() + HEIGHT.get() > MAX_NESTING {
-        bail!("nested more than {MAX_NESTING} levels deep");
+        bail!(TooDeep);
     }
     Ok(())
 }
