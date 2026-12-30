@@ -171,10 +171,16 @@ pub struct Command {
 
 impl Command {
     /// The command `program`, confined as `config` says.
+    ///
+    /// Its locale is always the same. Tamarin stops at the first `∀` that it
+    /// writes in the locale of a container or a server, and in a user's language
+    /// a prover may word its verdict in a way that no backend reads.
     pub fn new(program: impl AsRef<OsStr>, config: &ProverConfig) -> Self {
         let configured = config.library_paths.iter().chain(&config.project_root);
+        let mut command = std::process::Command::new(program);
+        command.env("LC_ALL", "C.UTF-8").env_remove("LANGUAGE");
         Self {
-            command: std::process::Command::new(program),
+            command,
             mode: config.sandbox.in_effect(),
             configured: configured.cloned().collect(),
             project: config
@@ -784,6 +790,14 @@ mod tests {
         );
         // Its parent is the home directory.
         assert_eq!(shown_for("bin/z3"), ["bin"]);
+    }
+
+    #[test]
+    fn every_prover_has_the_same_locale() {
+        let command = Command::new("prover", &ProverConfig::default());
+        let variables = environment(&command.command);
+        assert_eq!(variables.get(OsStr::new("LC_ALL")).unwrap(), "C.UTF-8");
+        assert!(!variables.contains_key(OsStr::new("LANGUAGE")));
     }
 
     #[test]

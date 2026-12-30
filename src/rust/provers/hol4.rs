@@ -818,18 +818,29 @@ impl HOL4Parser {
         }
     }
 
-    fn parse_quantified(&mut self, quantifier: HOL4Quantifier) -> Result<HOL4Term> {
-        self.skip_whitespace();
+    /// One variable of a binder: `x`, `x:num` or `(x:num)`.
+    fn parse_bound_variable(&mut self) -> Result<(String, Option<HOL4Type>)> {
+        let in_brackets = self.try_consume("(");
         let var = self.parse_identifier()?;
-
         let var_type = if self.try_consume(":") {
             Some(self.parse_type()?)
         } else {
             None
         };
+        if in_brackets {
+            self.expect_char(')')?;
+        }
+        Ok((var, var_type))
+    }
 
-        self.expect_char('.')?;
-        let body = self.parse_term()?;
+    /// `x y. body`, after the quantifier: one quantifier for each variable.
+    fn parse_quantified(&mut self, quantifier: HOL4Quantifier) -> Result<HOL4Term> {
+        let (var, var_type) = self.parse_bound_variable()?;
+        let body = if self.try_consume(".") {
+            self.parse_term()?
+        } else {
+            nested(|| self.parse_quantified(quantifier.clone()))?
+        };
 
         Ok(HOL4Term::Quant {
             quantifier,
@@ -840,17 +851,12 @@ impl HOL4Parser {
     }
 
     fn parse_lambda(&mut self) -> Result<HOL4Term> {
-        self.skip_whitespace();
-        let var = self.parse_identifier()?;
-
-        let var_type = if self.try_consume(":") {
-            Some(self.parse_type()?)
+        let (var, var_type) = self.parse_bound_variable()?;
+        let body = if self.try_consume(".") {
+            self.parse_term()?
         } else {
-            None
+            nested(|| self.parse_lambda())?
         };
-
-        self.expect_char('.')?;
-        let body = self.parse_term()?;
 
         Ok(HOL4Term::Abs {
             var,
@@ -1220,9 +1226,23 @@ impl HOL4Parser {
             bail!("Expected term quotes in store_thm");
         }
 
-        let statement = self.parse_term()?;
-
-        self.skip_whitespace();
+        // HOL4 reads the script itself. A statement that is not understood here is
+        // kept as text: without it the script would seem to state nothing.
+        let start = self.pos;
+        let statement = match self.parse_term() {
+            Ok(statement) if self.at("`") => statement,
+            _ => {
+                self.pos = start;
+                while self.peek().is_some_and(|c| c != '`') {
+                    self.advance();
+                }
+                let text: String = self.input[start..self.pos].iter().collect();
+                HOL4Term::Var {
+                    name: text.trim().to_string(),
+                    ty: None,
+                }
+            },
+        };
         self.try_consume("``");
         self.try_consume("`");
 
@@ -2684,6 +2704,44 @@ mod tests {
                 proved,
                 "{theorem}"
             );
+        }
+    }
+
+    /// Regression: such a theorem was dropped, and the script refused for
+    /// stating nothing.
+    #[tokio::test]
+    async fn a_theorem_is_kept_whatever_its_statement() -> Result<()> {
+        let backend = Hol4Backend::new(ProverConfig::default());
+        for statement in [
+            "!x y:'a. x = y",
+            "!(x:num) y z. x = y",
+            "?f. !x. f x = (\\a b. a) x x",
+            "{x | x < 3} SUBSET @@ not read here",
+        ] {
+            let script = format!(
+                "open HolKernel;\nval a = store_thm(\"a\", ``{statement}``, REWRITE_TAC []);\n\
+                 val b = store_thm(\"b\", ``T``, REWRITE_TAC []);\n"
+            );
+            let state = backend.parse_string(&script).await?;
+            let names: Vec<_> = state.goals.iter().map(|goal| goal.id.as_str()).collect();
+            assert_eq!(names, ["a", "b"], "{statement}");
+        }
+        Ok(())
+    }
+
+    /// Each variable of a binder is a level of the tree, so the limit counts it.
+    #[test]
+    fn a_binder_with_too_many_variables_is_refused() {
+        for binder in ["!", "?", "\\"] {
+            let read = |variables: usize| {
+                let text = format!("{binder}{}. x", "x ".repeat(variables));
+                HOL4Parser::new(&text).parse_term()
+            };
+            read(100).unwrap();
+            for variables in [crate::nesting::MAX_NESTING, 100_000] {
+                let error = read(variables).unwrap_err().to_string();
+                assert!(error.contains("levels deep"), "{binder}: {error}");
+            }
         }
     }
 
