@@ -7,8 +7,7 @@ use axum::{
     routing::{delete, get, post},
     Router,
 };
-use echidna::core::ProofState;
-use echidna::provers::ProverBackend;
+use echidna::session::Session;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +16,6 @@ use tower_http::cors::CorsLayer;
 use utoipa::OpenApi;
 use utoipa_redoc::{Redoc, Servable};
 
-mod ffi_wrapper;
 mod handlers;
 mod models;
 
@@ -32,8 +30,6 @@ pub struct AppState {
     pub ml_client: reqwest::Client,
     /// Julia ML API base URL
     pub ml_api_url: String,
-    /// Whether FFI layer is initialized
-    pub ffi_initialized: bool,
     /// LLM advisor — drives /api/v1/consult, talks to BoJ's
     /// model-router-mcp cartridge for cost-aware model selection.
     /// Mutex-wrapped because check_health takes &mut self.
@@ -44,11 +40,8 @@ pub struct AppState {
 pub struct ProofSession {
     pub id: String,
     pub prover_kind: ProverKind,
-    pub prover: Box<dyn ProverBackend>,
-    pub state: Option<ProofState>,
+    pub proof: Session,
     pub goal: String,
-    pub status: ProofStatus,
-    pub history: Vec<String>,
     pub start_time: std::time::Instant,
 }
 
@@ -56,8 +49,8 @@ pub struct ProofSession {
 /// JSON specification at `/api-docs/openapi.json`.
 ///
 /// Binds to `ECHIDNA_REST_ADDR`, defaulting to `127.0.0.1:8000` when the variable
-/// is absent or is not valid Unicode. Probes Julia ML at `http://127.0.0.1:8090`
-/// and initialises the FFI layer; failures of either check do not prevent startup.
+/// is absent or is not valid Unicode. Probes Julia ML at `http://127.0.0.1:8090`;
+/// a failure of that check does not prevent startup.
 /// HTTP client setup, listener binding and serving failures return errors.
 ///
 /// # Panics
@@ -91,19 +84,10 @@ async fn main() -> anyhow::Result<()> {
         },
     }
 
-    // Initialize FFI layer
-    let ffi_initialized = ffi_wrapper::init_ffi().is_ok();
-    if ffi_initialized {
-        tracing::info!("FFI layer initialized successfully");
-    } else {
-        tracing::warn!("FFI layer initialization failed, falling back to direct Rust calls");
-    }
-
     let state = AppState {
         sessions: Arc::new(RwLock::new(HashMap::new())),
         ml_client,
         ml_api_url,
-        ffi_initialized,
         llm_advisor: Arc::new(Mutex::new(echidna::llm::LlmAdvisor::new()?)),
     };
 
