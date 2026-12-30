@@ -645,7 +645,7 @@ container-build-imandra:
 
 # Run echidna container
 container-run *ARGS:
-    podman run --rm -it echidna:latest {{ARGS}}
+    podman run --rm -it --security-opt 'unmask=/proc/*' echidna:latest {{ARGS}}
 
 # ── Chapel Accelerator ──────────────────────────────────────
 

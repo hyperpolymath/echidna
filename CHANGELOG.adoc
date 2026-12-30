@@ -21,6 +21,8 @@ Where no sandbox can be made, the prover is not started.
 runner accepts no other, so a backend cannot start one unconfined.
 * `+--sandbox podman+` is gone: a container goes on when the client that started it
 is killed. The unused module `+executor+` is removed.
+* The production image holds bubblewrap. Start it with `+--security-opt
+'unmask=/proc/*'+` to use the sandbox; no other rights are needed, and no root.
 * Checking a Coq or an Idris 2 file no longer leaves `+.vo+`, `+.glob+` or `+build+`
 beside it.
 
