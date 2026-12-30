@@ -1111,7 +1111,6 @@ dependencies = [
  "anyhow",
  "async-graphql",
  "async-graphql-axum",
- "async-trait",
  "axum",
  "echidna",
  "reqwest",
@@ -1130,7 +1129,6 @@ name = "echidna-grpc"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "echidna",
  "prost",
  "serde",
@@ -1165,7 +1163,6 @@ name = "echidna-rest"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "axum",
  "echidna",
  "reqwest",

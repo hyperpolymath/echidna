@@ -8,6 +8,34 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — servers that called wrong proofs proved, 2026-12-30
+
+* *The REST server called a proof a success when no goal was left, whatever the
+prover said.* Most parsers leave no goal of a finished script, so a Coq "proof" of
+`+1 = 2+` was a `+success+`, and so was the word `+nonsense+` for 12 provers. gRPC did
+the same where it got that far. This concerns the servers in `+src/interfaces+`;
+`+echidna prove+` and `+echidna server+` ask the prover and are not affected.
+* *The first proof submitted to the GraphQL or the gRPC server ended the process.* It
+went through the library's C interface, which cannot start its runtime inside the
+server's.
+* All three keep one kind of session now, `+echidna::session+`. A proof is a success
+when its prover has checked it, also after a tactic has closed the last goal; until
+the prover confirms that, it stays `+in_progress+`. A refused proof is `+failed+`, one
+without a verdict `+error+` or `+timeout+`, and the message says why. A text that states
+nothing is refused.
+* *A Coq file that begins with a comment, a licence for instance, was refused for
+stating nothing*, by every way into echidna. So was one that says `+Corollary+` or
+`+Local Lemma+`, or anything that the parser could not read. Coq judges the file as it
+is; the parser only has to see that it states something. Of 650 files, the standard
+library among them, 508 reach Coq now and 397 did before; the others state nothing.
+* The C functions behind that interface (`+echidna_verify_proof+` and eight others in
+`+src/rust/ffi+`) are removed. They answered "valid" or "applied" without looking at a
+proof, and nothing else called them.
+* Z3, CVC5 and dReal no longer call a state without a script and without a goal
+proved.
+* `+/api/session/{id}/apply+` no longer says "Proof complete!" of a proof that no
+prover has checked as a whole.
+
 ==== Changed — SAT solvers prove by refutation, 2026-12-30
 
 * *The answers of MiniSat, CaDiCaL and Kissat turn round.* A DIMACS file is the
