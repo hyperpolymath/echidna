@@ -104,7 +104,7 @@ fn only_tests_and_benchmarks_opt_out_of_the_sandbox() {
     assert!(!settings.contains_key("env"), "holds for cargo run too");
 
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("deps")).unwrap();
+    std::fs::create_dir_all(dir.path().join("deps/debug")).unwrap();
     let says = |program: &str, variable: Option<&str>| {
         let program = dir.path().join(program);
         std::fs::copy("/bin/sh", &program).unwrap();
@@ -116,6 +116,8 @@ fn only_tests_and_benchmarks_opt_out_of_the_sandbox() {
         stdout(&out.output().unwrap()).trim().to_string()
     };
     assert_eq!(says("echidna", None), "unset");
+    // What `cargo run` starts, if the build directory is in one called `deps`.
+    assert_eq!(says("deps/debug/echidna", None), "unset");
     assert_eq!(says("deps/a_test-0123", None), "none");
     for own in ["bwrap", ""] {
         assert_eq!(says("echidna", Some(own)), own);
