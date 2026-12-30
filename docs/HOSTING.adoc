@@ -11,7 +11,7 @@ keep the two in step.
 [width="100%",cols="25%,25%,25%,25%",options="header",]
 |===
 |Surface |Host |Built by |Source
-|`+nesy-prover.dev+` — website |*Cloudflare Pages*
+|`+nesy-prover.dev+` — website |*GitHub Pages*
 |`+.github/workflows/pages.yml+` (static copy) |link:../site[`+site/+`] +
 link:../echidna-playground[`+echidna-playground/+`]
 
@@ -23,7 +23,7 @@ Caddy |`+ghcr-publish.yml+` → `+ghcr.io/hyperpolymath/echidna+`
 (forwarder) |n/a — DNS only |n/a
 |===
 
-DNS for the zone is on Cloudflare.
+DNS for the zone is on Cloudflare. The website itself is not hosted there.
 
 === Website
 
@@ -39,12 +39,14 @@ accessibility audit.
 
 ==== Publishing target
 
-The apex is served by *Cloudflare Pages*. CI produces `+_site+` and
-publishes that directory.
+The apex is served by *GitHub Pages*. The `+build+` job of `+pages.yml+`
+produces `+_site+`, and its `+deploy+` job publishes it with
+`+actions/deploy-pages+` to the `+github-pages+` environment.
 
 ____
-*Current state:* the content is merged and `+pages.yml+` is enabled, but
-the site is not yet live — see _Known issues_ below.
+*Current state:* `+pages.yml+` first deployed on 2026-12-29 (run
+52502478535). Whether the apex serves that deployment has not been
+checked; see _Known issues_ below.
 ____
 
 === API
@@ -87,17 +89,16 @@ no deadline).
 === Known issues
 
 [arabic]
-. *Repository Actions are failing at startup.* Every workflow in this
-repository currently returns `+startup_failure+`, including
-`+pages.yml+`. This is repo-level, not a fault in any workflow file — a
-minimal probe workflow containing a single SHA-pinned
-`+actions/checkout+` fails identically. Until it is resolved, nothing
-builds or deploys and *no gate verifies anything*.
-. *The apex has no origin yet.* `+nesy-prover.dev+` resolves to
-Cloudflare proxy addresses; the TLS handshake completes and the request
-then hangs, because Cloudflare is proxying to an origin that does not
-exist. The DNS records are likely already correct — what is missing is
-the Pages project behind them.
+. *One workflow still fails at startup.* The repository-wide
+`+startup_failure+` first recorded on 2026-07-27 has cleared: Rust CI and `+pages.yml+` run
+and pass on `+main+` again. As of 2026-12-29, Security Scan still returns
+`+startup_failure+`, so it verifies nothing.
+. *The apex is not yet confirmed to serve the site.* GitHub records the
+`+github-pages+` deployment under a plain-HTTP address for
+`+nesy-prover.dev+`, not HTTPS.
+Two things have not been checked: whether the Cloudflare DNS records point
+the apex at GitHub Pages, and whether *Enforce HTTPS* is on in the
+repository's Pages settings.
 
 ==== Diagnosing "`the board is green but nothing ran`"
 
