@@ -46,6 +46,8 @@ pub(crate) fn version_limit(timeout_secs: u64) -> u64 {
 pub(crate) struct KillGroup {
     #[cfg(unix)]
     leader: Option<nix::unistd::Pid>,
+    /// Dropped after the group has been killed.
+    _copies: Vec<super::sandbox::ScratchCopy>,
 }
 
 /// The leaders of the groups that are guarded now.
@@ -77,6 +79,7 @@ pub async fn stop_provers_on_signal() -> std::io::Result<()> {
         number = received(SignalKind::hangup()) => number?,
     };
     live().iter().copied().for_each(kill_group);
+    super::sandbox::remove_copies();
     std::process::exit(128 + number)
 }
 
@@ -111,7 +114,7 @@ impl KillGroup {
         command: &Command,
         [stdin, stdout, stderr]: [Stdio; 3],
     ) -> std::io::Result<(Child, Self)> {
-        let mut command = command.build()?;
+        let (mut command, copies) = command.build()?;
         command.stdin(stdin).stdout(stdout).stderr(stderr);
         command.kill_on_drop(true);
         #[cfg(unix)]
@@ -128,6 +131,7 @@ impl KillGroup {
         let guard = Self {
             #[cfg(unix)]
             leader,
+            _copies: copies,
         };
         Ok((child, guard))
     }
@@ -168,7 +172,10 @@ async fn run_group(
     } else {
         Stdio::null()
     };
+    let start = std::time::Instant::now();
     let (mut child, group) = KillGroup::spawn(command, [stdin, Stdio::piped(), Stdio::piped()])?;
+    // Copying files for it was part of the run.
+    let left = limit.saturating_sub(start.elapsed());
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let feed = async {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
@@ -189,13 +196,14 @@ async fn run_group(
             stderr,
         })
     };
-    let output = tokio::time::timeout(limit, run).await.unwrap_or_else(|_| {
+    let mut output = tokio::time::timeout(left, run).await.unwrap_or_else(|_| {
         Err(Error::new(
             ErrorKind::TimedOut,
             format!("timed out after {}s", limit.as_secs()),
         ))
     })?;
     group.disarm();
+    output.status = command.status(output.status);
     match command.sandbox_failure(&output) {
         Some(error) => Err(error),
         None => Ok(output),

@@ -72,6 +72,26 @@ async fn is_held(what: &str, attack: &str, argument: &Path) {
     assert_eq!(confined, "held", "{what}");
 }
 
+/// `attack` changes the directory of `proof` without a sandbox. From one it can
+/// only change a copy.
+async fn leaves_no_mark(what: &str, attack: &str, proof: &Path) {
+    let look = || {
+        let dir = std::fs::read_dir(proof.parent().unwrap()).unwrap();
+        let mut all: Vec<_> = dir
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (std::fs::read(&path).unwrap(), path))
+            .collect();
+        all.sort();
+        all
+    };
+    let before = look();
+    let said = run(SandboxMode::Bwrap, &format!("{attack} && echo done"), proof).await;
+    assert_eq!(look(), before, "{what}");
+    assert_eq!(said, "done", "{what}: a prover may write there");
+    run(SandboxMode::None, attack, proof).await;
+    assert_ne!(look(), before, "{what}: the attack itself does not work");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_prover_is_held() {
     if !sandbox_here() {
@@ -103,8 +123,9 @@ async fn a_hostile_prover_is_held() {
         &proof,
     )
     .await;
-    is_held("changes the proof", "echo x >> \"$1\"", &proof).await;
-    is_held("writes beside the proof", "touch \"${1%/*}/made\"", &proof).await;
+    leaves_no_mark("changes the proof", "echo x >> \"$1\"", &proof).await;
+    leaves_no_mark("writes beside the proof", "touch \"${1%/*}/made\"", &proof).await;
+    leaves_no_mark("removes what is beside it", "rm \"${1%/*}/made\"", &proof).await;
     is_held("changes itself", "chmod 700 \"$0\"", &proof).await;
     let at_home = std::env::var_os("HOME").map(tempfile::NamedTempFile::new_in);
     if let Some(Ok(private)) = &at_home {
@@ -258,11 +279,12 @@ async fn real_provers_answer_the_same() {
             continue;
         }
         for (source, proved) in [(right, true), (wrong, false)] {
-            // From text, and from a file in the user's own directory.
-            let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-            let file = dir.path().join(format!("proof.{extension}"));
-            std::fs::write(&file, source).unwrap();
             for sandbox in [SandboxMode::None, SandboxMode::Bwrap] {
+                // From text, and from a file in the user's own directory. A new
+                // one each time: Agda leaves a file there that the next run finds.
+                let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+                let file = dir.path().join(format!("proof.{extension}"));
+                std::fs::write(&file, source).unwrap();
                 let backend = ProverFactory::create(
                     kind,
                     ProverConfig {
@@ -282,6 +304,11 @@ async fn real_provers_answer_the_same() {
                         "{kind:?} on a {form}, {sandbox:?}: {answer:?}"
                     );
                 }
+                let left = std::fs::read_dir(dir.path()).unwrap().count();
+                assert!(
+                    left == 1 || sandbox == SandboxMode::None,
+                    "{kind:?} left something beside the proof"
+                );
             }
         }
     }
