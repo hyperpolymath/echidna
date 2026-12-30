@@ -17,10 +17,12 @@
 //! - Extensive library of formalized mathematics
 
 use super::process::{version_limit, OutputWithin};
+use super::sandbox::Scratch;
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tokio::fs;
 
 use crate::core::{
@@ -608,16 +610,26 @@ impl ProverBackend for MizarBackend {
         // exporter gives every theorem the proof `thus thesis`, so a state
         // without its source has no proof to check.
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
-            let path = Path::new(path);
-            check_article_text(&super::bounded_read_proof_file(path).await?)?;
-            return Ok(self.verify_file(path).await?.success);
+            let path = std::path::absolute(path)?;
+            check_article_text(&super::bounded_read_proof_file(&path).await?)?;
+            // The verifier reads what `mizf` writes beside the article, and echidna the
+            // error file.
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+                return Err(anyhow!("Mizar: {} is not a file", path.display()));
+            };
+            let limit = Duration::from_secs(self.config.timeout);
+            let copy = Scratch::copy_of(dir, limit).context("Failed to copy the article")?;
+            let article = copy
+                .as_ref()
+                .map_or(path.clone(), |copy| copy.path().join(name));
+            return Ok(self.verify_file(&article).await?.success);
         }
 
         let source = verdict::required_source("Mizar", state, "mizar_source")?;
         check_article_text(source)?;
         // Mizar takes article names of at most eight characters, so the
         // directory carries the unique part.
-        let dir = super::sandbox::Scratch::new().context("Failed to create Mizar temp dir")?;
+        let dir = Scratch::new().context("Failed to create Mizar temp dir")?;
         let article = dir.path().join("article.miz");
         fs::write(&article, source)
             .await

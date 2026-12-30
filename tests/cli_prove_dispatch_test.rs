@@ -107,13 +107,19 @@ fn only_tests_and_benchmarks_opt_out_of_the_sandbox() {
     std::fs::create_dir_all(dir.path().join("deps/debug")).unwrap();
     let says = |program: &str, variable: Option<&str>| {
         let program = dir.path().join(program);
-        std::fs::copy("/bin/sh", &program).unwrap();
+        // By a child: a program that this process holds open for writing cannot be started.
+        let made = Command::new("cp").arg("/bin/sh").arg(&program).status();
+        assert!(made.unwrap().success());
         let mut command = Command::new(root.join("scripts/cargo-runner.sh"));
         command.env_remove("ECHIDNA_SANDBOX");
         command.envs(variable.map(|value| ("ECHIDNA_SANDBOX", value)));
         let command = command.arg(program);
-        let out = command.args(["-c", "echo \"${ECHIDNA_SANDBOX-unset}\""]);
-        stdout(&out.output().unwrap()).trim().to_string()
+        let out = command
+            .args(["-c", "echo \"${ECHIDNA_SANDBOX-unset}\""])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        stdout(&out).trim().to_string()
     };
     assert_eq!(says("echidna", None), "unset");
     // What `cargo run` starts, if the build directory is in one called `deps`.

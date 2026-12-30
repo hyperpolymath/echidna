@@ -17,11 +17,14 @@ pull request.
 * The code that reads SMT scripts and TPTP problems is tested with comments, strings
 and quoted names, which it had hardly been.
 
-==== Fixed — `+cargo run+` confines provers, 2026-12-30
+==== Fixed — `+cargo run+` and Mizar in the sandbox, 2026-12-30
 
 * An echidna started with `+cargo run+`, a server too, ran its provers without the
 sandbox, as tests do. It confines them now, so it needs bubblewrap;
 `+ECHIDNA_SANDBOX=none+` turns that off.
+* A right Mizar article given as a file failed in the sandbox: the verifier did not see
+what the first step had written. Both work in one copy now, and leave nothing beside the
+article.
 
 ==== Fixed — an error message that stopped echidna, 2026-12-30
 
