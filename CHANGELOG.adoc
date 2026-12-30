@@ -35,6 +35,19 @@ is killed. The unused module `+executor+` is removed.
 * Checking a Coq or an Idris 2 file no longer leaves `+.vo+`, `+.glob+` or `+build+`
 beside it.
 
+==== Added — the Must and Trust contracts are checked, 2026-12-29
+
+* No gate ran the contracts in `+.machine_readable/contractiles+`, and several could
+not pass, or could not fail. `+scripts/ci/check-contracts.sh+` now runs them on every
+pull request, and `+scripts/ci/test-check-contracts.sh+` breaks each one on purpose
+to see that it is noticed.
+* What a contract asks for is unchanged, but for three: T032 to T034 are withdrawn
+until the dispatcher does what they say. T010 looks at `+main+`, and T020 counts a
+pin in `+actions.lock+`.
+* T023 is a known breach until 2027-01-31: the wave3 images build on base images
+that are not on its list.
+* Three scripts had the path of one developer's machine in them.
+
 ==== Fixed — Metamath waited for a key
 
 * Metamath stops for "Press <return> for more" after a screenful, so a database
