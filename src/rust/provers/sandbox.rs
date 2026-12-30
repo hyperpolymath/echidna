@@ -47,6 +47,10 @@ pub const SANDBOX_VARIABLE: &str = "ECHIDNA_SANDBOX";
 /// How the error begins when a prover is not started for want of a sandbox.
 pub(crate) const NO_SANDBOX: &str = "no sandbox can be made here";
 
+/// `1` where only programs with a profile may make user namespaces, as on Ubuntu
+/// since 24.04.
+const APPARMOR_RULE: &str = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+
 /// What every prover may read: programs, libraries and their data.
 const SYSTEM: [&str; 9] = [
     "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/nix", "/gnu",
@@ -310,6 +314,11 @@ pub(crate) fn can_start(mode: SandboxMode) -> bool {
 fn refusal(said: &str) -> String {
     if said.contains("mount proc") {
         format!("{said}. In a container, start it with `--security-opt 'unmask=/proc/*'`")
+    } else if std::fs::read_to_string(APPARMOR_RULE).is_ok_and(|on| on.trim() == "1") {
+        format!(
+            "{said}. This system allows a sandbox only to programs with an AppArmor profile; \
+             docs/wikis/Troubleshooting.md says how to give bubblewrap one"
+        )
     } else {
         said.to_string()
     }

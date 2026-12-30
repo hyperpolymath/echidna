@@ -32,7 +32,7 @@ toc::[]
 
 | bubblewrap
 | any
-| `dnf install bubblewrap` / `apt install bubblewrap` — provers run in its sandbox
+| `dnf install bubblewrap` / `apt install bubblewrap` — provers run in its sandbox. Ubuntu since 24.04 also needs a profile for it, see `docs/wikis/Troubleshooting.md`
 
 | pkg-config + openssl-devel
 | system

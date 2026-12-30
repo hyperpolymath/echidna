@@ -40,7 +40,17 @@ podman run --rm -it echidna:wave3 just doctor
 
 ## Sandbox permission errors
 
-ECHIDNA confines provers with bubblewrap, and does not start one where that is not possible. Install bubblewrap, and start a container of echidna with `--security-opt 'unmask=/proc/*'`. For development only, `ECHIDNA_SANDBOX=none` turns it off. If Podman itself has trouble on SELinux systems:
+ECHIDNA confines provers with bubblewrap, and does not start one where that is not possible. Install bubblewrap, and start a container of echidna with `--security-opt 'unmask=/proc/*'`. For development only, `ECHIDNA_SANDBOX=none` turns it off.
+
+Ubuntu since 24.04 lets only programs with an AppArmor profile make a sandbox. It has one for bubblewrap, which is not installed by default:
+
+```bash
+sudo apt install apparmor-profiles
+sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+```
+
+If Podman itself has trouble on SELinux systems:
 
 ```bash
 sudo setsebool -P container_use_devices 1

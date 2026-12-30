@@ -482,12 +482,14 @@ grep -c planned .proven/coverage.tsv   # 24
 
 Since 2026-12-30 provers are confined by default (`+provers::sandbox+`), as ruling
 D-D (ULTRAPLAN) says, and the result notes an opt-out. The coprocessors and
-`+drat-trim+` still start their programs without it. The dispatcher checks no
+`+drat-trim+` still start their programs without it. A directory below the
+temporary directory is shown writable, because echidna works there, so a prover can
+change a proof that lies there. The dispatcher checks no
 certificate (`+has_certificate+` is always false) and does not use the mutation,
 Pareto or statistics modules. Trustfile contracts T032 to T034 said it does; they
 were withdrawn on 2026-12-29 until it is so.
 
-To close it, start the coprocessors and `+drat-trim+` through
+To close it, show only the directories writable that echidna made, start the coprocessors and `+drat-trim+` through
 `+provers::sandbox::Command+`, and wire in the other steps, each with its contract.
 
 ==== C10. The translators between SMT-LIB and TPTP change the meaning of a formula

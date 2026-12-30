@@ -135,7 +135,9 @@ Coq)
 https://github.com/containers/bubblewrap[bubblewrap]: without
 a network, seeing only the system's programs, its own installation and the files
 it was given, read-only, and without echidna's environment variables. A prover
-may write beside the proof, but into a copy that goes when the run ends. Where no
+may write beside the proof, but into a copy that goes when the run ends. A proof
+below the temporary directory is the exception: there it writes to the original (DEBT
+C9). Where no
 sandbox can be made, the solver is not started. For development,
 `+--sandbox none+` or `+ECHIDNA_SANDBOX=none+` turns it off, and the result says so.
 A solver then has the rights of echidna itself, so do not give it input you do not
