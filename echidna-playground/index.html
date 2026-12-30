@@ -74,7 +74,8 @@
             </p>
           </div>
           <div>
-            <textarea id="ex1" aria-label="Coq script, part 1 of 3: lemma statement">Lemma add_zero_right : forall n : nat, n + 0 = n.
+            <label class="visually-hidden" for="ex1">Coq script, part 1 of 3: lemma statement</label>
+            <textarea id="ex1">Lemma add_zero_right : forall n : nat, n + 0 = n.
 Proof.</textarea>
             <p>
               The lemma states that for every natural number <code>n</code>,
@@ -83,7 +84,8 @@ Proof.</textarea>
               case for <code>0</code> and an inductive step for
               <code>S n</code>:
             </p>
-            <textarea id="ex2" aria-label="Coq script, part 2 of 3: induction and base case">  induction n as [| n IHn].
+            <label class="visually-hidden" for="ex2">Coq script, part 2 of 3: induction and base case</label>
+            <textarea id="ex2">  induction n as [| n IHn].
   - (* Base case: 0 + 0 = 0 *)
     reflexivity.</textarea>
             <p>
@@ -93,7 +95,8 @@ Proof.</textarea>
               simplification exposes the successor, and rewriting with the
               hypothesis closes the goal:
             </p>
-            <textarea id="ex3" aria-label="Coq script, part 3 of 3: inductive step">  - (* Inductive step: S n + 0 = S n *)
+            <label class="visually-hidden" for="ex3">Coq script, part 3 of 3: inductive step</label>
+            <textarea id="ex3">  - (* Inductive step: S n + 0 = S n *)
     simpl.
     rewrite IHn.
     reflexivity.

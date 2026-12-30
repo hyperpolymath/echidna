@@ -71,6 +71,16 @@ span.jscoq-name {
   margin-bottom: 1em;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 #document textarea {
   width: 100%;
   min-height: 80px;
