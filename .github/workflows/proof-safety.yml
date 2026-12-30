@@ -42,3 +42,9 @@ jobs:
           # Ubuntu 24.04 lets only programs with a profile make user namespaces.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           cargo test --locked --test sandbox_test --test cli_prove_dispatch_test -- --nocapture
+      - name: Break every contract on purpose and see it noticed
+        run: bash scripts/ci/test-check-contracts.sh
+      - name: Hold the repository to its Must and Trust contracts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/check-contracts.sh

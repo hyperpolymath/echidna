@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Directory containing the smtlib corpus
-SMTLIB_DIR="/var/mnt/eclipse/repos/verification-ecosystem/echidna/external_corpora/smtlib"
+SMTLIB_DIR="${SMTLIB_DIR:-$(cd "$(dirname "$0")/.." && pwd)/external_corpora/smtlib}"
 
 # Target number of files (matching TPTP-v9.2.1)
 TARGET=29553

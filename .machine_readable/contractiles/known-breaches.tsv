@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# Contracts that this repository breaks today. scripts/ci/check-contracts.sh reads
+# this file: an entry counts up to its date, and must go when the contract holds.
+# id	expires_at	reason
+T023-trusted-base-reduction	2027-01-31	the wave3 images build on Debian and Rust images that are not on the list; the owner decides to move them or to extend the list

@@ -8,6 +8,15 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Changed — SAT solvers prove by refutation, 2026-12-30
+
+* *The answers of MiniSat, CaDiCaL and Kissat turn round.* A DIMACS file is the
+negation of the claim, as an SMT-LIB script is: `+UNSATISFIABLE+` means proved, and
+`+SATISFIABLE+` means not proved. The owner ruled so for every solver.
+* A goal that did not come from a file is the claim itself, so the solver is given
+its negation. Hypotheses are supported now.
+* The tactic `+add-clause+` adds a lemma, which has to be proved as well.
+
 ==== Added — a sandbox for provers, 2026-12-29
 
 * `+--sandbox bwrap+` runs a prover under bubblewrap. It reaches no network, sees
@@ -21,8 +30,23 @@ Where no sandbox can be made, the prover is not started.
 runner accepts no other, so a backend cannot start one unconfined.
 * `+--sandbox podman+` is gone: a container goes on when the client that started it
 is killed. The unused module `+executor+` is removed.
+* The production image holds bubblewrap. Start it with `+--security-opt
+'unmask=/proc/*'+` to use the sandbox; no other rights are needed, and no root.
 * Checking a Coq or an Idris 2 file no longer leaves `+.vo+`, `+.glob+` or `+build+`
 beside it.
+
+==== Added — the Must and Trust contracts are checked, 2026-12-29
+
+* No gate ran the contracts in `+.machine_readable/contractiles+`, and several could
+not pass, or could not fail. `+scripts/ci/check-contracts.sh+` now runs them on every
+pull request, and `+scripts/ci/test-check-contracts.sh+` breaks each one on purpose
+to see that it is noticed.
+* What a contract asks for is unchanged, but for three: T032 to T034 are withdrawn
+until the dispatcher does what they say. T010 looks at `+main+`, and T020 counts a
+pin in `+actions.lock+`.
+* T023 is a known breach until 2027-01-31: the wave3 images build on base images
+that are not on its list.
+* Three scripts had the path of one developer's machine in them.
 
 ==== Fixed — Metamath waited for a key
 

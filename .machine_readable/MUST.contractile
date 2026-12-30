@@ -81,6 +81,6 @@
 
   (enforcement
     (k9-validator "contractiles/k9/must-check.k9.ncl")
-    (ci "quality.yml runs must-check on every PR")
+    (ci "proof-safety.yml runs scripts/ci/check-contracts.sh on every PR")
   )
 )

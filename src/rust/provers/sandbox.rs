@@ -241,11 +241,24 @@ fn bwrap() -> Result<&'static Path> {
             if probe.status.success() {
                 Ok(bwrap)
             } else {
-                Err(String::from_utf8_lossy(&probe.stderr).trim().to_string())
+                Err(refusal(String::from_utf8_lossy(&probe.stderr).trim()))
             }
         })
         .as_deref()
         .map_err(|why| Error::other(format!("no sandbox can be made here: {why}")))
+}
+
+/// Why bubblewrap could not make a sandbox, with what helps.
+///
+/// A container hides parts of `/proc`, and then the kernel allows no new one in
+/// it. Going without is no way out: Lean finds its library with `/proc`, and
+/// without it a right proof is reported as a wrong one.
+fn refusal(said: &str) -> String {
+    if said.contains("mount proc") {
+        format!("{said}. In a container, start it with `--security-opt 'unmask=/proc/*'`")
+    } else {
+        said.to_string()
+    }
 }
 
 /// Refuse a mode that this machine does not offer.
@@ -537,6 +550,13 @@ mod tests {
         assert!(has("-I/lib/x", "/lib/x"));
         assert!(has("--lib=dir", "/w/dir"));
         assert!(has("a:/b", "/w/a") && has("a:/b", "/b"));
+    }
+
+    #[test]
+    fn a_container_that_hides_proc_is_told_what_helps() {
+        let said = "bwrap: Can't mount proc on /proc: Operation not permitted";
+        assert!(refusal(said).contains("unmask=/proc/*"));
+        assert_eq!(refusal("bwrap: other"), "bwrap: other");
     }
 
     #[test]

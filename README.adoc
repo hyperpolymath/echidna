@@ -286,8 +286,12 @@ backends through the API.
 [source,bash]
 ----
 podman build -f Containerfile -t echidna:latest .
-podman run -it echidna:latest
+podman run -it --security-opt 'unmask=/proc/*' echidna:latest
 ----
+
+The option lets the image make its sandbox for provers (`+--sandbox bwrap+`); it
+needs no other rights and no root. Without it a prover that should be confined is
+not started.
 
 == Architecture
 
