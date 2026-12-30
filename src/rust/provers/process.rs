@@ -19,7 +19,7 @@
 //! [`stop_provers_on_signal`].
 
 use super::sandbox::Command;
-use super::ProverConfig;
+use super::{ProverConfig, SandboxMode};
 use anyhow::{anyhow, Context, Result};
 use std::io::{Error, ErrorKind};
 use std::path::Path;
@@ -158,6 +158,21 @@ impl Drop for KillGroup {
     }
 }
 
+tokio::task_local! {
+    /// How the programs were confined that this task has started, see [`watched`].
+    static CONFINED: std::cell::Cell<Option<SandboxMode>>;
+}
+
+/// The result of `run`, and how the programs that it started were confined: the
+/// weakest mode, or nothing if it started none.
+pub(crate) async fn watched<F: std::future::Future>(run: F) -> (F::Output, Option<SandboxMode>) {
+    let watch = async {
+        let result = run.await;
+        (result, CONFINED.with(std::cell::Cell::get))
+    };
+    CONFINED.scope(std::cell::Cell::new(None), watch).await
+}
+
 /// Run to completion with `input`, or nothing, on standard input. Killed, with
 /// its group, after `limit` ([`ErrorKind::TimedOut`]), after `most` bytes on
 /// one output stream, and when this future is dropped.
@@ -174,6 +189,9 @@ async fn run_group(
     };
     let start = std::time::Instant::now();
     let (mut child, group) = KillGroup::spawn(command, [stdin, Stdio::piped(), Stdio::piped()])?;
+    // Nobody may be watching.
+    let _ =
+        CONFINED.try_with(|seen| seen.set(SandboxMode::weakest(seen.get(), Some(command.mode()))));
     // Copying files for it was part of the run.
     let left = limit.saturating_sub(start.elapsed());
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());

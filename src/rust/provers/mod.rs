@@ -211,6 +211,14 @@ impl SandboxMode {
         }
     }
 
+    /// Of what some programs ran in: one that ran free is enough to say so.
+    pub(crate) fn weakest(one: Option<Self>, other: Option<Self>) -> Option<Self> {
+        match (one, other) {
+            (Some(Self::None), _) | (_, Some(Self::None)) => Some(Self::None),
+            _ => one.or(other),
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",

@@ -224,6 +224,10 @@ impl Command {
         Ok((command.into(), copies))
     }
 
+    pub(crate) fn mode(&self) -> SandboxMode {
+        self.mode
+    }
+
     /// The status a prover ended with. Bubblewrap reports one that crashed as
     /// 128 and the signal; without it the status has the signal itself.
     pub(crate) fn status(&self, reported: ExitStatus) -> ExitStatus {
@@ -299,11 +303,6 @@ fn bwrap() -> Result<&'static Path> {
         })
         .as_deref()
         .map_err(|why| Error::other(format!("{NO_SANDBOX}: {why}")))
-}
-
-/// Whether a prover of this mode is started at all.
-pub(crate) fn can_start(mode: SandboxMode) -> bool {
-    mode == SandboxMode::None || bwrap().is_ok()
 }
 
 /// Why bubblewrap could not make a sandbox, with what helps.
