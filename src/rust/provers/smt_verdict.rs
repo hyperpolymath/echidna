@@ -214,23 +214,10 @@ fn smt_commands(source: &str) -> Option<Vec<&str>> {
                 if depth == 0 {
                     return None;
                 }
-                let delimiter = bytes[index];
-                index += 1;
-                loop {
-                    if index == bytes.len() {
-                        return None;
-                    }
-                    if bytes[index] == delimiter {
-                        index += 1;
-                        if delimiter == b'"' && bytes.get(index) == Some(&b'"') {
-                            index += 1;
-                        } else {
-                            break;
-                        }
-                    } else {
-                        index += 1;
-                    }
-                }
+                // A doubled quote in a string, which stands for one, reads as the end of a
+                // string and the start of the next. That ends in the same place.
+                let inside = &bytes[index + 1..];
+                index += inside.iter().position(|byte| *byte == bytes[index])? + 2;
             },
             b'(' => {
                 if depth == 0 {
@@ -304,6 +291,70 @@ mod tests {
 
     fn unreadable(source: &str, stdout: &str) -> bool {
         matches!(script_verdict(source, stdout), ScriptVerdict::Unreadable(_))
+    }
+
+    /// Which commands a script has decides what its answers mean, so a comment, a
+    /// string or a quoted symbol must neither hide a command nor make one up.
+    #[test]
+    fn the_commands_of_a_script_are_read_as_a_solver_reads_them() {
+        for (source, commands) in [
+            ("(a)(b)", &["a", "b"][..]),
+            ("(a (b) (c (d)))\n\t(e)", &["a", "e"]),
+            ("", &[]),
+            ("; (a)", &[]),
+            ("(a) ; (b)", &["a"]),
+            ("; one \" quote\n(a)\n; one | bar\n(b)", &["a", "b"]),
+            ("(a ; ) (z)\n b)(c)", &["a", "c"]),
+            ("( ; first\n ; second\n a)(b)", &["a", "b"]),
+            ("(a;x\n)(b)", &["a", "b"]),
+            ("(a \"; ) (z)\")(b)", &["a", "b"]),
+            ("(a |; ) (z)|)(b)", &["a", "b"]),
+            ("(a \"one \"\" ) (z) \"\" two\")(b)", &["a", "b"]),
+            ("(a \"\")(b)", &["a", "b"]),
+            ("(a |\"| b)(c)", &["a", "c"]),
+            ("(a \"|\" b)(c)", &["a", "c"]),
+            ("(a || b)(c)", &["a", "c"]),
+            ("(check-sat)", &["check-sat"]),
+        ] {
+            assert_eq!(smt_commands(source).as_deref(), Some(commands), "{source}");
+        }
+        for source in [
+            "(a",
+            "(a))",
+            ")(",
+            "()",
+            "( )",
+            "((a))",
+            "(a!)",
+            "(a\"x\")",
+            "(|a|)",
+            "a",
+            "(a) b",
+            "(a) \"x\"",
+            "(a) |x|",
+            "(a \"x)",
+            "(a |x)",
+            "(a \"x\"\")",
+            "( ; a)",
+            "(a ; )",
+            "(a",
+        ] {
+            assert_eq!(smt_commands(source), None, "{source}");
+        }
+    }
+
+    /// Each phrase decides by itself what kind of error it is.
+    #[test]
+    fn the_error_of_a_solver_is_told_by_its_words() {
+        for (words, status) in [
+            ("unsupported logic", "UNSUPPORTED_FEATURE"),
+            ("Logic Not Supported", "UNSUPPORTED_FEATURE"),
+            ("Parse error", "INVALID_INPUT"),
+            ("x is not declared", "INVALID_INPUT"),
+            ("out of memory", "PROVER_ERROR"),
+        ] {
+            assert_eq!(solver_error(words.into()).status_str(), status, "{words}");
+        }
     }
 
     #[test]

@@ -84,7 +84,7 @@ drift = "enforced"
 contract = "enforced"
 lifecycle = "enforced"
 property = "enforced"
-mutation = { planned = "2027-03-31" }
+mutation = "enforced"
 fuzz = "enforced"
 compatibility = "enforced"
 type-safe = "enforced"

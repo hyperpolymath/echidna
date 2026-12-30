@@ -8,6 +8,15 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Added — the tests of the verdict are tested, 2026-12-30
+
+* `+scripts/ci/run-mutants.sh+` breaks the code that decides whether something is
+proved, one spot at a time, and fails if the unit tests notice fewer than 80 %. The
+workflow `+Mutation tests+` tries every spot once a week, and the changed lines in a
+pull request.
+* The code that reads SMT scripts and TPTP problems is tested with comments, strings
+and quoted names, which it had hardly been.
+
 ==== Fixed — `+cargo run+` and Mizar in the sandbox, 2026-12-30
 
 * An echidna started with `+cargo run+`, a server too, ran its provers without the
