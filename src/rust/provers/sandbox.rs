@@ -518,7 +518,13 @@ pub struct Scratch(tempfile::TempDir);
 
 impl Scratch {
     pub fn new() -> Result<Self> {
-        let dir = tempfile::Builder::new().prefix("echidna-").tempdir()?;
+        Self::below(&std::env::temp_dir())
+    }
+
+    fn below(temp: &Path) -> Result<Self> {
+        let dir = tempfile::Builder::new()
+            .prefix("echidna-")
+            .tempdir_in(temp)?;
         all_scratch().push(dir.path().canonicalize()?);
         Ok(Self(dir))
     }
@@ -558,7 +564,8 @@ struct Left {
 impl Left {
     /// Copy the directory `from` into `to`, which exists. False if it is too
     /// large. What this process cannot read is left out: a prover that runs
-    /// without the sandbox could not read it either.
+    /// without the sandbox could not read it either. So is a [`Scratch`]: with the
+    /// temporary directory in the project, `to` itself is below `from`.
     fn copy_directory(&mut self, from: &Path, to: &Path) -> Result<bool> {
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
@@ -574,6 +581,8 @@ impl Left {
             self.files = files;
             let whole = if about.is_symlink() {
                 std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
+                true
+            } else if about.is_dir() && is_scratch(&source) {
                 true
             } else if about.is_dir() {
                 std::fs::create_dir(&target)?;
@@ -809,6 +818,24 @@ mod tests {
         std::fs::create_dir(&was).unwrap();
         assert!(!is_scratch(&was), "it is echidna's no more");
         std::fs::remove_dir(&was).unwrap();
+    }
+
+    /// Regression: the copy held a copy of itself, and so on.
+    #[test]
+    fn a_copy_does_not_hold_itself() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("proof"), "p").unwrap();
+        let temp = project.path().join("tmp");
+        std::fs::create_dir(&temp).unwrap();
+        let copy = Scratch::below(&temp).unwrap();
+        let mut left = Left {
+            files: 100,
+            bytes: 100,
+            deadline: Instant::now() + Duration::from_secs(60),
+        };
+        assert!(left.copy_directory(project.path(), copy.path()).unwrap());
+        assert_eq!(std::fs::read(copy.path().join("proof")).unwrap(), b"p");
+        assert_eq!(copy.path().join("tmp").read_dir().unwrap().count(), 0);
     }
 
     #[test]
