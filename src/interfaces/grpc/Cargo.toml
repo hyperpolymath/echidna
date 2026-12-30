@@ -43,9 +43,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # UUID
 uuid = { version = "1.25.0", features = ["serde"] }  # ids are minted by echidna::ids only
 
-# Async trait support
-async-trait = "0.1"
-
 [build-dependencies]
 tonic-prost-build = "0.14"
 
