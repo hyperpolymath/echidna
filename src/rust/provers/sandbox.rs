@@ -14,6 +14,10 @@
 //!   are read-only, except directories below the temporary directory. That is
 //!   where echidna puts what it makes for a run, but a proof that a user keeps
 //!   in one can be changed too;
+//! * can write beside the proof and in the project all the same, as Agda, PVS
+//!   and Lake do: it sees a copy of those directories in their place, which goes
+//!   when the run ends. A directory of more than [`MOST_FILES`] entries or
+//!   [`MOST_BYTES`] is not copied, but shown read-only;
 //! * has a home directory and a `/tmp` that are empty otherwise and vanish with
 //!   it;
 //! * is given the environment variables that provers use and no others, so
@@ -29,8 +33,11 @@ use super::{ProverConfig, SandboxMode};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{Error, ErrorKind, Result};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::OnceLock;
+use tempfile::TempDir;
 
 /// Set to `bwrap`, it confines every prover of this process, whatever its
 /// configuration says. Any value but `none`, `off` and nothing counts.
@@ -137,6 +144,10 @@ const VARIABLES: [&str; 60] = [
     "HOL_LIGHT_DIR",
 ];
 
+/// The largest directory that is copied for a prover.
+const MOST_FILES: u64 = 5_000;
+const MOST_BYTES: u64 = 64 << 20;
+
 /// A prover's command line, with how it is to be confined.
 #[derive(Debug)]
 pub struct Command {
@@ -145,6 +156,7 @@ pub struct Command {
     /// Paths to show because the configuration has them, or because the
     /// prover's input names them.
     configured: Vec<PathBuf>,
+    project: Option<PathBuf>,
     in_input: Vec<PathBuf>,
 }
 
@@ -156,6 +168,10 @@ impl Command {
             command: std::process::Command::new(program),
             mode: config.sandbox.or_forced(),
             configured: configured.cloned().collect(),
+            project: config
+                .project_root
+                .as_ref()
+                .and_then(|root| std::path::absolute(root).ok()),
             in_input: Vec::new(),
         }
     }
@@ -187,13 +203,26 @@ impl Command {
         self
     }
 
-    /// The command to start.
-    pub(crate) fn build(&self) -> Result<tokio::process::Command> {
-        Ok(match self.mode {
-            SandboxMode::None => copy(&self.command),
+    /// The command to start, with the copies it works on. Drop these when it has
+    /// ended.
+    pub(crate) fn build(&self) -> Result<(tokio::process::Command, Vec<TempDir>)> {
+        let (command, copies) = match self.mode {
+            SandboxMode::None => (copy(&self.command), Vec::new()),
             SandboxMode::Bwrap => confine(self, bwrap()?)?,
+        };
+        Ok((command.into(), copies))
+    }
+
+    /// The status a prover ended with. Bubblewrap reports one that crashed as
+    /// 128 and the signal; without it the status has the signal itself.
+    pub(crate) fn status(&self, reported: ExitStatus) -> ExitStatus {
+        use nix::sys::signal::Signal::{SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV};
+        let crashes = [SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV].map(|signal| signal as i32);
+        let crash = reported.code().and_then(|code| code.checked_sub(128));
+        match crash.filter(|signal| crashes.contains(signal)) {
+            Some(signal) if self.mode == SandboxMode::Bwrap => ExitStatus::from_raw(signal),
+            _ => reported,
         }
-        .into())
     }
 
     /// Whether a run that ended like this was never the prover's: its sandbox
@@ -235,8 +264,10 @@ fn bwrap() -> Result<&'static Path> {
         .get_or_init(|| {
             let bwrap = find(OsStr::new("bwrap"), Path::new("/"))
                 .map_err(|_| "bubblewrap (bwrap) is not installed".to_string())?;
-            let probe = confine(&Command::new("true", &ProverConfig::default()), &bwrap)
-                .and_then(|mut probe| probe.output())
+            // The one program that is certain to be there is bubblewrap itself.
+            let mut probe = Command::new(&bwrap, &ProverConfig::default());
+            let probe = confine(probe.arg("--version"), &bwrap)
+                .and_then(|(mut probe, _)| probe.output())
                 .map_err(|e| e.to_string())?;
             if probe.status.success() {
                 Ok(bwrap)
@@ -274,7 +305,7 @@ fn find(program: &OsStr, cwd: &Path) -> Result<PathBuf> {
     let missing = || {
         Error::new(
             ErrorKind::NotFound,
-            format!("{} not found", program.display()),
+            format!("{}: No such file or directory", program.display()),
         )
     };
     let path = Path::new(program);
@@ -290,10 +321,19 @@ fn find(program: &OsStr, cwd: &Path) -> Result<PathBuf> {
         .ok_or_else(missing)
 }
 
-/// The files and directories a prover is shown, and whether it may write
-/// there. In order, a directory comes before what is in it.
+/// How a file or directory is shown. The later ones allow more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum View {
+    ReadOnly,
+    /// A directory the prover may write in, but it is a copy.
+    Copy,
+    Writable,
+}
+
+/// The files and directories a prover is shown. In order, a directory comes
+/// before what is in it.
 struct Shown {
-    views: BTreeMap<PathBuf, bool>,
+    views: BTreeMap<PathBuf, View>,
     home: PathBuf,
     temp: PathBuf,
 }
@@ -306,43 +346,45 @@ impl Shown {
             || Path::new("/tmp").starts_with(dir)
     }
 
-    fn add(&mut self, path: &Path) {
+    fn add(&mut self, path: &Path, view: View) {
         if SYSTEM.iter().any(|dir| path.starts_with(dir)) {
             return;
         }
         // Where echidna puts what it makes for a run.
         let scratch = path.starts_with(&self.temp) && path != self.temp;
-        self.views.insert(path.to_path_buf(), scratch);
+        let view = if scratch { View::Writable } else { view };
+        let shown = self.views.entry(path.to_path_buf()).or_insert(view);
+        *shown = view.max(*shown);
     }
 
     /// Show what an argument names: a directory, or a file with the files
     /// beside it, which it may import.
-    fn name(&mut self, path: &Path) {
+    fn name(&mut self, path: &Path, view: View) {
         let Ok(real) = path.canonicalize() else {
             // A file that the prover is to write.
             if let Some(dir) = path
                 .parent()
                 .filter(|dir| dir.is_dir() && !self.is_broad(dir))
             {
-                self.add(dir);
+                self.add(dir, view);
             }
             return;
         };
         for path in [path, &real] {
             if path.is_dir() {
                 if !self.is_broad(path) {
-                    self.add(path);
+                    self.add(path, view);
                 }
             } else if let Some(dir) = path.parent() {
-                self.add(if self.is_broad(dir) { path } else { dir });
+                self.add(if self.is_broad(dir) { path } else { dir }, view);
             }
         }
     }
 
     fn installed(&mut self, dir: &Path) {
         if let Ok(real) = dir.canonicalize() {
-            self.add(dir);
-            self.add(&real);
+            self.add(dir, View::ReadOnly);
+            self.add(&real, View::ReadOnly);
         }
     }
 
@@ -359,11 +401,11 @@ impl Shown {
                 });
                 dir.ends_with("bin") && !self.is_broad(prefix) && !hidden
             });
-            self.name(path);
+            self.name(path, View::ReadOnly);
             if let Some(prefix) = prefix {
-                self.add(prefix);
+                self.add(prefix, View::ReadOnly);
             } else if dir.ends_with(".local/bin") {
-                self.add(&dir.with_file_name("lib"));
+                self.add(&dir.with_file_name("lib"), View::ReadOnly);
             }
         }
     }
@@ -409,7 +451,45 @@ fn paths_in(argument: &OsStr, cwd: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn confine(run: &Command, bwrap: &Path) -> Result<std::process::Command> {
+/// Copy the directory `from` into `to`, which exists. False if it is too large.
+/// What this process cannot read is left out: a prover could not read it either.
+fn copy_into(from: &Path, to: &Path, files: &mut u64, bytes: &mut u64) -> Result<bool> {
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let Ok(about) = source.symlink_metadata() else {
+            continue;
+        };
+        *files += 1;
+        if about.is_file() {
+            *bytes += about.len();
+        }
+        if *files > MOST_FILES || *bytes > MOST_BYTES {
+            return Ok(false);
+        }
+        if about.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
+        } else if about.is_dir() {
+            std::fs::create_dir(&target)?;
+            if source.read_dir().is_ok() && !copy_into(&source, &target, files, bytes)? {
+                return Ok(false);
+            }
+        } else if about.is_file() && std::fs::copy(&source, &target).is_ok() {
+            // Some provers compare the ages of a proof and what they made of it.
+            if let (Ok(copy), Ok(time)) = (std::fs::File::open(&target), about.modified()) {
+                let _ = copy.set_modified(time);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// A copy of `dir` for one run, unless it is too large.
+fn copy_of(dir: &Path) -> Result<Option<TempDir>> {
+    let copy = tempfile::Builder::new().prefix("echidna-copy-").tempdir()?;
+    Ok(copy_into(dir, copy.path(), &mut 0, &mut 0)?.then_some(copy))
+}
+
+fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<TempDir>)> {
     let command = &run.command;
     let cwd = match command.get_current_dir() {
         Some(dir) => std::path::absolute(dir)?,
@@ -439,7 +519,7 @@ fn confine(run: &Command, bwrap: &Path) -> Result<std::process::Command> {
             for path in
                 std::env::split_paths(value).filter(|path| path.is_absolute() && path.exists())
             {
-                shown.name(&path);
+                shown.name(&path, View::ReadOnly);
             }
         }
     }
@@ -451,7 +531,7 @@ fn confine(run: &Command, bwrap: &Path) -> Result<std::process::Command> {
         shown.installed(&home.join(dir));
     }
     if command.get_current_dir().is_some() {
-        shown.name(&cwd);
+        shown.name(&cwd, View::Copy);
     }
     for argument in command.get_args() {
         for path in paths_in(argument, &cwd) {
@@ -460,17 +540,23 @@ fn confine(run: &Command, bwrap: &Path) -> Result<std::process::Command> {
                     .parent()
                     .is_some_and(|dir| dir.starts_with(&shown.temp))
             {
-                shown.name(&path);
+                shown.name(&path, View::Copy);
             }
         }
     }
     for path in &run.in_input {
-        shown.name(&cwd.join(path));
+        shown.name(&cwd.join(path), View::Copy);
     }
     for path in &run.configured {
         let path = std::path::absolute(path)?;
-        shown.add(&path);
-        shown.add(&path.canonicalize().unwrap_or(path));
+        let view = if run.project.as_ref() == Some(&path) {
+            View::Copy
+        } else {
+            View::ReadOnly
+        };
+        let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+        shown.add(&path, view);
+        shown.add(&real, view);
     }
 
     let mut confined = std::process::Command::new(bwrap);
@@ -489,17 +575,24 @@ fn confine(run: &Command, bwrap: &Path) -> Result<std::process::Command> {
     }
     confined.args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
     confined.arg("--dir").arg(&home).arg("--dir").arg(&cwd);
-    for (path, writable) in &shown.views {
-        confined.arg(if *writable {
-            "--bind-try"
+    let mut copies = Vec::new();
+    for (path, view) in &shown.views {
+        let copy = match view {
+            View::Copy if path.is_dir() => copy_of(path)?,
+            _ => None,
+        };
+        if let Some(copy) = copy {
+            confined.arg("--bind").arg(copy.path()).arg(path);
+            copies.push(copy);
+        } else if *view == View::Writable {
+            confined.arg("--bind-try").arg(path).arg(path);
         } else {
-            "--ro-bind-try"
-        });
-        confined.arg(path).arg(path);
+            confined.arg("--ro-bind-try").arg(path).arg(path);
+        }
     }
     confined.arg("--chdir").arg(&cwd).arg("--").arg(&program);
     confined.args(command.get_args());
-    Ok(confined)
+    Ok((confined, copies))
 }
 
 #[cfg(test)]
@@ -520,7 +613,7 @@ mod tests {
             temp: "/nonexistent".into(),
         };
         shown.program(&program);
-        assert!(shown.views.values().all(|writable| !writable));
+        assert!(shown.views.values().all(|view| *view == View::ReadOnly));
         let below = |path: &PathBuf| path.strip_prefix(&real).unwrap().display().to_string();
         shown.views.keys().map(below).collect()
     }
@@ -580,5 +673,39 @@ mod tests {
         assert_eq!(of("/opt/bin/idris2"), [".idris2", ".nix-profile"]);
         assert_eq!(of("/root/.elan/bin/lake"), [".elan", ".nix-profile"]);
         assert!(!of("coqc").contains(&".isabelle"));
+    }
+
+    #[test]
+    fn a_copy_has_the_files_and_their_ages_and_a_limit() {
+        let from = tempfile::tempdir().unwrap();
+        let inner = from.path().join("lib");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::write(inner.join("a.agda"), "a").unwrap();
+        std::os::unix::fs::symlink("lib/a.agda", from.path().join("link")).unwrap();
+        let copy = copy_of(from.path()).unwrap().unwrap();
+        let same = copy.path().join("lib/a.agda");
+        assert_eq!(std::fs::read(&same).unwrap(), b"a");
+        let age = |path: &Path| path.metadata().unwrap().modified().unwrap();
+        assert_eq!(age(&same), age(&inner.join("a.agda")));
+        assert_eq!(std::fs::read(copy.path().join("link")).unwrap(), b"a");
+        // As large as allowed, without writing that much.
+        let large = std::fs::File::create(from.path().join("large")).unwrap();
+        large.set_len(MOST_BYTES).unwrap();
+        assert!(copy_of(from.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_crash_is_told_from_an_exit() {
+        let confined = ProverConfig {
+            sandbox: SandboxMode::Bwrap,
+            ..ProverConfig::default()
+        };
+        let confined = Command::new("true", &confined);
+        let exit = |code: i32| ExitStatus::from_raw(code << 8);
+        assert_eq!(confined.status(exit(139)).signal(), Some(11));
+        // PVS ends with 142 of its own accord.
+        for code in [0, 1, 20, 127, 128, 142] {
+            assert_eq!(confined.status(exit(code)).code(), Some(code));
+        }
     }
 }

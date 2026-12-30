@@ -46,6 +46,8 @@ pub(crate) fn version_limit(timeout_secs: u64) -> u64 {
 pub(crate) struct KillGroup {
     #[cfg(unix)]
     leader: Option<nix::unistd::Pid>,
+    /// Dropped after the group has been killed.
+    _copies: Copies,
 }
 
 /// The leaders of the groups that are guarded now.
@@ -56,6 +58,32 @@ static LIVE: std::sync::Mutex<Vec<nix::unistd::Pid>> = std::sync::Mutex::new(Vec
 fn live() -> std::sync::MutexGuard<'static, Vec<nix::unistd::Pid>> {
     LIVE.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Where the copies are that running provers work on (see `sandbox`).
+static COPIES: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn copies_in_use() -> std::sync::MutexGuard<'static, Vec<std::path::PathBuf>> {
+    COPIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The copies one prover works on, removed with this value.
+#[derive(Debug)]
+struct Copies(Vec<tempfile::TempDir>);
+
+impl Copies {
+    fn of(copies: Vec<tempfile::TempDir>) -> Self {
+        copies_in_use().extend(copies.iter().map(|copy| copy.path().to_path_buf()));
+        Self(copies)
+    }
+}
+
+impl Drop for Copies {
+    fn drop(&mut self) {
+        copies_in_use().retain(|path| !self.0.iter().any(|copy| copy.path() == path));
+    }
 }
 
 #[cfg(unix)]
@@ -77,6 +105,9 @@ pub async fn stop_provers_on_signal() -> std::io::Result<()> {
         number = received(SignalKind::hangup()) => number?,
     };
     live().iter().copied().for_each(kill_group);
+    for copy in copies_in_use().iter() {
+        let _ = std::fs::remove_dir_all(copy);
+    }
     std::process::exit(128 + number)
 }
 
@@ -111,7 +142,7 @@ impl KillGroup {
         command: &Command,
         [stdin, stdout, stderr]: [Stdio; 3],
     ) -> std::io::Result<(Child, Self)> {
-        let mut command = command.build()?;
+        let (mut command, copies) = command.build()?;
         command.stdin(stdin).stdout(stdout).stderr(stderr);
         command.kill_on_drop(true);
         #[cfg(unix)]
@@ -128,6 +159,7 @@ impl KillGroup {
         let guard = Self {
             #[cfg(unix)]
             leader,
+            _copies: Copies::of(copies),
         };
         Ok((child, guard))
     }
@@ -189,13 +221,14 @@ async fn run_group(
             stderr,
         })
     };
-    let output = tokio::time::timeout(limit, run).await.unwrap_or_else(|_| {
+    let mut output = tokio::time::timeout(limit, run).await.unwrap_or_else(|_| {
         Err(Error::new(
             ErrorKind::TimedOut,
             format!("timed out after {}s", limit.as_secs()),
         ))
     })?;
     group.disarm();
+    output.status = command.status(output.status);
     match command.sandbox_failure(&output) {
         Some(error) => Err(error),
         None => Ok(output),

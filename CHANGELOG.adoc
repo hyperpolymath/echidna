@@ -8,6 +8,17 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — a right proof that failed in the sandbox, 2026-12-30
+
+* Agda writes a file beside the proof. The sandbox did not allow that, so with
+`+--sandbox bwrap+` a right Agda proof was reported as wrong, unless Agda had checked
+it before. A confined prover now works on a copy of the proof's directory and of
+the project root, and may write there. The originals stay as they are. A directory
+of more than 5,000 entries or 64 MiB is still shown read-only.
+* A confined prover that crashes is reported like one that is not confined, and so
+is one that is not installed.
+* The question whether a sandbox can be made no longer needs a program `+true+`.
+
 ==== Changed — SAT solvers prove by refutation, 2026-12-30
 
 * *The answers of MiniSat, CaDiCaL and Kissat turn round.* A DIMACS file is the
