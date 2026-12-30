@@ -20,7 +20,8 @@ permissions:
 jobs:
   PR:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The build takes 8 minutes and more, the fuzzing 5.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
