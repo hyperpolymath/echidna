@@ -303,7 +303,10 @@ fn bwrap() -> Result<&'static Path> {
             if probe.status.success() {
                 Ok(bwrap)
             } else {
-                Err(refusal(String::from_utf8_lossy(&probe.stderr).trim()))
+                let needs_profile =
+                    std::fs::read_to_string(APPARMOR_RULE).is_ok_and(|on| on.trim() == "1");
+                let said = String::from_utf8_lossy(&probe.stderr);
+                Err(refusal(said.trim(), needs_profile))
             }
         })
         .as_deref()
@@ -315,10 +318,10 @@ fn bwrap() -> Result<&'static Path> {
 /// A container hides parts of `/proc`, and then the kernel allows no new one in
 /// it. Going without is no way out: Lean finds its library with `/proc`, and
 /// without it a right proof is reported as a wrong one.
-fn refusal(said: &str) -> String {
+fn refusal(said: &str, needs_profile: bool) -> String {
     if said.contains("mount proc") {
         format!("{said}. In a container, start it with `--security-opt 'unmask=/proc/*'`")
-    } else if std::fs::read_to_string(APPARMOR_RULE).is_ok_and(|on| on.trim() == "1") {
+    } else if needs_profile {
         format!(
             "{said}. This system allows a sandbox only to programs with an AppArmor profile; \
              docs/wikis/Troubleshooting.md says how to give bubblewrap one"
@@ -821,10 +824,13 @@ mod tests {
     }
 
     #[test]
-    fn a_container_that_hides_proc_is_told_what_helps() {
-        let said = "bwrap: Can't mount proc on /proc: Operation not permitted";
-        assert!(refusal(said).contains("unmask=/proc/*"));
-        assert_eq!(refusal("bwrap: other"), "bwrap: other");
+    fn a_refusal_says_what_helps() {
+        let hidden = "bwrap: Can't mount proc on /proc: Operation not permitted";
+        for needs_profile in [false, true] {
+            assert!(refusal(hidden, needs_profile).contains("unmask=/proc/*"));
+        }
+        assert!(refusal("bwrap: other", true).contains("AppArmor profile"));
+        assert_eq!(refusal("bwrap: other", false), "bwrap: other");
     }
 
     #[test]
