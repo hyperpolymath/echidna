@@ -8,8 +8,8 @@
 //! its own, where a prover
 //!
 //! * reaches no network and sees no process outside;
-//! * finds no file but the system's programs and libraries, the directories where
-//!   provers are installed for one user, and what its command names: the proof
+//! * finds no file but the system's programs and libraries, the directory where
+//!   this prover is installed for one user, and what its command names: the proof
 //!   file with its directory, the library paths, the project root. All of these
 //!   are read-only, except directories below the temporary directory. That is
 //!   where echidna puts what it makes for a run, but a proof that a user keeps
@@ -56,20 +56,20 @@ const SETTINGS: [&str; 9] = [
 ];
 
 /// Where provers installed for one user keep their programs and libraries, in the
-/// home directory.
-const INSTALLED: [&str; 12] = [
-    ".idris2",
-    ".agda",
-    ".config/agda",
-    ".local/share/agda",
-    ".cabal/store",
-    ".cabal/share",
-    ".ghcup",
-    ".opam",
-    ".elan",
-    ".isabelle",
-    ".dotnet",
-    ".nix-profile",
+/// home directory, and how the names of the programs begin that need them. Nobody
+/// else is shown them: they may hold a user's own work. Other installations are
+/// found by the program's path.
+const INSTALLED: [(&str, &[&str]); 10] = [
+    (".idris2", &["idris2"]),
+    (".agda", &["agda"]),
+    (".config/agda", &["agda"]),
+    (".local/share/agda", &["agda"]),
+    (".cabal/store", &["agda"]),
+    (".cabal/share", &["agda"]),
+    (".elan", &["lean", "lake"]),
+    (".isabelle", &["isabelle"]),
+    (".dotnet", &["dafny", "boogie", "dotnet"]),
+    (".nix-profile", &[""]),
 ];
 
 /// The environment variables a prover is given, with those of the locale (`LC_…`).
@@ -334,17 +334,17 @@ impl Shown {
     }
 
     /// Show a program with its installation: for `<prefix>/bin/prover`, all of
-    /// `<prefix>`. Not where programs of all kinds share a prefix with other
-    /// things: `~/.cargo` holds the token for crates.io.
+    /// `<prefix>`. Not for a hidden directory of the home directory: `~/.cargo`
+    /// and `~/.cabal` also hold the passwords for their registries.
     fn program(&mut self, program: &Path) {
         let real = program.canonicalize().unwrap_or_else(|_| program.into());
         for path in [program, &real] {
             let Some(dir) = path.parent() else { continue };
             let prefix = dir.parent().filter(|prefix| {
-                dir.ends_with("bin")
-                    && !self.is_broad(prefix)
-                    && !prefix.ends_with(".local")
-                    && !prefix.ends_with(".cargo")
+                let hidden = prefix.strip_prefix(&self.home).is_ok_and(|below| {
+                    below.components().count() == 1 && below.to_string_lossy().starts_with('.')
+                });
+                dir.ends_with("bin") && !self.is_broad(prefix) && !hidden
             });
             self.name(path);
             if let Some(prefix) = prefix {
@@ -354,6 +354,16 @@ impl Shown {
             }
         }
     }
+}
+
+/// The entries of [`INSTALLED`] that this program needs.
+fn installations(program: &Path) -> impl Iterator<Item = &'static str> {
+    let name = program.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.to_ascii_lowercase();
+    INSTALLED
+        .into_iter()
+        .filter(move |(_, programs)| programs.iter().any(|start| name.starts_with(start)))
+        .map(|(dir, _)| dir)
 }
 
 /// Whether an entry of `/etc` is shown.
@@ -424,7 +434,7 @@ fn confine(run: &Command, bwrap: &Path) -> Result<std::process::Command> {
     variables.insert("TMPDIR".into(), "/tmp".into());
 
     shown.program(&program);
-    for dir in INSTALLED {
+    for dir in installations(&program) {
         shown.installed(&home.join(dir));
     }
     if command.get_current_dir().is_some() {
@@ -508,6 +518,11 @@ mod tests {
         assert_eq!(shown_for(".local/bin/z3"), [".local/bin", ".local/lib"]);
         // Its parent holds `credentials.toml`.
         assert_eq!(shown_for(".cargo/bin/splr"), [".cargo/bin"]);
+        assert_eq!(shown_for(".cabal/bin/agda"), [".cabal/bin"]);
+        assert_eq!(
+            shown_for(".opam/4.14/bin/coqc"),
+            [".opam/4.14", ".opam/4.14/bin"]
+        );
         // Its parent is the home directory.
         assert_eq!(shown_for("bin/z3"), ["bin"]);
     }
@@ -536,5 +551,14 @@ mod tests {
             "ACL2_KEY",
         ];
         assert!(!secrets.into_iter().any(is_passed));
+    }
+
+    #[test]
+    fn a_prover_is_shown_no_other_provers_directory() {
+        let of = |program: &str| installations(Path::new(program)).collect::<Vec<_>>();
+        assert_eq!(of("/usr/bin/z3"), [".nix-profile"]);
+        assert_eq!(of("/opt/bin/idris2"), [".idris2", ".nix-profile"]);
+        assert_eq!(of("/root/.elan/bin/lake"), [".elan", ".nix-profile"]);
+        assert!(!of("coqc").contains(&".isabelle"));
     }
 }

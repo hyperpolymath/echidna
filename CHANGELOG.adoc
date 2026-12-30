@@ -11,7 +11,7 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 ==== Added — a sandbox for provers, 2026-12-29
 
 * `+--sandbox bwrap+` runs a prover under bubblewrap. It reaches no network, sees
-no other process, and finds no file but the system's programs, installed provers
+no other process, and finds no file but the system's programs, its own installation
 and what its command names. All of that is read-only, except directories below the
 temporary directory. Environment variables that provers do not use are withheld. A prover
 that is abandoned goes with everything it started, also a helper in a session of
