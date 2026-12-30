@@ -47,7 +47,7 @@ pub(crate) struct KillGroup {
     #[cfg(unix)]
     leader: Option<nix::unistd::Pid>,
     /// Dropped after the group has been killed.
-    _copies: Copies,
+    _copies: Vec<super::sandbox::ScratchCopy>,
 }
 
 /// The leaders of the groups that are guarded now.
@@ -58,40 +58,6 @@ static LIVE: std::sync::Mutex<Vec<nix::unistd::Pid>> = std::sync::Mutex::new(Vec
 fn live() -> std::sync::MutexGuard<'static, Vec<nix::unistd::Pid>> {
     LIVE.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Where the copies are that running provers work on (see `sandbox`).
-static COPIES: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
-
-fn copies_in_use() -> std::sync::MutexGuard<'static, Vec<std::path::PathBuf>> {
-    COPIES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// When this program ends, no value is dropped any more.
-#[cfg(unix)]
-fn remove_copies() {
-    for copy in copies_in_use().iter() {
-        let _ = std::fs::remove_dir_all(copy);
-    }
-}
-
-/// The copies one prover works on, removed with this value.
-#[derive(Debug)]
-struct Copies(Vec<tempfile::TempDir>);
-
-impl Copies {
-    fn of(copies: Vec<tempfile::TempDir>) -> Self {
-        copies_in_use().extend(copies.iter().map(|copy| copy.path().to_path_buf()));
-        Self(copies)
-    }
-}
-
-impl Drop for Copies {
-    fn drop(&mut self) {
-        copies_in_use().retain(|path| !self.0.iter().any(|copy| copy.path() == path));
-    }
 }
 
 #[cfg(unix)]
@@ -113,7 +79,7 @@ pub async fn stop_provers_on_signal() -> std::io::Result<()> {
         number = received(SignalKind::hangup()) => number?,
     };
     live().iter().copied().for_each(kill_group);
-    remove_copies();
+    super::sandbox::remove_copies();
     std::process::exit(128 + number)
 }
 
@@ -165,7 +131,7 @@ impl KillGroup {
         let guard = Self {
             #[cfg(unix)]
             leader,
-            _copies: Copies::of(copies),
+            _copies: copies,
         };
         Ok((child, guard))
     }
@@ -206,7 +172,10 @@ async fn run_group(
     } else {
         Stdio::null()
     };
+    let start = std::time::Instant::now();
     let (mut child, group) = KillGroup::spawn(command, [stdin, Stdio::piped(), Stdio::piped()])?;
+    // Copying files for it was part of the run.
+    let left = limit.saturating_sub(start.elapsed());
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let feed = async {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
@@ -227,7 +196,7 @@ async fn run_group(
             stderr,
         })
     };
-    let mut output = tokio::time::timeout(limit, run).await.unwrap_or_else(|_| {
+    let mut output = tokio::time::timeout(left, run).await.unwrap_or_else(|_| {
         Err(Error::new(
             ErrorKind::TimedOut,
             format!("timed out after {}s", limit.as_secs()),

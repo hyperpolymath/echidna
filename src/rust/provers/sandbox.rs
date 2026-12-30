@@ -32,12 +32,12 @@
 use super::{ProverConfig, SandboxMode};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::OnceLock;
-use tempfile::TempDir;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Set to `bwrap`, it confines every prover of this process, whatever its
 /// configuration says. Any value but `none`, `off` and nothing counts.
@@ -157,6 +157,8 @@ pub struct Command {
     /// prover's input names them.
     configured: Vec<PathBuf>,
     project: Option<PathBuf>,
+    /// For making the copies it works on.
+    limit: Duration,
     in_input: Vec<PathBuf>,
 }
 
@@ -172,6 +174,7 @@ impl Command {
                 .project_root
                 .as_ref()
                 .and_then(|root| std::path::absolute(root).ok()),
+            limit: Duration::from_secs(config.timeout),
             in_input: Vec::new(),
         }
     }
@@ -205,10 +208,10 @@ impl Command {
 
     /// The command to start, with the copies it works on. Drop these when it has
     /// ended.
-    pub(crate) fn build(&self) -> Result<(tokio::process::Command, Vec<TempDir>)> {
+    pub(crate) fn build(&self) -> Result<(tokio::process::Command, Vec<ScratchCopy>)> {
         let (command, copies) = match self.mode {
             SandboxMode::None => (copy(&self.command), Vec::new()),
-            SandboxMode::Bwrap => confine(self, bwrap()?)?,
+            SandboxMode::Bwrap => aside(|| confine(self, bwrap()?))?,
         };
         Ok((command.into(), copies))
     }
@@ -220,6 +223,7 @@ impl Command {
         let crashes = [SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV].map(|signal| signal as i32);
         let crash = reported.code().and_then(|code| code.checked_sub(128));
         match crash.filter(|signal| crashes.contains(signal)) {
+            // hypatia: allow code_safety/from_raw -- wraps a wait status, not a pointer
             Some(signal) if self.mode == SandboxMode::Bwrap => ExitStatus::from_raw(signal),
             _ => reported,
         }
@@ -238,6 +242,16 @@ impl Command {
                 "was not started, because its sandbox failed: {first}"
             ))
         })
+    }
+}
+
+/// Do something that takes time, without keeping other tasks of the runtime
+/// waiting where it has more than one thread.
+fn aside<T>(work: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|runtime| runtime.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
     }
 }
 
@@ -451,42 +465,134 @@ fn paths_in(argument: &OsStr, cwd: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Copy the directory `from` into `to`, which exists. False if it is too large.
-/// What this process cannot read is left out: a prover could not read it either.
-fn copy_into(from: &Path, to: &Path, files: &mut u64, bytes: &mut u64) -> Result<bool> {
-    for entry in std::fs::read_dir(from)?.flatten() {
-        let (source, target) = (entry.path(), to.join(entry.file_name()));
-        let Ok(about) = source.symlink_metadata() else {
-            continue;
-        };
-        *files += 1;
-        if about.is_file() {
-            *bytes += about.len();
-        }
-        if *files > MOST_FILES || *bytes > MOST_BYTES {
-            return Ok(false);
-        }
-        if about.is_symlink() {
-            std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
-        } else if about.is_dir() {
-            std::fs::create_dir(&target)?;
-            if source.read_dir().is_ok() && !copy_into(&source, &target, files, bytes)? {
-                return Ok(false);
-            }
-        } else if about.is_file() && std::fs::copy(&source, &target).is_ok() {
-            // Some provers compare the ages of a proof and what they made of it.
-            if let (Ok(copy), Ok(time)) = (std::fs::File::open(&target), about.modified()) {
-                let _ = copy.set_modified(time);
-            }
-        }
-    }
-    Ok(true)
+/// Where the copies are that provers work on now, or that are being made.
+static COPIES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn copies() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    COPIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// A copy of `dir` for one run, unless it is too large.
-fn copy_of(dir: &Path) -> Result<Option<TempDir>> {
-    let copy = tempfile::Builder::new().prefix("echidna-copy-").tempdir()?;
-    Ok(copy_into(dir, copy.path(), &mut 0, &mut 0)?.then_some(copy))
+/// Remove every copy. For when this program ends and drops no value any more.
+pub(crate) fn remove_copies() {
+    for copy in copies().iter() {
+        let _ = std::fs::remove_dir_all(copy);
+    }
+}
+
+/// A copy of a directory for one run, removed with this value.
+#[derive(Debug)]
+pub(crate) struct ScratchCopy(tempfile::TempDir);
+
+impl ScratchCopy {
+    /// A copy of `dir`, made before `deadline`, unless it is too large. It is
+    /// whole: a prover that got a part of a proof might find nothing wrong.
+    fn of(dir: &Path, deadline: Instant) -> Result<Option<Self>> {
+        let copy = tempfile::Builder::new().prefix("echidna-copy-").tempdir()?;
+        copies().push(copy.path().to_path_buf());
+        let copy = Self(copy);
+        let mut left = Left {
+            files: MOST_FILES,
+            bytes: MOST_BYTES,
+            deadline,
+        };
+        Ok(left.copy_directory(dir, copy.0.path())?.then_some(copy))
+    }
+}
+
+impl Drop for ScratchCopy {
+    fn drop(&mut self) {
+        copies().retain(|path| path != self.0.path());
+    }
+}
+
+/// What a copy may still take.
+struct Left {
+    files: u64,
+    bytes: u64,
+    deadline: Instant,
+}
+
+impl Left {
+    /// Copy the directory `from` into `to`, which exists. False if it is too
+    /// large. What this process cannot read is left out: a prover that runs
+    /// without the sandbox could not read it either.
+    fn copy_directory(&mut self, from: &Path, to: &Path) -> Result<bool> {
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let (source, target) = (entry.path(), to.join(entry.file_name()));
+            let about = match source.symlink_metadata() {
+                // An editor may have removed it just now.
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                about => about?,
+            };
+            let Some(files) = self.files.checked_sub(1) else {
+                return Ok(false);
+            };
+            self.files = files;
+            let whole = if about.is_symlink() {
+                std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
+                true
+            } else if about.is_dir() {
+                std::fs::create_dir(&target)?;
+                refused(source.read_dir())?.is_none() || self.copy_directory(&source, &target)?
+            } else if about.is_file() {
+                match refused(std::fs::File::open(&source))? {
+                    Some(source) => self.copy_file(source, &target)?,
+                    None => true,
+                }
+            } else {
+                // A pipe, a socket or a device.
+                true
+            };
+            if !whole {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn copy_file(&mut self, mut source: std::fs::File, target: &Path) -> Result<bool> {
+        let about = source.metadata()?;
+        let mut copy = std::fs::File::create_new(target)?;
+        if !self.copy_bytes(&mut source, &mut copy)? {
+            return Ok(false);
+        }
+        copy.set_permissions(about.permissions())?;
+        // Some provers compare the ages of a proof and what they made of it.
+        copy.set_modified(about.modified()?)?;
+        Ok(true)
+    }
+
+    fn copy_bytes(&mut self, source: &mut impl Read, copy: &mut impl Write) -> Result<bool> {
+        let mut part = vec![0; 1 << 16];
+        loop {
+            if Instant::now() > self.deadline {
+                return Err(Error::new(
+                    ErrorKind::TimedOut,
+                    "timed out while the files beside the proof were copied",
+                ));
+            }
+            let read = source.read(&mut part)?;
+            if read == 0 {
+                return Ok(true);
+            }
+            let Some(bytes) = self.bytes.checked_sub(read as u64) else {
+                return Ok(false);
+            };
+            self.bytes = bytes;
+            copy.write_all(&part[..read])?;
+        }
+    }
+}
+
+/// Nothing, if this process may not read it. Any other failure stays one.
+fn refused<T>(answer: Result<T>) -> Result<Option<T>> {
+    match answer {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => Ok(None),
+        answer => answer.map(Some),
+    }
 }
 
 /// The environment of a prover: what provers use, and what `command` sets.
@@ -553,7 +659,8 @@ fn views(
     Ok(shown.views)
 }
 
-fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<TempDir>)> {
+fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<ScratchCopy>)> {
+    let deadline = Instant::now() + run.limit;
     let command = &run.command;
     let cwd = match command.get_current_dir() {
         Some(dir) => std::path::absolute(dir)?,
@@ -581,11 +688,11 @@ fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<Te
     let mut copies = Vec::new();
     for (path, view) in &views {
         let copy = match view {
-            View::Copy if path.is_dir() => copy_of(path)?,
+            View::Copy if path.is_dir() => ScratchCopy::of(path, deadline)?,
             _ => None,
         };
         let (option, source) = match (&copy, view) {
-            (Some(copy), _) => ("--bind", copy.path()),
+            (Some(copy), _) => ("--bind", copy.0.path()),
             (None, View::Writable) => ("--bind-try", path.as_path()),
             (None, _) => ("--ro-bind-try", path.as_path()),
         };
@@ -678,22 +785,48 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_has_the_files_and_their_ages_and_a_limit() {
+    fn a_copy_is_whole_or_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let soon = Instant::now() + Duration::from_secs(60);
         let from = tempfile::tempdir().unwrap();
         let inner = from.path().join("lib");
         std::fs::create_dir(&inner).unwrap();
-        std::fs::write(inner.join("a.agda"), "a").unwrap();
+        let file = inner.join("a.agda");
+        std::fs::write(&file, "a").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
         std::os::unix::fs::symlink("lib/a.agda", from.path().join("link")).unwrap();
-        let copy = copy_of(from.path()).unwrap().unwrap();
-        let same = copy.path().join("lib/a.agda");
+        let copy = ScratchCopy::of(from.path(), soon).unwrap().unwrap();
+        let place = copy.0.path().to_path_buf();
+        let same = place.join("lib/a.agda");
         assert_eq!(std::fs::read(&same).unwrap(), b"a");
-        let age = |path: &Path| path.metadata().unwrap().modified().unwrap();
-        assert_eq!(age(&same), age(&inner.join("a.agda")));
-        assert_eq!(std::fs::read(copy.path().join("link")).unwrap(), b"a");
-        // As large as allowed, without writing that much.
+        let about = |path: &Path| {
+            let about = path.metadata().unwrap();
+            (about.modified().unwrap(), about.permissions())
+        };
+        assert_eq!(about(&same), about(&file));
+        assert_eq!(std::fs::read(place.join("link")).unwrap(), b"a");
+        assert!(copies().contains(&place), "it is removed on Ctrl-C");
+        drop(copy);
+        assert!(!place.exists() && !copies().contains(&place));
+
+        let late = ScratchCopy::of(from.path(), Instant::now() - Duration::from_secs(1));
+        assert_eq!(late.unwrap_err().kind(), ErrorKind::TimedOut);
+        // There is no room for the copy: nobody gets a part of the file.
+        let mut full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut left = Left {
+            files: 1,
+            bytes: 9,
+            deadline: soon,
+        };
+        let error = left.copy_bytes(&mut &b"proof"[..], &mut full).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::StorageFull);
+        // Larger than allowed, without writing that much.
         let large = std::fs::File::create(from.path().join("large")).unwrap();
         large.set_len(MOST_BYTES).unwrap();
-        assert!(copy_of(from.path()).unwrap().is_none());
+        assert!(ScratchCopy::of(from.path(), soon).unwrap().is_none());
     }
 
     #[test]
@@ -703,6 +836,7 @@ mod tests {
             ..ProverConfig::default()
         };
         let confined = Command::new("true", &confined);
+        // hypatia: allow code_safety/from_raw -- wraps a wait status, not a pointer
         let exit = |code: i32| ExitStatus::from_raw(code << 8);
         assert_eq!(confined.status(exit(139)).signal(), Some(11));
         // PVS ends with 142 of its own accord.
