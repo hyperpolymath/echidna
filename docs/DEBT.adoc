@@ -611,8 +611,8 @@ grep -n 'CheckProver\|check-prover' src/rust/main.rs     # expect empty
 
 ==== D12. `+docs-site/+` is unbuilt and its API pages are wrong
 
-*P2.* Nothing builds or deploys `+docs-site/+`: `+pages.yml+` publishes
-a static landing page from `+site/+` and the playground. Its pages still claim a `+/graphql+` endpoint and a
+*P2.* Nothing builds or deploys `+docs-site/+`: `+pages.yml+` builds
+`+site/+` with Ddraig and adds the playground. Its pages still claim a `+/graphql+` endpoint and a
 `+/playground+` (the binary serves both at `+/+`), "30 supported prover
 backends", and a `+localhost:8000/api/v1+` base.
 
@@ -621,7 +621,7 @@ because removing a documentation tree is an owner decision, not a cleanup.
 
 [source,bash]
 ----
-rg -n 'cp site/|path:.*_site' .github/workflows/pages.yml
+rg -n 'ddraig build|path:.*_site' .github/workflows/pages.yml
 rg -n '/graphql|/playground|30 supported|localhost:8000/api/v1' docs-site/content
 git grep -n 'docs-site' -- .github/workflows Justfile '*.toml' '*.sh'
 # Inspect any hits: references alone do not establish a build/deploy consumer.

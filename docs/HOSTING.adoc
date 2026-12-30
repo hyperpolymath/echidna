@@ -12,7 +12,7 @@ keep the two in step.
 |===
 |Surface |Host |Built by |Source
 |`+nesy-prover.dev+` — website |*GitHub Pages*
-|`+.github/workflows/pages.yml+` (static copy) |link:../site[`+site/+`] +
+|`+.github/workflows/pages.yml+` (Ddraig) |link:../site[`+site/+`] +
 link:../echidna-playground[`+echidna-playground/+`]
 
 |`+api.nesy-prover.dev+` — HTTP API |*Hetzner*, rootless podman behind
@@ -27,15 +27,19 @@ DNS for the zone is on Cloudflare. The website itself is not hosted there.
 
 === Website
 
-The site is one static page, `+site/index.html+` with `+site/style.css+`,
-plus the playground. `+pages.yml+` copies them into `+_site+` with `+cp+`;
-there is no site generator. The AsciiDoc pages under `+site/docs/+` are not
-published: the landing page links to them on GitHub.
+`+pages.yml+` builds the AsciiDoc pages in `+site/+` with
+https://github.com/hyperpolymath/ddraig-ssg[Ddraig], at the commit the
+workflow pins, and copies the playground beside them.
+`+site/ddraig.toml+` holds the site name and menu.
 
-Before upload the workflow fails if a file is missing or empty, if the
-landing page lacks a language or title, does not have exactly one `+<h1>+`,
-or has a relative link to a file that is not in the site. That is not a full
-accessibility audit.
+Ddraig reads a strict subset of AsciiDoc and stops on anything outside it.
+It also refuses to build a page that fails its accessibility checks: one
+`+<h1>+`, no skipped heading level, and alternative text on images. That is
+not a full accessibility audit.
+
+Before upload the workflow fails if a source page has no built page, or if
+a link inside the site points at a file that is not there. It runs the same
+build, without deploying, on pull requests that change the site.
 
 ==== Publishing target
 
@@ -53,8 +57,8 @@ ____
 
 The deployed service is the `+echidna+` binary’s `+server+` subcommand.
 Its routes, request shapes and response shapes are documented in
-link:../site/docs/api/core.md[`+site/docs/api/core.adoc+`], which was
-written from the route table and types in `+src/rust/server.rs+` — *that
+link:../site/docs/api/core.adoc[`+site/docs/api/core.adoc+`], which was
+written from the route table and types in `+src/rust/server/+` — *that
 page is the accurate one*. The separate REST, GraphQL and gRPC interface
 binaries are optional and documented alongside it.
 
