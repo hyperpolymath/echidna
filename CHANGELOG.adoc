@@ -8,6 +8,12 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — `+cargo run+` confines provers, 2026-12-30
+
+* An echidna started with `+cargo run+`, a server too, ran its provers without the
+sandbox, as tests do. It confines them now, so it needs bubblewrap;
+`+ECHIDNA_SANDBOX=none+` turns that off.
+
 ==== Fixed — an error message that stopped echidna, 2026-12-30
 
 * A prover's message that spoke of something unsupported, or named a line, after a
@@ -93,7 +99,7 @@ Only the directories that echidna made for the run are writable now.
 possible.* Install bubblewrap, and start a container with `+--security-opt
 'unmask=/proc/*'+`. This holds for the command line, the server and the C interface.
 * `+--sandbox none+`, or `+ECHIDNA_SANDBOX=none+` for a whole process, turns it off for
-development. `+cargo run+` and `+cargo test+` in this repository do so.
+development. `+cargo test+` and `+cargo bench+` in this repository do so.
 * `+trust.sandbox+` in a result, and `+sandbox+` in an answer of the server, say how the
 prover was confined: `+bwrap+`, `+none+`, or null when no program ran.
 * All images hold bubblewrap, and the units in `+deploy/hetzner+` and

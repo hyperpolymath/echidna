@@ -40,6 +40,9 @@ cargo run -- interactive    # launch the REPL
 cargo run -- server --cors  # launch the API server on 8081
 ----
 
+Provers run under bubblewrap (`+apt install bubblewrap+`). Tests and benchmarks do
+without it, and `+ECHIDNA_SANDBOX=none+` turns it off.
+
 The full recipe set is in `Justfile`; `just --list` enumerates
 every recipe.
 
