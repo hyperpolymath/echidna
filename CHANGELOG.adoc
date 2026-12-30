@@ -26,6 +26,11 @@ sandbox, as tests do. It confines them now, so it needs bubblewrap;
 what the first step had written. Both work in one copy now, and leave nothing beside the
 article.
 
+==== Fixed — the name in a TPTP include, 2026-12-30
+
+* A name with a quote in it was written back as something else. `+include+` takes one
+name now, quoted or not, and anything more is refused.
+
 ==== Fixed — an error message that stopped echidna, 2026-12-30
 
 * A prover's message that spoke of something unsupported, or named a line, after a
