@@ -210,23 +210,10 @@ fn smt_commands(source: &str) -> Option<Vec<&str>> {
                 if depth == 0 {
                     return None;
                 }
-                let delimiter = bytes[index];
-                index += 1;
-                loop {
-                    if index == bytes.len() {
-                        return None;
-                    }
-                    if bytes[index] == delimiter {
-                        index += 1;
-                        if delimiter == b'"' && bytes.get(index) == Some(&b'"') {
-                            index += 1;
-                        } else {
-                            break;
-                        }
-                    } else {
-                        index += 1;
-                    }
-                }
+                // A doubled quote in a string, which stands for one, reads as the end of a
+                // string and the start of the next. That ends in the same place.
+                let inside = &bytes[index + 1..];
+                index += inside.iter().position(|byte| *byte == bytes[index])? + 2;
             },
             b'(' => {
                 if depth == 0 {

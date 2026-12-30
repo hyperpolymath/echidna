@@ -13,3 +13,5 @@ examine_globs = [
 ]
 profile = "mutants"
 additional_cargo_test_args = ["--lib"]
+# Built with the feature `spark` only.
+exclude_re = ["enforce_policy_with_spark_crosscheck"]
