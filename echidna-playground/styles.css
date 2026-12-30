@@ -23,19 +23,25 @@ table.doc-actions td {
   padding-bottom: 0.25em;
 }
 
-h4 {
-  background: #f6f9f9;
-  padding: 3px;
-  color: #089;
-  margin-top: 1em;
+#document h1 {
+  font-size: 1.17em;
+  margin: 1em 0;
 }
 
-h5 {
+#document h2 {
+  font-size: 1em;
+  background: #f6f9f9;
+  padding: 3px;
+  color: #067;
+  margin: 1em 0 1.33em;
+}
+
+#document h3 {
   margin-top: 12px;
   margin-bottom: 7px;
   font-size: 110%;
   font-style: italic;
-  color: #089;
+  color: #067;
 }
 
 span.jscoq-name {
@@ -79,8 +85,8 @@ span.jscoq-name {
 
 #document textarea:focus {
   outline: none;
-  border-color: #089;
-  box-shadow: 0 0 0 2px rgba(0, 136, 153, 0.1);
+  border-color: #067;
+  box-shadow: 0 0 0 2px rgba(0, 102, 119, 0.1);
 }
 
 #document code {
@@ -92,12 +98,12 @@ span.jscoq-name {
 }
 
 #document a {
-  color: #089;
-  text-decoration: none;
+  color: #067;
+  text-decoration: underline;
 }
 
 #document a:hover {
-  text-decoration: underline;
+  text-decoration-thickness: 2px;
 }
 
 #ide-wrapper {
