@@ -69,6 +69,14 @@ fn copies_in_use() -> std::sync::MutexGuard<'static, Vec<std::path::PathBuf>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// When this program ends, no value is dropped any more.
+#[cfg(unix)]
+fn remove_copies() {
+    for copy in copies_in_use().iter() {
+        let _ = std::fs::remove_dir_all(copy);
+    }
+}
+
 /// The copies one prover works on, removed with this value.
 #[derive(Debug)]
 struct Copies(Vec<tempfile::TempDir>);
@@ -105,9 +113,7 @@ pub async fn stop_provers_on_signal() -> std::io::Result<()> {
         number = received(SignalKind::hangup()) => number?,
     };
     live().iter().copied().for_each(kill_group);
-    for copy in copies_in_use().iter() {
-        let _ = std::fs::remove_dir_all(copy);
-    }
+    remove_copies();
     std::process::exit(128 + number)
 }
 

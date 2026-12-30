@@ -489,21 +489,8 @@ fn copy_of(dir: &Path) -> Result<Option<TempDir>> {
     Ok(copy_into(dir, copy.path(), &mut 0, &mut 0)?.then_some(copy))
 }
 
-fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<TempDir>)> {
-    let command = &run.command;
-    let cwd = match command.get_current_dir() {
-        Some(dir) => std::path::absolute(dir)?,
-        None => std::env::current_dir()?,
-    };
-    let program = find(command.get_program(), &cwd)?;
-    let home = std::env::var_os("HOME").map_or_else(|| "/nonexistent".into(), PathBuf::from);
-    let mut shown = Shown {
-        views: BTreeMap::new(),
-        temp: std::env::temp_dir(),
-        home: home.clone(),
-    };
-
-    // The environment: what provers use, and what this command sets.
+/// The environment of a prover: what provers use, and what `command` sets.
+fn environment(command: &std::process::Command) -> BTreeMap<OsString, OsString> {
     let mut variables: BTreeMap<OsString, OsString> = std::env::vars_os()
         .filter(|(name, _)| is_passed(&name.to_string_lossy()))
         .collect();
@@ -513,35 +500,40 @@ fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<Te
             None => variables.remove(name),
         };
     }
-    for (name, value) in &variables {
-        // Not `PATH`: only the prover itself was asked for.
-        if name != "PATH" {
-            for path in
-                std::env::split_paths(value).filter(|path| path.is_absolute() && path.exists())
-            {
-                shown.name(&path, View::ReadOnly);
-            }
-        }
-    }
-    variables.insert("HOME".into(), home.clone().into());
-    variables.insert("TMPDIR".into(), "/tmp".into());
+    variables
+}
 
-    shown.program(&program);
-    for dir in installations(&program) {
+/// What a prover is shown: its installation, and what its environment, its
+/// arguments, its input and its configuration name.
+fn views(
+    run: &Command,
+    program: &Path,
+    cwd: &Path,
+    home: &Path,
+    variables: &BTreeMap<OsString, OsString>,
+) -> Result<BTreeMap<PathBuf, View>> {
+    let mut shown = Shown {
+        views: BTreeMap::new(),
+        temp: std::env::temp_dir(),
+        home: home.to_path_buf(),
+    };
+    // Not `PATH`: only the prover itself was asked for.
+    for (_, value) in variables.iter().filter(|(name, _)| *name != "PATH") {
+        std::env::split_paths(value)
+            .filter(|path| path.is_absolute() && path.exists())
+            .for_each(|path| shown.name(&path, View::ReadOnly));
+    }
+    shown.program(program);
+    for dir in installations(program) {
         shown.installed(&home.join(dir));
     }
-    if command.get_current_dir().is_some() {
-        shown.name(&cwd, View::Copy);
+    if run.command.get_current_dir().is_some() {
+        shown.name(cwd, View::Copy);
     }
-    for argument in command.get_args() {
-        for path in paths_in(argument, &cwd) {
-            if path.exists()
-                || path
-                    .parent()
-                    .is_some_and(|dir| dir.starts_with(&shown.temp))
-            {
-                shown.name(&path, View::Copy);
-            }
+    for path in run.command.get_args().flat_map(|arg| paths_in(arg, cwd)) {
+        let to_be_written = || path.parent().is_some_and(|d| d.starts_with(&shown.temp));
+        if path.exists() || to_be_written() {
+            shown.name(&path, View::Copy);
         }
     }
     for path in &run.in_input {
@@ -558,6 +550,21 @@ fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<Te
         shown.add(&path, view);
         shown.add(&real, view);
     }
+    Ok(shown.views)
+}
+
+fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<TempDir>)> {
+    let command = &run.command;
+    let cwd = match command.get_current_dir() {
+        Some(dir) => std::path::absolute(dir)?,
+        None => std::env::current_dir()?,
+    };
+    let program = find(command.get_program(), &cwd)?;
+    let home = std::env::var_os("HOME").map_or_else(|| "/nonexistent".into(), PathBuf::from);
+    let mut variables = environment(command);
+    let views = views(run, &program, &cwd, &home, &variables)?;
+    variables.insert("HOME".into(), home.clone().into());
+    variables.insert("TMPDIR".into(), "/tmp".into());
 
     let mut confined = std::process::Command::new(bwrap);
     confined.env_clear().envs(&variables);
@@ -565,30 +572,25 @@ fn confine(run: &Command, bwrap: &Path) -> Result<(std::process::Command, Vec<Te
     for dir in SYSTEM {
         confined.args(["--ro-bind-try", dir, dir]);
     }
-    for entry in std::fs::read_dir("/etc").into_iter().flatten().flatten() {
-        if is_setting(&entry.path()) {
-            confined
-                .arg("--ro-bind-try")
-                .arg(entry.path())
-                .arg(entry.path());
-        }
+    let settings = std::fs::read_dir("/etc").into_iter().flatten().flatten();
+    for path in settings.map(|entry| entry.path()).filter(|p| is_setting(p)) {
+        confined.arg("--ro-bind-try").arg(&path).arg(&path);
     }
     confined.args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
     confined.arg("--dir").arg(&home).arg("--dir").arg(&cwd);
     let mut copies = Vec::new();
-    for (path, view) in &shown.views {
+    for (path, view) in &views {
         let copy = match view {
             View::Copy if path.is_dir() => copy_of(path)?,
             _ => None,
         };
-        if let Some(copy) = copy {
-            confined.arg("--bind").arg(copy.path()).arg(path);
-            copies.push(copy);
-        } else if *view == View::Writable {
-            confined.arg("--bind-try").arg(path).arg(path);
-        } else {
-            confined.arg("--ro-bind-try").arg(path).arg(path);
-        }
+        let (option, source) = match (&copy, view) {
+            (Some(copy), _) => ("--bind", copy.path()),
+            (None, View::Writable) => ("--bind-try", path.as_path()),
+            (None, _) => ("--ro-bind-try", path.as_path()),
+        };
+        confined.arg(option).arg(source).arg(path);
+        copies.extend(copy);
     }
     confined.arg("--chdir").arg(&cwd).arg("--").arg(&program);
     confined.args(command.get_args());
