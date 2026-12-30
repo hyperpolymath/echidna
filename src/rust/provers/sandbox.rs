@@ -16,8 +16,8 @@
 //!   in one can be changed too;
 //! * can write beside the proof and in the project all the same, as Agda, PVS
 //!   and Lake do: it sees a copy of those directories in their place, which goes
-//!   when the run ends. A directory of more than [`MOST_FILES`] entries or
-//!   [`MOST_BYTES`] is not copied, but shown read-only;
+//!   when the run ends. A directory of more than `MOST_FILES` entries or
+//!   `MOST_BYTES` is not copied, but shown read-only;
 //! * has a home directory and a `/tmp` that are empty otherwise and vanish with
 //!   it;
 //! * is given the environment variables that provers use and no others, so
