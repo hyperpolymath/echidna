@@ -485,7 +485,8 @@ Since 2026-12-29 a prover can be confined (`+provers::sandbox+`), but only when
 whether it was. Ruling D-D (ULTRAPLAN) makes the sandbox the default. The
 production image holds bubblewrap, and `+scripts/ci/check-image-sandbox.sh+` shows
 that Z3 and Lean work in it, when the container is started with `+--security-opt
-'unmask=/proc/*'+`. The images in `+.containerization/+` do not hold it yet. The coprocessors and
+'unmask=/proc/*'+`. The images of single
+provers (`+Containerfile.wave3+`) do not hold it yet. The coprocessors and
 `+drat-trim+` start their programs without it. The dispatcher checks no
 certificate (`+has_certificate+` is always false) and does not use the mutation,
 Pareto or statistics modules. Trustfile contracts T032 to T034 said it does; they

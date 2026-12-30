@@ -119,6 +119,7 @@ LABEL org.opencontainers.image.version="2.1.0"
 
 # Runtime deps: the MVP provers + dynamic libs + perl/fontconfig for Isabelle.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        bubblewrap \
         ca-certificates \
         libssl3 \
         libgmp10 \
