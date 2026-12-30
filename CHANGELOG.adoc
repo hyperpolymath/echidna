@@ -20,7 +20,7 @@ for ACL2 comes from the SBCL project.
 * The weekly build has every image prove a right goal and refuse a wrong one, in the
 sandbox. The OR-Tools and Imandra images hold no prover that echidna can run.
 
-==== Fixed — Tamarin and Metamath refused right proofs, 2026-12-30
+==== Fixed — Tamarin, Metamath and HOL4 refused right proofs, 2026-12-30
 
 * Tamarin stopped at the first `+∀+` where no UTF-8 locale is set, as in a container.
 Every prover runs in the locale `+C.UTF-8+` now, so a user's language cannot change the
@@ -29,6 +29,8 @@ wording of a verdict either.
 a failure, so no proof of this version was accepted.
 * Most Metamath files were refused as invalid input: a comment ended the parse, a
 bracket began one, and the last word of a line was glued to the next line.
+* A HOL4 theorem was dropped when its statement was not understood, as `+!x y. …+` was not.
+A script with no other theorem was refused as invalid input.
 
 ==== Fixed — a proof below the temporary directory, 2026-12-30
 
