@@ -68,13 +68,13 @@ jobs:
           broken=0
           while IFS= read -r page; do
             while IFS= read -r link; do
-              case "$link" in http://* | https://* | mailto:* | '#'*) continue ;; esac
+              case "$link" in http://* | https://* | mailto:* | '#'*) continue ;; *) ;; esac
               target="${link%%#*}"
               case "$target" in
                 /*) target="_site$target" ;;
                 *) target="$(dirname "$page")/$target" ;;
               esac
-              case "$target" in */) target="${target}index.html" ;; esac
+              case "$target" in */) target="${target}index.html" ;; *) ;; esac
               test -f "$target" || {
                 echo "::error::$page links to $link, which is not in the site"
                 broken=1
