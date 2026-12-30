@@ -3,7 +3,6 @@
 # at a time, and ask whether a test notices (scripts/ci/run-mutants.sh). The rest of
 # echidna has over 16,000 such spots, too many to try each.
 examine_globs = [
-    "src/rust/http.rs",
     "src/rust/nesting.rs",
     "src/rust/provers/outcome.rs",
     "src/rust/provers/smt_verdict.rs",

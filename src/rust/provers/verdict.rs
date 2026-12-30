@@ -382,6 +382,13 @@ mod tests {
     }
 
     #[test]
+    fn an_excerpt_is_the_first_ten_lines_that_say_something() {
+        let output: String = (1..=12).map(|n| format!("line {n}\n \n\n")).collect();
+        let lines: Vec<String> = (1..=10).map(|n| format!("line {n}")).collect();
+        assert_eq!(excerpt(&output), lines.join("\n"));
+    }
+
+    #[test]
     fn every_goal_gets_its_own_state() {
         let mut state = ProofState::default();
         assert!(single_goal_states("P", &state).is_err());

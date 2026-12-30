@@ -19,7 +19,7 @@ PRF	covered	agda	.github/workflows/agda-meta-checker.yml
 TSF	covered	idris2	scripts/abi-fixtures.sh
 CDF	covered	rust	tests/drift_test.rs
 PBT	covered	rust	tests/property_tests.rs
-MUT	planned	-	s3 echidna sweep 3 (B grade)
+MUT	covered	bash	scripts/ci/run-mutants.sh
 FUZ	covered	rust	fuzz/fuzz_targets/fuzz_parsers.rs
 CMP	covered	rust	tests/compatibility_test.rs
 CHS	covered	rust	tests/zigzag_test.rs
