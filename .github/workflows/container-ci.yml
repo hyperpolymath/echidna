@@ -453,6 +453,13 @@ jobs:
           fi
           echo "OK: no stub sentinel for ${{ matrix.prover }}"
 
+      # Starting is not proving: Tamarin did start, and never gave a verdict.
+      - name: Prove a right goal and refuse a wrong one
+        env:
+          PROVER: ${{ matrix.prover }}
+          IMAGE: ${{ matrix.image }}
+        run: bash scripts/ci/check-wave3-image.sh "$PROVER" "$IMAGE"
+
       - name: Verify image metadata
         run: |
           podman inspect "${{ matrix.image }}" \
