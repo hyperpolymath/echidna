@@ -8,6 +8,32 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — an error message that stopped echidna, 2026-12-30
+
+* A prover's message that spoke of something unsupported, or named a line, after a
+letter that is longer in lower case, such as `+İ+`, made echidna panic while it
+reported the error.
+
+==== Added — accessibility, compatibility and maintainability are tested, 2026-12-30
+
+* `+scripts/ci/check-accessibility.sh+` runs axe-core on every web page, in light and
+in dark, wide and narrow. The fields of the page `+prove.html+` have names now, its
+examples can be reached with the keyboard, and results are announced.
+* The log has colours on a terminal only, and none with `+NO_COLOR+`.
+* What echidna 2.3.0 wrote is still read, and the requests that its server took still
+get their answers (`+tests/compatibility_test.rs+`).
+* Every setting that the code reads is in `+docs/ENV-VARS.adoc+`: nine were not, and one
+there was read by nothing. The map in `+docs/ARCHITECTURE.adoc+` names what exists.
+
+==== Added — performance is measured and limited, 2026-12-30
+
+* A test holds the server to its limits with 16 clients at once: ready within 2 s, an
+answer within 500 ms at p99, below 128 MB, and no memory that adds up.
+* `+cargo bench --bench limits+` measures start, latency, throughput, memory and the C
+interface on the release build. The workflow `+Benchmarks+` adds the build time and
+compares every figure with the mean of the last ten runs on `+main+`: more than 50 %
+worse fails, from 20 % there is a warning.
+
 ==== Fixed — a proof's goal went to the web proxy, 2026-12-30
 
 * *What echidna asks a service on this machine no longer goes through a proxy.* With

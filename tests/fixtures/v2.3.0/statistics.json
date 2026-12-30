@@ -1,0 +1,66 @@
+{
+  "stats": {
+    "Lean::topology": {
+      "attempts": 1,
+      "successes": 0,
+      "timeouts": 1,
+      "failures": 0,
+      "total_time_ms": 0,
+      "total_time_sq_ms": 0,
+      "min_time_ms": 18446744073709551615,
+      "max_time_ms": 0
+    },
+    "Z3::algebra": {
+      "attempts": 2,
+      "successes": 2,
+      "timeouts": 0,
+      "failures": 0,
+      "total_time_ms": 240,
+      "total_time_sq_ms": 30600,
+      "min_time_ms": 90,
+      "max_time_ms": 150
+    },
+    "Coq::algebra": {
+      "attempts": 1,
+      "successes": 0,
+      "timeouts": 0,
+      "failures": 1,
+      "total_time_ms": 0,
+      "total_time_sq_ms": 0,
+      "min_time_ms": 18446744073709551615,
+      "max_time_ms": 0
+    }
+  },
+  "global_stats": {
+    "Z3": {
+      "attempts": 2,
+      "successes": 2,
+      "timeouts": 0,
+      "failures": 0,
+      "total_time_ms": 240,
+      "total_time_sq_ms": 30600,
+      "min_time_ms": 90,
+      "max_time_ms": 150
+    },
+    "Coq": {
+      "attempts": 1,
+      "successes": 0,
+      "timeouts": 0,
+      "failures": 1,
+      "total_time_ms": 0,
+      "total_time_sq_ms": 0,
+      "min_time_ms": 18446744073709551615,
+      "max_time_ms": 0
+    },
+    "Lean": {
+      "attempts": 1,
+      "successes": 0,
+      "timeouts": 1,
+      "failures": 0,
+      "total_time_ms": 0,
+      "total_time_sq_ms": 0,
+      "min_time_ms": 18446744073709551615,
+      "max_time_ms": 0
+    }
+  }
+}

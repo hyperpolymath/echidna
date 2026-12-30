@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= What echidna 2.3.0 wrote
+
+Written by the program built from the tag `v2.3.0`, on 2026-12-30, and read by
+`tests/compatibility_test.rs`. Do not edit, format or renew them: what counts is that
+they are old.
+
+* `api.jsonl`: requests to its server and the answers, with stand-ins for the provers.
+`SESSION` stands for the id of a session.
+* `corpus.json` and `octads.jsonl`: `corpus ingest` and `corpus export-octads` on a
+module of two definitions. `/project` stands for the path of the project, and `KEY` for
+the hash that names an octad.
+* `coq`, `lean` and `z3`, each as `.json` and `.cbor`: a parsed proof.
+* `statistics.json`: the outcomes of four attempts.
+* `solver-manifest.toml`: as it was shipped.

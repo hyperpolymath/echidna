@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MPL-2.0
+# Mutation tests break the code that decides whether something is proved, one spot
+# at a time, and ask whether a test notices (scripts/ci/run-mutants.sh). The rest of
+# echidna has over 16,000 such spots, too many to try each.
+examine_globs = [
+    "src/rust/http.rs",
+    "src/rust/nesting.rs",
+    "src/rust/provers/outcome.rs",
+    "src/rust/provers/smt_verdict.rs",
+    "src/rust/provers/tptp_output.rs",
+    "src/rust/provers/verdict.rs",
+    "src/rust/verification/axiom_tracker.rs",
+    "src/rust/verification/confidence.rs",
+]
+profile = "mutants"
+additional_cargo_test_args = ["--lib"]

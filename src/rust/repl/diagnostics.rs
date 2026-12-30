@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Interactive diagnostics REPL for echidna
+
+//! Interactive diagnostics REPL for echidna
 
 use std::io::{self, Write};
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Health diagnostics and monitoring for echidna
+
+//! Health diagnostics and monitoring for echidna
 
 pub mod corpus_monitor;
 pub mod fallback_monitor;

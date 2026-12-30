@@ -12,7 +12,7 @@ the same PR.
 |===
 |Variable |Type |Default |Used by |Purpose
 |`+ECHIDNA_ML_API_URL+` |URL |`+http://127.0.0.1:8090+`
-|`+src/rust/server.rs:71+` |Julia ML sidecar HTTP endpoint (GNN,
+|`+src/rust/server/mod.rs+` |Julia ML sidecar HTTP endpoint (GNN,
 suggest, training/update)
 
 |`+VERISIM_URL+` |URL |`+http://localhost:8080+`
@@ -20,10 +20,6 @@ suggest, training/update)
 `+src/julia/retrain_from_verisim.jl+` |VeriSimDB REST endpoint for
 proof-attempt writes and history reads. *Canonical name* — older
 surfaces using `+VERISIMDB_URL+` are stale and being migrated.
-
-|`+ECHIDNA_GNN_URL+` |URL |falls back to `+ECHIDNA_ML_API_URL+`
-|(planned C5 — see Stage 3c fix list) |Specifically the GNN endpoint;
-separate from the ML server only when the GNN runs on a different host.
 
 |`+ECHIDNA_JULIA_COPROC_URL+` |URL
 |`+http://127.0.0.1:8090/coprocessor/dispatch+`
@@ -42,6 +38,31 @@ router.
 `+--sandbox bwrap+` or a configuration asks for it. `+bwrap+`, or anything else: all
 are, whatever a flag or a configuration says. `+.cargo/config.toml+` sets `+none+`
 for `+cargo run+` and `+cargo test+`.
+
+|`+NO_COLOR+` |any |not set |`+src/rust/cli/util.rs+` and the `+colored+` crate |Set to
+anything, no output has colour. Without it, only a terminal gets any.
+
+|`+ECHIDNA_JULIA_URL+` |URL |`+http://localhost:8090+`
+|`+src/rust/agent/memory.rs+` |Where the agent memory gets the embedding of a goal
+(`+verisim+` feature).
+
+|`+TYPELL_URL+` |URL |`+http://localhost:7800+` |`+src/rust/vcl_ut.rs+` |The TypeLL
+server that checks a VCL-UT query. Without it the check is left out.
+
+|`+ECHIDNA_IPC_SOCK+` |path |`+/run/echidna/ipc.sock+` |`+src/rust/ipc/mod.rs+` |The Unix socket
+of the Cap'n Proto transport.
+
+|`+ECHIDNA_IPC_HOST+`, `+ECHIDNA_IPC_PORT+` |host, port |not set, 9090
+|`+src/rust/ipc/mod.rs+` |With a host, and no
+`+ECHIDNA_IPC_SOCK+`, that transport uses TCP.
+
+|`+ECHIDNA_BIN+` |path |`+echidna+`, from `+PATH+` |`+crates/echidna-mcp/src/main.rs+`
+|The program that the MCP server runs.
+
+|`+LEAN_PATH+`, `+MIZFILES+`, `+CRYPTOVERIF_LIB+` |path |the prover's own
+|`+src/rust/provers/lean.rs+`, `+src/rust/provers/mizar.rs+`,
+`+src/rust/provers/cryptoverif.rs+` |Where Lean, Mizar and CryptoVerif find their
+libraries. echidna reads them as those provers do.
 |===
 
 === Interface listeners

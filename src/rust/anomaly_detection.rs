@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Anomaly detection for proof validation
+
+//! Anomaly detection for proof validation
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

@@ -6,6 +6,7 @@ body {
   margin: 0 auto;
   padding: 2rem 1rem;
 }
+html { background: Canvas; }
 li { margin-block: 0.5rem; }
 a:focus-visible { outline: 3px solid; outline-offset: 2px; }
 footer { border-top: 1px solid; margin-top: 3rem; font-size: 0.875rem; }

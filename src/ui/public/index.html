@@ -10,6 +10,8 @@
             background-color: #0d1117;
             color: #c9d1d9;
             padding: 40px;
+        }
+        main {
             display: flex;
             flex-direction: column;
             align-items: center;
@@ -74,9 +76,10 @@
     </style>
 </head>
 <body>
+    <main>
     <h1>ECHIDNA ENGINE</h1>
     <div id="app">
-        <div id="view-content">Initialising proof environment...</div>
+        <div id="view-content" role="status">Initialising proof environment...</div>
         <div class="status-bar">Kernel status: ACTIVE | Proof mode: NEUROSYMBOLIC</div>
     </div>
     
@@ -87,6 +90,7 @@
         <button id="btn-formal">Formal Specs</button>
         <button id="btn-back">Undo Last State</button>
     </div>
+    </main>
 
     <script type="module">
         import { load, Msg, Department } from '../tea/echidna_tea.js';
