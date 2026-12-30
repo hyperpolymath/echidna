@@ -243,7 +243,7 @@ see link:../RSR_COMPLIANCE.adoc[`+RSR_COMPLIANCE.adoc+`]
 REPL, server
 
 |`+crates/+` |Rust |Extracted workspace members (`+echidna-core+`,
-`+-mcp+`, `+-wire+`, `+-core-spark+`, `+typed_wasm+`)
+`+-mcp+`, `+-wire+`, `+-core-creusot+`, `+typed_wasm+`)
 
 |`+src/julia/+` |Julia |ML sidecar (GNN, logistic regression, training,
 eval)

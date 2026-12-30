@@ -9,147 +9,17 @@
 
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
-const ECHIDNA: &str = env!("CARGO_BIN_EXE_echidna");
+#[path = "common/server.rs"]
+mod server;
+use server::{said, Place, Server};
+
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn read(path: &str) -> String {
     std::fs::read_to_string(Path::new(ROOT).join(path)).unwrap()
-}
-
-/// A directory with a pinned `z3`, `lean` and `coqc` in `bin`, and an empty `tmp`.
-struct Place(tempfile::TempDir);
-
-impl Place {
-    fn new() -> Self {
-        let place = Self(tempfile::tempdir().unwrap());
-        for dir in ["bin", "tmp"] {
-            std::fs::create_dir(place.path(dir)).unwrap();
-        }
-        let mut manifest = String::new();
-        for (name, program, script) in [
-            ("z3", "z3", "cat > /dev/null\necho unsat"),
-            ("lean4", "lean", "exit 0"),
-            ("coq", "coqc", "exit 0"),
-        ] {
-            let path = place.path("bin").join(program);
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            manifest += &format!(
-                "[solvers.{name}]\nversion = \"test\"\nshake3_512 = \"PLACEHOLDER\"\npath = \"{}\"\n",
-                path.display()
-            );
-        }
-        std::fs::write(place.path("manifest.toml"), manifest).unwrap();
-        let pinned = place.run(&[
-            "integrity",
-            "pin",
-            "--solver",
-            "z3",
-            "--solver",
-            "lean4",
-            "--solver",
-            "coq",
-        ]);
-        assert!(pinned.status.success(), "{}", said(&pinned));
-        place
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.0.path().join(name)
-    }
-
-    fn file(&self, name: &str, text: &str) -> String {
-        std::fs::write(self.path(name), text).unwrap();
-        self.path(name).display().to_string()
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(ECHIDNA);
-        let path = std::env::var("PATH").unwrap_or_default();
-        command
-            .args(args)
-            .env("ECHIDNA_SOLVER_MANIFEST", self.path("manifest.toml"))
-            .env("PATH", format!("{}:{path}", self.path("bin").display()))
-            .env("TMPDIR", self.path("tmp"))
-            .env_remove("NO_PROXY")
-            .env_remove("no_proxy");
-        command
-    }
-
-    fn run(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-}
-
-/// Everything a run printed.
-fn said(output: &Output) -> String {
-    let text = [&*output.stdout, &*output.stderr].concat();
-    String::from_utf8(text).unwrap()
-}
-
-/// `echidna server` on a free port, its log in a file.
-struct Server {
-    process: std::process::Child,
-    base: String,
-    client: reqwest::Client,
-}
-
-impl Server {
-    async fn start(place: &Place, settings: &[(&str, &str)]) -> Self {
-        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = socket.local_addr().unwrap().port().to_string();
-        drop(socket);
-        let log = std::fs::File::create(place.path("log")).unwrap();
-        let process = place
-            .command(&["server", "--host", "127.0.0.1", "--port", &port])
-            .envs(settings.iter().copied())
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(60))
-            .build()
-            .unwrap();
-        let server = Self {
-            process,
-            base: format!("http://127.0.0.1:{port}"),
-            client,
-        };
-        for _ in 0..200 {
-            let health = server.client.get(format!("{}/api/health", server.base));
-            if health.send().await.is_ok() {
-                return server;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        panic!("the server never answered");
-    }
-
-    async fn ask(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
-        let method = method.parse().unwrap();
-        let mut request = self.client.request(method, format!("{}{path}", self.base));
-        if let Some(body) = body {
-            request = request.json(body);
-        }
-        let answer = request.send().await.unwrap();
-        let status = answer.status().as_u16();
-        (status, answer.json().await.unwrap_or(Value::Null))
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
 }
 
 // ─── FUN: functionality ─────────────────────────────────────────────────────
@@ -542,4 +412,31 @@ fn version_one_of_the_result_keeps_its_fields() {
     }
     assert!(result["trust"]["axioms"].is_array());
     assert!(result["trust"].get("confidence").is_some());
+}
+
+// ─── ACC: accessibility ─────────────────────────────────────────────────────
+
+/// Colour says nothing that the words do not, so a screen reader, a file and a user
+/// who does not see green and red get the whole answer. The web pages are tried by
+/// `scripts/ci/check-accessibility.sh`.
+#[test]
+fn the_verdict_does_not_depend_on_colour() {
+    let place = Place::new();
+    let proof = place.file("p.smt2", "(assert false)\n(check-sat)\n");
+    let wrong = place.file("q.smt2", "(assert true)\n");
+    let run = |file: &str, variable: &str| {
+        let mut command = place.command(&["prove", file, "--prover", "z3"]);
+        command.env_remove("NO_COLOR").env_remove("CLICOLOR_FORCE");
+        command.env(variable, "1").env("RUST_LOG", "info");
+        said(&command.output().unwrap())
+    };
+    for (file, word) in [(&proof, "✓"), (&wrong, "✗")] {
+        // Neither a pipe nor somebody who asks for no colour gets any.
+        for variable in ["UNRELATED", "NO_COLOR"] {
+            let plain = run(file, variable);
+            assert!(!plain.contains('\x1b'), "{variable}: {plain:?}");
+            assert!(plain.contains(word), "{plain}");
+        }
+        assert!(run(file, "CLICOLOR_FORCE").contains('\x1b'));
+    }
 }

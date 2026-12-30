@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Cosine fallback SLA monitoring and cache health tracking
+
+//! Cosine fallback SLA monitoring and cache health tracking
 
 use serde::{Deserialize, Serialize};
 use std::time::Instant;

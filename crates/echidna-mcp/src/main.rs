@@ -300,6 +300,8 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("echidna_mcp=info")),
         )
+        // The client gets this as text, not on a terminal.
+        .with_ansi(false)
         .with_writer(std::io::stderr)
         .init();
 

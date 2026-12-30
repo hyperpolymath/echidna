@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Circuit breaker, retry policy, bulkhead isolation for fault tolerance
+
+//! Circuit breaker, retry policy, bulkhead isolation for fault tolerance
 
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};

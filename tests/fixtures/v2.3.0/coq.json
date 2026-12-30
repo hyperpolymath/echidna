@@ -1,0 +1,57 @@
+{
+  "goals": [],
+  "context": {
+    "theorems": [
+      {
+        "name": "t",
+        "statement": {
+          "Pi": {
+            "param": "n",
+            "param_type": {
+              "Var": "nat"
+            },
+            "body": {
+              "App": {
+                "func": {
+                  "Var": "n"
+                },
+                "args": [
+                  {
+                    "Var": "="
+                  },
+                  {
+                    "Var": "n"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "proof": [
+          {
+            "Intro": null
+          },
+          "Reflexivity"
+        ],
+        "aspects": []
+      }
+    ],
+    "axioms": [],
+    "definitions": [
+      {
+        "name": "id",
+        "ty": {
+          "Var": "nat)"
+        },
+        "body": {
+          "Var": "x"
+        }
+      }
+    ],
+    "variables": []
+  },
+  "proof_script": [],
+  "metadata": {
+    "coq_source": "Definition id (x : nat) := x.\nTheorem t : forall n : nat, n = n.\nProof. intros n. reflexivity. Qed.\n"
+  }
+}

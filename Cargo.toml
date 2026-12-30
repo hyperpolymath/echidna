@@ -154,6 +154,10 @@ harness = false
 name = "routing_benchmarks"
 harness = false
 
+[[bench]]
+name = "limits"
+harness = false
+
 [workspace]
 members = [
     "crates/echidna-core",
@@ -177,3 +181,8 @@ exclude = [
 # build stays debuggable.
 [profile.dev.package.tiny-keccak]
 opt-level = 3
+
+# For mutation tests, which build often and never debug.
+[profile.mutants]
+inherits = "dev"
+debug = "none"

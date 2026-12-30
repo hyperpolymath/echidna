@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// NeSy (Neurosymbolic) agreement validation between GNN and symbolic solvers
+
+//! NeSy (Neurosymbolic) agreement validation between GNN and symbolic solvers
 
 use serde::{Deserialize, Serialize};
 

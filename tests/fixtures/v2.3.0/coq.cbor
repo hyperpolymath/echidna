@@ -1,0 +1,3 @@
+¤egoals€gcontext¤htheorems¤dnameatistatement¡bPi£eparamanjparam_type¡cVarcnatdbody¡cApp¢dfunc¡cVarandargs‚¡cVara=¡cVaraneproof‚¡eIntroökReflexivitygaspects€faxioms€kdefinitions£dnamebidbty¡cVardnat)dbody¡cVaraxivariables€lproof_script€hmetadata¡jcoq_sourcexdDefinition id (x : nat) := x.
+Theorem t : forall n : nat, n = n.
+Proof. intros n. reflexivity. Qed.

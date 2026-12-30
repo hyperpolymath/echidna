@@ -176,10 +176,10 @@ impl TptpExchange {
             let kw = kw.trim();
             if kw == "include" {
                 // `include('file', [names])` takes only some of the file.
-                match parts.as_slice() {
-                    [file] => includes.push(file.trim().trim_matches(['\'', '"']).to_string()),
-                    _ => return Err(malformed()),
-                }
+                let [file] = parts.as_slice() else {
+                    return Err(malformed());
+                };
+                includes.push(file_name(file.trim()).ok_or_else(malformed)?.to_string());
                 continue;
             }
 
@@ -407,6 +407,23 @@ fn split_statements(content: &str) -> Result<Vec<String>, ExchangeError> {
     Ok(out)
 }
 
+/// The name in an `include`, as it is written between single quotes. Nothing if `text`
+/// is more than one name, or cannot be written like that.
+fn file_name(text: &str) -> Option<&str> {
+    let inside = |quote: char| text.strip_prefix(quote)?.strip_suffix(quote);
+    let (name, ends) = match (inside('\''), inside('"')) {
+        (Some(name), _) => (name, &['\''][..]),
+        (None, name) => (name.unwrap_or(text), &['\'', '"'][..]),
+    };
+    let mut chars = name.chars();
+    while let Some(c) = chars.next() {
+        if ends.contains(&c) || (c == '\\' && chars.next().is_none()) {
+            return None;
+        }
+    }
+    Some(name).filter(|name| !name.is_empty())
+}
+
 /// Split a TPTP annotated formula body on commas at depth 0.
 fn split_annotated(body: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -494,6 +511,38 @@ mod tests {
         assert_eq!(reparsed.axioms.len(), 1);
         assert!(reparsed.conjecture.is_some());
         assert_eq!(reparsed.dialect, TptpDialect::Fof);
+    }
+
+    /// Regression (found by `fuzz_exchange`): a quote in the name ended it when it was
+    /// written, and what followed was read as something else.
+    #[test]
+    fn an_included_name_is_written_as_it_was_read() {
+        for (text, name) in [
+            ("'Axioms/SET001-0.ax'", "Axioms/SET001-0.ax"),
+            ("SET001-0.ax", "SET001-0.ax"),
+            ("\"a b\"", "a b"),
+            (" 'a\nb' ", "a\nb"),
+            (r"'it\'s'", r"it\'s"),
+            (r"'a\\'", r"a\\"),
+            ("'a\"b'", "a\"b"),
+        ] {
+            let problem = TptpExchange::import_problem(&format!("include({text}).")).unwrap();
+            assert_eq!(problem.includes, [name], "{text}");
+            let written = TptpExchange::export_problem(&problem).unwrap();
+            assert_eq!(written, format!("include('{name}').\n"));
+            assert_eq!(TptpExchange::import_problem(&written), Ok(problem));
+        }
+        for text in [
+            "a '\n' b",
+            "'a' 'b'",
+            "\"it's\"",
+            "\"a\" \"b\"",
+            "''",
+            "a\\",
+        ] {
+            let read = TptpExchange::import_problem(&format!("include({text})."));
+            assert!(read.is_err(), "{text}: {read:?}");
+        }
     }
 
     #[test]

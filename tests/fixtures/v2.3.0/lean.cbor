@@ -1,0 +1,2 @@
+¤egoals€gcontext¤htheorems¤dnameatistatement¡eConstapeproofögaspects€faxioms€kdefinitions€ivariables€lproof_script€hmetadata¡klean_sourcex1theorem t (p : Prop) (h : p) : p := by
+  exact h

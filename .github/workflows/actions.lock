@@ -3,11 +3,17 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/accessibility.yml':
+        - 'actions/checkout@v7.0.1'
     '.github/workflows/advisory-autofix.yml':
         - 'hyperpolymath/proven-cicd-and-workflows@849564df75b93a22887089d854effe0d96db4d0f'
     '.github/workflows/agda-meta-checker.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
+    '.github/workflows/benchmarks.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
+        - 'dtolnay/rust-toolchain@v1'
     '.github/workflows/bridge-gate.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/cargo-audit.yml':

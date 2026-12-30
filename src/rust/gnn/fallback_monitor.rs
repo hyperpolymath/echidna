@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Monitor cosine similarity fallback performance and SLA compliance
+
+//! Monitor cosine similarity fallback performance and SLA compliance
 
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};

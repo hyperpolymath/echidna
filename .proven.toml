@@ -86,7 +86,7 @@ lifecycle = "enforced"
 property = "enforced"
 mutation = { planned = "2027-03-31" }
 fuzz = "enforced"
-compatibility = { planned = "2027-03-31" }
+compatibility = "enforced"
 type-safe = "enforced"
 execution-runtime = "enforced" # the REPL is an interpreter
 chaos = "enforced"

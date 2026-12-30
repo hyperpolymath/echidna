@@ -278,6 +278,13 @@ async fn real_provers_answer_the_same() {
             "(defthm t1 (equal (car (cons x y)) x))\n",
             "(defthm t1 (equal (car (cons x y)) y))\n",
         ),
+        (
+            ProverKind::Mizar,
+            "mizf",
+            "miz",
+            &article("X c= X"),
+            &article("X <> X"),
+        ),
     ];
     for (kind, program, extension, right, wrong) in cases {
         if which::which(program).is_err() {
@@ -316,6 +323,54 @@ async fn real_provers_answer_the_same() {
                     "{kind:?} left something beside the proof"
                 );
             }
+        }
+    }
+}
+
+fn article(claim: &str) -> String {
+    let used = "TARSKI, XBOOLE_0";
+    format!(
+        "environ\n vocabularies {used};\n notations {used};\n constructors {used};\n \
+         registrations XBOOLE_0;\n theorems TARSKI;\nbegin\n\
+         theorem for X being set holds {claim}\nproof\n  let X be set;\n  thus thesis;\nend;\n"
+    )
+}
+
+/// Mizar's second program reads what the first wrote beside the article, and echidna
+/// reads what the second wrote. Stand-ins do so where Mizar is not installed.
+#[tokio::test(flavor = "multi_thread")]
+async fn both_steps_of_mizar_work_in_one_place() {
+    if !sandbox_here().await {
+        return;
+    }
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (name, body) in [
+        ("mizf", "grep -c '<>' \"$1\" > \"${1%.miz}.evl\"; exit 0"),
+        (
+            "verifier",
+            "read wrong < \"${1%.miz}.evl\" || exit 1\n[ $wrong = 0 ] || error='9 3 4'\n\
+             echo $error > \"${1%.miz}.err\"\necho 'Time of mizaring: 0:00'",
+        ),
+    ] {
+        std::fs::rename(prover(&bin, body), bin.join(name)).unwrap();
+    }
+    for (claim, proved) in [("X c= X", true), ("X <> X", false)] {
+        for sandbox in [SandboxMode::None, SandboxMode::Bwrap] {
+            let own = tempfile::tempdir_in(dir.path()).unwrap();
+            let file = own.path().join("proof.miz");
+            std::fs::write(&file, article(claim)).unwrap();
+            let configured = ProverConfig {
+                executable: bin.join("mizf"),
+                ..config(sandbox)
+            };
+            let backend = ProverFactory::create(ProverKind::Mizar, configured).unwrap();
+            let state = backend.parse_file(file).await.unwrap();
+            let answer = backend.verify_proof(&state).await.unwrap();
+            assert_eq!(answer, proved, "{claim}, {sandbox:?}");
+            let left = std::fs::read_dir(own.path()).unwrap().count();
+            assert_eq!(left, 1, "it left something beside the article");
         }
     }
 }

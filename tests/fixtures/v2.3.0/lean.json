@@ -1,0 +1,22 @@
+{
+  "goals": [],
+  "context": {
+    "theorems": [
+      {
+        "name": "t",
+        "statement": {
+          "Const": "p"
+        },
+        "proof": null,
+        "aspects": []
+      }
+    ],
+    "axioms": [],
+    "definitions": [],
+    "variables": []
+  },
+  "proof_script": [],
+  "metadata": {
+    "lean_source": "theorem t (p : Prop) (h : p) : p := by\n  exact h\n"
+  }
+}
