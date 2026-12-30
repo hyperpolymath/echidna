@@ -6,119 +6,18 @@ use axum::{
     http::StatusCode,
     response::IntoResponse,
 };
-use echidna::core::{Tactic as CoreTactic, TacticResult as CoreTacticResult, Term};
+use echidna::core::{Tactic as CoreTactic, Term};
 use echidna::exchange::{
     dedukti::DeduktiModule, opentheory::OpenTheoryArticle, DeduktiExporter, OpenTheoryExporter,
 };
 use echidna::prove_contract::ECHIDNA_VERSION;
-use echidna::provers::{ProverBackend, ProverConfig, ProverFactory, ProverKind as CoreProverKind};
+use echidna::provers::{ProverConfig, ProverFactory, ProverKind as CoreProverKind};
+use echidna::session::{Session, Standing};
 use std::sync::Arc;
 use strum::IntoEnumIterator;
 use tokio::sync::Mutex;
 
-// Import FFI wrapper
-use crate::ffi_wrapper;
-
 use crate::{models::*, AppState, ProofSession};
-
-/// Wrapper for FFI-based prover backend. Not yet constructed from any
-/// handler — provided so the trait impl is in place when the FFI route is
-/// wired.
-#[allow(dead_code)]
-struct FfiProverBackend {
-    handle: i32,
-    config: ProverConfig,
-}
-
-impl FfiProverBackend {
-    #[allow(dead_code)]
-    pub fn new(handle: i32) -> Self {
-        FfiProverBackend {
-            handle,
-            config: ProverConfig::default(),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl ProverBackend for FfiProverBackend {
-    async fn parse_file(
-        &self,
-        path: std::path::PathBuf,
-    ) -> anyhow::Result<echidna::core::ProofState> {
-        let content = std::fs::read_to_string(&path)?;
-        ffi_wrapper::parse_string(self.handle, &content)?;
-        Ok(echidna::core::ProofState::new(Term::Var(content)))
-    }
-
-    async fn parse_string(&self, content: &str) -> anyhow::Result<echidna::core::ProofState> {
-        ffi_wrapper::parse_string(self.handle, content)?;
-        Ok(echidna::core::ProofState::new(Term::Var(
-            content.to_string(),
-        )))
-    }
-
-    async fn verify_proof(&self, _state: &echidna::core::ProofState) -> anyhow::Result<bool> {
-        ffi_wrapper::verify_proof(self.handle)
-    }
-
-    async fn apply_tactic(
-        &self,
-        state: &echidna::core::ProofState,
-        tactic: &CoreTactic,
-    ) -> anyhow::Result<CoreTacticResult> {
-        let tactic_str = format!("{:?}", tactic);
-        if ffi_wrapper::apply_tactic(self.handle, &tactic_str)? {
-            Ok(CoreTacticResult::Success(state.clone()))
-        } else {
-            Ok(CoreTacticResult::Error("Tactic failed".to_string()))
-        }
-    }
-
-    async fn suggest_tactics(
-        &self,
-        _state: &echidna::core::ProofState,
-        limit: usize,
-    ) -> anyhow::Result<Vec<CoreTactic>> {
-        let tactic_names = ffi_wrapper::suggest_tactics(self.handle, limit)?;
-        let tactics = tactic_names
-            .into_iter()
-            .map(|name| CoreTactic::Custom {
-                prover: "ffi".to_string(),
-                command: name,
-                args: vec![],
-            })
-            .collect();
-        Ok(tactics)
-    }
-
-    async fn export(&self, _state: &echidna::core::ProofState) -> anyhow::Result<String> {
-        ffi_wrapper::export_proof(self.handle)
-    }
-
-    async fn version(&self) -> anyhow::Result<String> {
-        ffi_wrapper::get_version()
-    }
-
-    fn kind(&self) -> CoreProverKind {
-        // This is a bit simplified - in a real implementation we'd track the kind
-        CoreProverKind::Lean // Default, would need to be set during creation
-    }
-
-    async fn search_theorems(&self, _pattern: &str) -> anyhow::Result<Vec<String>> {
-        // FFI shim doesn't expose theorem search yet. Return empty list rather
-        // than failing so portfolio/search callers degrade gracefully.
-        Ok(Vec::new())
-    }
-
-    fn config(&self) -> &ProverConfig {
-        &self.config
-    }
-
-    fn set_config(&mut self, config: ProverConfig) {
-        self.config = config;
-    }
-}
 
 /// List the provers this API can name
 #[utoipa::path(
@@ -202,53 +101,25 @@ pub async fn submit_proof(
 
     let proof_id = echidna::ids::new_record_id().to_string();
 
-    // Parse the goal
-    let proof_state = prover
-        .parse_string(&req.goal)
+    let start_time = std::time::Instant::now();
+    let proof = Session::open(prover, &req.goal)
         .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Parse error: {}", e)))?;
-
-    // Verify the proof
-    let valid = prover.verify_proof(&proof_state).await.unwrap_or(false);
-
-    let status = if valid || proof_state.goals.is_empty() {
-        ProofStatus::Success
-    } else {
-        ProofStatus::InProgress
-    };
-
-    let script: Vec<String> = proof_state
-        .proof_script
-        .iter()
-        .map(|t| format!("{:?}", t))
-        .collect();
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Parse error: {e}")))?;
 
     let session = ProofSession {
         id: proof_id.clone(),
         prover_kind: req.prover,
-        prover,
-        state: Some(proof_state),
-        goal: req.goal.clone(),
-        status,
-        history: vec![],
-        start_time: std::time::Instant::now(),
+        proof,
+        goal: req.goal,
+        start_time,
     };
+    let response = describe(&session);
 
     state
         .sessions
         .write()
         .await
-        .insert(proof_id.clone(), Arc::new(Mutex::new(session)));
-
-    let response = ProofResponse {
-        id: proof_id,
-        prover: req.prover,
-        goal: req.goal,
-        status,
-        proof_script: script,
-        time_elapsed: None,
-        error_message: None,
-    };
+        .insert(proof_id, Arc::new(Mutex::new(session)));
 
     Ok((StatusCode::CREATED, Json(response)))
 }
@@ -275,30 +146,10 @@ pub async fn list_proofs(
 
     let mut proofs = Vec::new();
     for (_, session_arc) in sessions.iter().take(limit) {
-        let session = session_arc.lock().await;
-        let elapsed = session.start_time.elapsed().as_secs_f64();
-
-        if let Some(filter_status) = &query.status {
-            if session.status != *filter_status {
-                continue;
-            }
+        let proof = describe(&*session_arc.lock().await);
+        if query.status.is_none_or(|wanted| wanted == proof.status) {
+            proofs.push(proof);
         }
-
-        let script: Vec<String> = session
-            .state
-            .as_ref()
-            .map(|s| s.proof_script.iter().map(|t| format!("{:?}", t)).collect())
-            .unwrap_or_default();
-
-        proofs.push(ProofResponse {
-            id: session.id.clone(),
-            prover: session.prover_kind,
-            goal: session.goal.clone(),
-            status: session.status,
-            proof_script: script,
-            time_elapsed: Some(elapsed),
-            error_message: None,
-        });
     }
 
     Json(proofs)
@@ -324,23 +175,8 @@ pub async fn get_proof(
     let sessions = state.sessions.read().await;
     let session_arc = sessions.get(&id).ok_or(StatusCode::NOT_FOUND)?;
     let session = session_arc.lock().await;
-    let elapsed = session.start_time.elapsed().as_secs_f64();
 
-    let script: Vec<String> = session
-        .state
-        .as_ref()
-        .map(|s| s.proof_script.iter().map(|t| format!("{:?}", t)).collect())
-        .unwrap_or_default();
-
-    Ok(Json(ProofResponse {
-        id: session.id.clone(),
-        prover: session.prover_kind,
-        goal: session.goal.clone(),
-        status: session.status,
-        proof_script: script,
-        time_elapsed: Some(elapsed),
-        error_message: None,
-    }))
+    Ok(Json(describe(&session)))
 }
 
 /// Cancel a proof attempt
@@ -393,58 +229,23 @@ pub async fn apply_tactic(
 
     let mut session = session_arc.lock().await;
 
-    let proof_state = session
-        .state
-        .as_ref()
-        .ok_or((StatusCode::BAD_REQUEST, "No proof state loaded".to_string()))?;
-
     // Parse tactic from request
     let tactic = parse_tactic(&req.name, &req.args);
 
-    let result = session
-        .prover
-        .apply_tactic(proof_state, &tactic)
+    let applied = session
+        .proof
+        .apply(&tactic)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let (success, new_status) = match &result {
-        CoreTacticResult::Success(new_state) => {
-            let complete = new_state.is_complete();
-            session.state = Some(new_state.clone());
-            session.history.push(format!("{:?}", tactic));
-            if complete {
-                session.status = ProofStatus::Success;
-            }
-            (true, session.status)
-        },
-        CoreTacticResult::Error(_msg) => (false, session.status),
-        CoreTacticResult::QED => {
-            session.status = ProofStatus::Success;
-            if let Some(s) = session.state.as_mut() {
-                s.goals.clear();
-            }
-            (true, ProofStatus::Success)
-        },
-    };
-
-    let elapsed = session.start_time.elapsed().as_secs_f64();
-    let script: Vec<String> = session
-        .state
-        .as_ref()
-        .map(|s| s.proof_script.iter().map(|t| format!("{:?}", t)).collect())
-        .unwrap_or_default();
-
+    let mut proof_state = describe(&session);
+    let success = applied.is_ok();
+    if let Err(reason) = applied {
+        proof_state.error_message = Some(reason);
+    }
     Ok(Json(TacticResponse {
         success,
-        proof_state: ProofResponse {
-            id: session.id.clone(),
-            prover: session.prover_kind,
-            goal: session.goal.clone(),
-            status: new_status,
-            proof_script: script,
-            time_elapsed: Some(elapsed),
-            error_message: None,
-        },
+        proof_state,
     }))
 }
 
@@ -478,10 +279,7 @@ pub async fn suggest_tactics(
 
     let session = session_arc.lock().await;
 
-    let proof_state = session
-        .state
-        .as_ref()
-        .ok_or((StatusCode::BAD_REQUEST, "No proof state loaded".to_string()))?;
+    let proof_state = &session.proof.state;
 
     // Try Julia ML API first
     let goal_str = proof_state
@@ -528,6 +326,7 @@ pub async fn suggest_tactics(
 
     // Fallback: use prover's built-in suggestions
     let core_tactics = session
+        .proof
         .prover
         .suggest_tactics(proof_state, limit)
         .await
@@ -547,6 +346,26 @@ pub async fn suggest_tactics(
 }
 
 // ========== Helper Functions ==========
+
+fn describe(session: &ProofSession) -> ProofResponse {
+    let status = match session.proof.standing() {
+        Standing::Proved => ProofStatus::Success,
+        Standing::Open => ProofStatus::InProgress,
+        Standing::Refused => ProofStatus::Failed,
+        Standing::TimedOut => ProofStatus::Timeout,
+        Standing::Failed => ProofStatus::Error,
+    };
+    let script = &session.proof.state.proof_script;
+    ProofResponse {
+        id: session.id.clone(),
+        prover: session.prover_kind,
+        goal: session.goal.clone(),
+        status,
+        proof_script: script.iter().map(|t| format!("{t:?}")).collect(),
+        time_elapsed: Some(session.start_time.elapsed().as_secs_f64()),
+        error_message: session.proof.reason().map(str::to_string),
+    }
+}
 
 fn parse_tactic(name: &str, args: &[String]) -> CoreTactic {
     match name.to_lowercase().as_str() {
@@ -612,8 +431,7 @@ fn rest_kind_to_core(kind: &ProverKind) -> CoreProverKind {
 /// the selected exporter; the result is serde-serialized and wrapped in
 /// `ExportResponse.content`.
 ///
-/// Returns 404 if the session id is unknown or 400 if the session has no
-/// proof state loaded yet.
+/// Returns 404 if the session id is unknown.
 #[utoipa::path(
     get,
     path = "/api/v1/proofs/{id}/export",
@@ -623,7 +441,6 @@ fn rest_kind_to_core(kind: &ProverKind) -> CoreProverKind {
     ),
     responses(
         (status = 200, description = "Exported article / module", body = ExportResponse),
-        (status = 400, description = "Session has no proof state"),
         (status = 404, description = "Session not found"),
         (status = 500, description = "Exporter error")
     ),
@@ -642,10 +459,7 @@ pub async fn export_proof(
     drop(sessions);
 
     let session = session_arc.lock().await;
-    let proof_state = session
-        .state
-        .as_ref()
-        .ok_or((StatusCode::BAD_REQUEST, "No proof state loaded".to_string()))?;
+    let proof_state = &session.proof.state;
 
     let content = match query.format {
         ExchangeFormat::OpenTheory => {
