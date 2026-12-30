@@ -36,12 +36,11 @@ pub(super) async fn verify_handler(
         let verified =
             raw.valid && script_verdict(&req.content, &raw.stdout) == ScriptVerdict::Discharged;
         let goals_remaining = if verified { 0 } else { 1 };
-        let outcome_str = if verified {
-            "PROVED"
-        } else if raw.timed_out {
-            "TIMEOUT"
-        } else {
-            "NO_PROOF_FOUND"
+        let outcome_str = match raw.run {
+            RawRun::Ended if verified => "PROVED",
+            RawRun::Ended => "NO_PROOF_FOUND",
+            RawRun::Stopped => "TIMEOUT",
+            RawRun::NotRun => "SYSTEM_ERROR",
         };
         return Ok(Json(VerifyResponse {
             valid: verified,
@@ -51,7 +50,7 @@ pub(super) async fn verify_handler(
             mode: Some("smt-query".to_string()),
             smt_status,
             trust_level: None,
-            sandbox: Some(sandbox),
+            sandbox: (raw.run != RawRun::NotRun).then_some(sandbox),
         }));
     }
 
@@ -248,7 +247,7 @@ pub(super) async fn verify_raw_handler(
 
     match output_result {
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(Json(VerifyRawResponse {
-            timed_out: true,
+            run: RawRun::Stopped,
             ..VerifyRawResponse::no_answer(format!(
                 "stopped at the time limit of {} s",
                 limit.as_secs()
@@ -265,7 +264,7 @@ pub(super) async fn verify_raw_handler(
                 stdout: stdout.chars().take(1024).collect(),
                 stderr: stderr.chars().take(1024).collect(),
                 message,
-                timed_out: false,
+                run: RawRun::Ended,
             }))
         },
         Err(e) => Ok(Json(VerifyRawResponse::no_answer(format!(
@@ -339,10 +338,20 @@ pub(super) struct VerifyRawResponse {
     stdout: String,
     stderr: String,
     message: String,
-    /// The solver was stopped at the time limit. For `/api/verify`; the raw
-    /// route says so in `message`.
+    /// For `/api/verify`; the raw route says it in `message`.
     #[serde(skip)]
-    timed_out: bool,
+    run: RawRun,
+}
+
+/// What became of the solver.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RawRun {
+    /// It came to its end, so what it printed is its answer.
+    Ended,
+    /// It was stopped at the time limit.
+    Stopped,
+    /// It was not run, and has said nothing about the proof.
+    NotRun,
 }
 
 impl VerifyRawResponse {
@@ -354,7 +363,7 @@ impl VerifyRawResponse {
             stdout: String::new(),
             stderr: String::new(),
             message,
-            timed_out: false,
+            run: RawRun::NotRun,
         }
     }
 }
@@ -371,9 +380,14 @@ mod raw_time_limit_tests {
 
     /// Server state whose pinned `z3` is the shell script `body`.
     fn state(dir: &Path, body: &str) -> AppState {
+        state_of(dir, &format!("#!/bin/sh\n{body}"))
+    }
+
+    /// Server state whose pinned `z3` is the file `script`.
+    fn state_of(dir: &Path, script: &str) -> AppState {
         let z3 = dir.join("z3");
         let source = dir.join("z3.source");
-        std::fs::write(&source, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::write(&source, script).unwrap();
         // Copied by a child process: this one never holds the script open for
         // writing, so a solver another test starts cannot make it "busy".
         let copy = std::process::Command::new("/bin/sh")
@@ -463,6 +477,20 @@ mod raw_time_limit_tests {
         };
         assert!(!r.valid);
         assert_eq!(r.outcome, "TIMEOUT");
+    }
+
+    /// "Not proved" would be a verdict, and there was no solver to give it.
+    #[tokio::test]
+    async fn a_solver_that_did_not_run_gives_no_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        // The kernel cannot start a script whose interpreter is missing.
+        let app = state_of(dir.path(), "#!/nonexistent/sh\n");
+        let Ok(Json(r)) = verify_handler(State(app), Json(request())).await else {
+            panic!("the route must answer, not fail");
+        };
+        assert!(!r.valid);
+        assert_eq!(r.outcome, "SYSTEM_ERROR");
+        assert!(r.sandbox.is_none());
     }
 
     #[tokio::test]

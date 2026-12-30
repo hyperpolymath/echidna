@@ -19,8 +19,9 @@ development. `+cargo run+` and `+cargo test+` in this repository do so.
 prover was confined: `+bwrap+`, `+none+`, or null when no program ran.
 * All images hold bubblewrap, and the units in `+deploy/hetzner+` and
 `+container/compose.toml+` give the option.
-* A Lean that could not be started was reported as a proof that failed. It is an error
-now, as it was for the other provers, and an error says what caused it.
+* Lean, and Z3 and cvc5 behind `+/api/verify+`, reported a prover that could not be
+started as a proof that failed. It is an error now, as it was for the other provers,
+and an error says what caused it.
 
 ==== Fixed — a right proof that failed in the sandbox, 2026-12-30
 
