@@ -45,7 +45,7 @@ run() {
 }
 
 judge() {
-    local shards=$1 asked noticed missed unviable
+    local shards=$1 first=${2:-} asked noticed missed unviable
     shift
     [[ $# = "$shards" ]] || { echo "there are $# parts of $shards" >&2; exit 1; }
     asked=$(lines "${@/%//asked.txt}")
@@ -57,7 +57,7 @@ judge() {
         exit 1
     fi
     if ((noticed + missed == 0)); then
-        [[ -f "$1/only-changes" ]] || { echo "nothing was tried" >&2; exit 1; }
+        [[ -f "$first/only-changes" ]] || { echo "nothing was tried" >&2; exit 1; }
         echo "ok - nothing in the changed lines to try"
         return
     fi
