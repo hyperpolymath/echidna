@@ -152,7 +152,8 @@ impl NeuralSuggester {
     /// Create a new neural suggester with custom configuration
     /// Returns an error if the HTTP client cannot be initialized.
     pub fn with_config(config: NeuralConfig) -> Result<Self> {
-        Self::with_config_and_builder(config, Client::builder())
+        let builder = crate::http::client_for(&config.api_url);
+        Self::with_config_and_builder(config, builder)
     }
 
     fn with_config_and_builder(
@@ -352,7 +353,8 @@ impl NeuralSuggester {
     /// On failure, retains the previous client, configuration and health.
     /// On success, a new health check is required before requesting suggestions.
     pub fn set_config(&mut self, config: NeuralConfig) -> Result<()> {
-        self.set_config_with_builder(config, Client::builder())
+        let builder = crate::http::client_for(&config.api_url);
+        self.set_config_with_builder(config, builder)
     }
 
     fn set_config_with_builder(

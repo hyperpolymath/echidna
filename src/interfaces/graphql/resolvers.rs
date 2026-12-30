@@ -359,6 +359,8 @@ pub struct ProofSession {
     pub start_time: std::time::Instant,
 }
 
+const ML_API_URL: &str = "http://127.0.0.1:8090";
+
 /// Shared state for GraphQL context
 pub struct EchidnaContext {
     pub sessions: Arc<RwLock<HashMap<String, Arc<Mutex<ProofSession>>>>>,
@@ -369,7 +371,7 @@ pub struct EchidnaContext {
 impl EchidnaContext {
     /// Initialize shared state, returning HTTP setup failures to the server.
     pub fn new() -> anyhow::Result<Self> {
-        Self::with_builder(reqwest::Client::builder())
+        Self::with_builder(echidna::http::client_for(ML_API_URL))
     }
 
     fn with_builder(builder: reqwest::ClientBuilder) -> anyhow::Result<Self> {
@@ -381,7 +383,7 @@ impl EchidnaContext {
         Ok(EchidnaContext {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             ml_client,
-            ml_api_url: "http://127.0.0.1:8090".to_string(),
+            ml_api_url: ML_API_URL.to_string(),
         })
     }
 

@@ -524,16 +524,16 @@ pub struct VeriSimDBClient {
 impl VeriSimDBClient {
     /// Create a new VeriSimDB client.
     ///
-    /// Falls back to `reqwest::Client::new()` (no custom timeout) if the
+    /// Falls back to the default client (no custom timeout) if the
     /// builder fails (e.g. native-tls bootstrap error). The fallback still
     /// gives a functional client; downstream requests will surface any
     /// underlying transport problems explicitly. Avoids a panic on the
     /// hot construction path.
     pub fn new(base_url: &str) -> Self {
-        let http = reqwest::Client::builder()
+        let http = crate::http::client_for(base_url)
             .timeout(std::time::Duration::from_secs(10))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_default();
         VeriSimDBClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             http,

@@ -294,7 +294,7 @@ fn bwrap() -> Result<&'static Path> {
     FOUND
         .get_or_init(|| {
             let bwrap = find(OsStr::new("bwrap"), Path::new("/"))
-                .map_err(|_| "bubblewrap (bwrap) is not installed".to_string())?;
+                .map_err(|_| "install bubblewrap: there is no program `bwrap`".to_string())?;
             // The one program that is certain to be there is bubblewrap itself.
             let mut probe = Command::new(&bwrap, &ProverConfig::default());
             let probe = confine(probe.arg("--version"), &bwrap)

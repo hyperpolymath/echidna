@@ -208,7 +208,8 @@ impl GnnClient {
     /// Create a new GNN client with custom configuration.
     /// Returns an error if the HTTP client cannot be initialized.
     pub fn with_config(config: GnnConfig) -> Result<Self> {
-        Self::with_config_and_builder(config, Client::builder())
+        let builder = crate::http::client_for(&config.api_url);
+        Self::with_config_and_builder(config, builder)
     }
 
     fn with_config_and_builder(config: GnnConfig, builder: reqwest::ClientBuilder) -> Result<Self> {
@@ -450,7 +451,8 @@ impl GnnClient {
     /// On failure, retains the previous client, configuration and health.
     /// On success, a new health check is required before using the server.
     pub fn set_config(&mut self, config: GnnConfig) -> Result<()> {
-        self.set_config_with_builder(config, Client::builder())
+        let builder = crate::http::client_for(&config.api_url);
+        self.set_config_with_builder(config, builder)
     }
 
     fn set_config_with_builder(
