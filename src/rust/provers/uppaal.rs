@@ -349,8 +349,8 @@ impl ProverBackend for UppaalBackend {
         let query_code = self.to_query_file(state);
 
         // Write model and queries to temporary files
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for UPPAAL")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for UPPAAL")?;
         let xml_file = tmp_dir.path().join("model.xml");
         let query_file = tmp_dir.path().join("queries.q");
         tokio::fs::write(&xml_file, &xml_code)

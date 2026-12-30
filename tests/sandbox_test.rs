@@ -123,9 +123,15 @@ async fn a_hostile_prover_is_held() {
         &proof,
     )
     .await;
-    leaves_no_mark("changes the proof", "echo x >> \"$1\"", &proof).await;
-    leaves_no_mark("writes beside the proof", "touch \"${1%/*}/made\"", &proof).await;
-    leaves_no_mark("removes what is beside it", "rm \"${1%/*}/made\"", &proof).await;
+    // A user may keep a proof below the temporary directory as well.
+    let in_temp_dir = tempfile::tempdir().unwrap();
+    let other_proof = in_temp_dir.path().join("proof.smt2");
+    std::fs::write(&other_proof, "(check-sat)\n").unwrap();
+    for proof in [&proof, &other_proof] {
+        leaves_no_mark("changes the proof", "echo x >> \"$1\"", proof).await;
+        leaves_no_mark("writes beside the proof", "touch \"${1%/*}/made\"", proof).await;
+        leaves_no_mark("removes what is beside it", "rm \"${1%/*}/made\"", proof).await;
+    }
     is_held("changes itself", "chmod 700 \"$0\"", &proof).await;
     let at_home = std::env::var_os("HOME").map(tempfile::NamedTempFile::new_in);
     if let Some(Ok(private)) = &at_home {

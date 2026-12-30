@@ -423,8 +423,8 @@ impl ProverBackend for TamarinBackend {
         };
 
         // Write .spthy to a temporary file (tamarin-prover requires a file)
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for Tamarin")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for Tamarin")?;
         let tmp_file = tmp_dir.path().join("theory.spthy");
         tokio::fs::write(&tmp_file, &spthy_code)
             .await

@@ -763,9 +763,7 @@ impl ProverBackend for Idris2Backend {
             let p = std::path::Path::new(path);
             // Beside the source nothing is written: it is read-only in a sandbox and
             // the user's everywhere.
-            let build = tempfile::Builder::new()
-                .prefix("echidna-idris2-")
-                .tempdir()?;
+            let build = super::sandbox::Scratch::new()?;
             let mut cmd = self.config.command(&self.config.executable);
             if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
                 cmd.current_dir(parent);
@@ -780,20 +778,17 @@ impl ProverBackend for Idris2Backend {
             return Ok(output.status.success());
         }
         if let Some(source) = state.metadata.get("idris2_source").and_then(|v| v.as_str()) {
-            let temp_dir =
-                std::env::temp_dir().join(format!("echidna_idris2_{}", crate::ids::temp_token()));
-            tokio::fs::create_dir_all(&temp_dir).await?;
-            let temp_file = temp_dir.join("Verify.idr");
+            let dir = super::sandbox::Scratch::new()?;
+            let temp_file = dir.path().join("Verify.idr");
             tokio::fs::write(&temp_file, source).await?;
             let output = self
                 .config
                 .command(&self.config.executable)
                 .arg("--check")
                 .arg(&temp_file)
-                .current_dir(&temp_dir)
+                .current_dir(dir.path())
                 .output_within(self.config.timeout)
                 .await?;
-            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
             return Ok(output.status.success());
         }
 

@@ -108,10 +108,7 @@ impl ProverBackend for NitpickBackend {
     // signal — success here means the candidate theorem is known-false.
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let src = verdict::required_source("Nitpick", state, "nitpick_source")?;
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-nitpick-")
-            .tempdir()
-            .context("Nitpick: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("Nitpick: tempdir")?;
         let input = dir.path().join("Check.thy");
         tokio::fs::write(&input, src.as_bytes())
             .await

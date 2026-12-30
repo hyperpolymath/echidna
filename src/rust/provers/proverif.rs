@@ -477,8 +477,8 @@ impl ProverBackend for ProVerifBackend {
         };
 
         // Write .pv to a temporary file (proverif requires a file path)
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for ProVerif")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for ProVerif")?;
         let tmp_file = tmp_dir.path().join("protocol.pv");
         tokio::fs::write(&tmp_file, &pv_code)
             .await
