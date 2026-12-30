@@ -17,7 +17,7 @@ use async_trait::async_trait;
 use std::path::PathBuf;
 
 use super::{ProverBackend, ProverConfig, ProverKind};
-use crate::core::{Goal, ProofState, Tactic, TacticResult, Term};
+use crate::core::{ProofState, Tactic, TacticResult, Term};
 
 /// Kissat SAT solver backend
 pub struct KissatBackend {
@@ -56,14 +56,7 @@ impl KissatBackend {
 
     /// Convert a clause (`Vec<i64>`) into a Term representation
     fn clause_to_term(clause: &[i64]) -> Term {
-        if clause.len() == 1 {
-            Term::Const(clause[0].to_string())
-        } else {
-            Term::App {
-                func: Box::new(Term::Const("or".to_string())),
-                args: clause.iter().map(|l| Term::Const(l.to_string())).collect(),
-            }
-        }
+        super::dimacs::clause_term(clause)
     }
 
     /// Parse Kissat output to determine satisfiability result.
@@ -120,33 +113,7 @@ impl ProverBackend for KissatBackend {
     }
 
     async fn parse_string(&self, content: &str) -> Result<ProofState> {
-        let (num_vars, _num_clauses, clauses) = Self::parse_dimacs(content)?;
-
-        let mut state = ProofState::default();
-
-        // Store variable count in metadata
-        state.metadata.insert(
-            "num_vars".to_string(),
-            serde_json::Value::Number(serde_json::Number::from(num_vars)),
-        );
-
-        // Combine all clauses into a single conjunction goal
-        let combined_target = if clauses.len() == 1 {
-            Self::clause_to_term(&clauses[0])
-        } else {
-            Term::App {
-                func: Box::new(Term::Const("and".to_string())),
-                args: clauses.iter().map(|c| Self::clause_to_term(c)).collect(),
-            }
-        };
-
-        state.goals.push(Goal {
-            id: "sat_problem".to_string(),
-            target: combined_target,
-            hypotheses: vec![],
-        });
-
-        Ok(state)
+        super::dimacs::refutation(content)
     }
 
     async fn apply_tactic(&self, state: &ProofState, tactic: &Tactic) -> Result<TacticResult> {
@@ -164,14 +131,7 @@ impl ProverBackend for KissatBackend {
 
                         match literals {
                             Ok(lits) => {
-                                let mut new_state = state.clone();
-                                let new_clause = Self::clause_to_term(&lits);
-                                new_state.goals.push(Goal {
-                                    id: format!("clause_{}", new_state.goals.len()),
-                                    target: new_clause,
-                                    hypotheses: vec![],
-                                });
-                                new_state.proof_script.push(tactic.clone());
+                                let new_state = super::dimacs::add_clause(state, &lits, tactic);
                                 Ok(TacticResult::Success(new_state))
                             },
                             Err(_) => Ok(TacticResult::Error(
@@ -216,7 +176,7 @@ impl ProverBackend for KissatBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         // Build DIMACS CNF from state
-        let (num_vars, clauses) = super::dimacs::state_clauses("Kissat", state)?;
+        let (num_vars, clauses) = super::dimacs::negated_claim("Kissat", state)?;
 
         let dimacs = Self::to_dimacs(num_vars, &clauses);
 
@@ -226,7 +186,7 @@ impl ProverBackend for KissatBackend {
     }
 
     async fn export(&self, state: &ProofState) -> Result<String> {
-        let (num_vars, clauses) = super::dimacs::state_clauses("Kissat", state)?;
+        let (num_vars, clauses) = super::dimacs::negated_claim("Kissat", state)?;
         Ok(Self::to_dimacs(num_vars, &clauses))
     }
 
@@ -345,15 +305,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn verdict_comes_from_the_solver_and_its_exit_status() {
-        // Two clauses: the old code dropped the conjunction and answered
-        // "proved" without running the solver.
+        // The clauses negate the claim: with a contradiction it is proved.
         let contradiction = "p cnf 1 2\n1 0\n-1 0\n";
-        assert!(!run_fake("s UNSATISFIABLE", 20, contradiction)
+        assert!(run_fake("s UNSATISFIABLE", 20, contradiction)
             .await
             .unwrap());
         let sat = "p cnf 2 2\n1 2 0\n-1 0\n";
         let yes = "s UNSATISFIABLE".replace("UNSAT", "SAT");
-        assert!(run_fake(&yes, 10, sat).await.unwrap());
+        assert!(!run_fake(&yes, 10, sat).await.unwrap());
         assert!(run_fake(&yes, 1, sat).await.is_err());
         assert!(run_fake(&yes, 20, sat).await.is_err());
         // No clause at all is not a solved problem.

@@ -226,16 +226,16 @@ async fn real_provers_answer_the_same() {
             ProverKind::MiniSat,
             "minisat",
             "cnf",
-            // A SAT solver answers whether the clauses can be satisfied.
-            "p cnf 1 1\n1 0\n",
+            // The clauses negate the claim.
             "p cnf 1 2\n1 0\n-1 0\n",
+            "p cnf 1 1\n1 0\n",
         ),
         (
             ProverKind::CaDiCaL,
             "cadical",
             "cnf",
-            "p cnf 1 1\n1 0\n",
             "p cnf 1 2\n1 0\n-1 0\n",
+            "p cnf 1 1\n1 0\n",
         ),
         (
             ProverKind::Metamath,

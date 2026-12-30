@@ -25,6 +25,7 @@
 
 use std::path::{Path, PathBuf};
 
+use echidna::core::{Goal, ProofState, Term};
 use echidna::provers::{ProverBackend, ProverConfig, ProverFactory, ProverKind};
 
 /// Locate a binary on PATH.  Returns `None` when absent (auto-skip signal).
@@ -156,6 +157,58 @@ async fn verify_roundtrip_metamath() {
         "trivial_bad.mm",
     )
     .await;
+}
+
+// ============================================================================
+// SAT solvers
+// ============================================================================
+
+const SAT_SOLVERS: [(ProverKind, &str); 3] = [
+    (ProverKind::MiniSat, "minisat"),
+    (ProverKind::CaDiCaL, "cadical"),
+    (ProverKind::Kissat, "kissat"),
+];
+
+/// A clause set is the negated claim: unsatisfiable proves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_roundtrip_sat_solvers() {
+    for (kind, exe) in SAT_SOLVERS {
+        check_pair(kind, exe, "contradiction.cnf", "satisfiable.cnf").await;
+    }
+}
+
+/// A goal that did not come from a file is the claim itself. "p or not p"
+/// always holds and "p" does not, although both can be satisfied.
+#[tokio::test(flavor = "multi_thread")]
+async fn sat_solvers_prove_a_goal_only_if_it_always_holds() {
+    let literal = |l: &str| Term::Const(l.to_string());
+    let either = Term::App {
+        func: Box::new(literal("or")),
+        args: vec![literal("1"), literal("-1")],
+    };
+    let goal = |target: &Term| Goal {
+        id: "g".to_string(),
+        target: target.clone(),
+        hypotheses: vec![],
+    };
+    for (kind, exe) in SAT_SOLVERS {
+        let Some(backend) = try_live_backend(kind, exe) else {
+            continue;
+        };
+        for (goals, holds) in [
+            (vec![goal(&either)], true),
+            (vec![goal(&literal("1"))], false),
+            (vec![goal(&either), goal(&either)], true),
+            (vec![goal(&either), goal(&literal("1"))], false),
+        ] {
+            let state = ProofState {
+                goals,
+                ..ProofState::default()
+            };
+            let verified = backend.verify_proof(&state).await.unwrap();
+            assert_eq!(verified, holds, "{kind:?}: {:?}", state.goals);
+        }
+    }
 }
 
 // ============================================================================
