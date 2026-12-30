@@ -36,7 +36,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: hyperpolymath/ddraig-ssg
-          ref: 88bdcf7cfa7f538aaca4b7b4b843363d8e9a2413 # ddraig-ssg#40 head
+          ref: ad7c3012f4de54b8360f006bfc92aa30b8e33798 # main 2026-12-30
           path: .ddraig-ssg
           persist-credentials: false
       - name: Compile Ddraig
