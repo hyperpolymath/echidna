@@ -8,6 +8,11 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Changed — the energy benchmark does not apply, 2026-12-31
+
+* The machines that CI runs on have no power meter. The coverage check takes a row that
+does not apply, with a written reason, and every other ID is covered.
+
 ==== Changed — the sandbox starts faster, 2026-12-30
 
 * A confined prover gets a copy of the settings in `+/etc+` instead of a mount for each
