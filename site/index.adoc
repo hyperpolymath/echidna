@@ -11,8 +11,8 @@ prediction provided by a Julia ML layer.
 
 Every proof result passes through a trust-hardening pipeline before it
 is reported: solver-binary integrity verification, axiom-usage tracking and
-a trust level. Cross-checking by several provers and running them in a sandbox
-are available when asked for.
+a trust level. Provers run in a sandbox. Cross-checking by several provers is
+available when asked for.
 
 == Explore
 
@@ -28,9 +28,10 @@ with jsCoq
 
 == Run the API
 
-No public instance is running yet. From a source checkout, with Z3
-installed, pin the solver and start the core server. It listens on
-`+127.0.0.1:8081+`.
+No public instance is running yet. From a source checkout, with Z3 and
+https://github.com/containers/bubblewrap[bubblewrap] installed, pin the
+solver and start the core server. It listens on `+127.0.0.1:8081+`. Where
+no sandbox can be made, a solver is not started.
 
 [source,bash]
 ----
