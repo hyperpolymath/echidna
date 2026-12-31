@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+//! Compiles the Cap'n Proto schemas into Rust.
+
 fn main() {
     capnpc::CompilerCommand::new()
         .src_prefix("schemas")

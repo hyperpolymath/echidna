@@ -76,7 +76,7 @@ impl SatBackend {
             let text = String::from_utf8_lossy(&output.stdout).into_owned();
             return Ok((output, text));
         }
-        let dir = tempfile::tempdir().context("no temporary directory for MiniSat")?;
+        let dir = super::sandbox::Scratch::new().context("no temporary directory for MiniSat")?;
         let (input, answer) = (dir.path().join("input.cnf"), dir.path().join("answer"));
         tokio::fs::write(&input, file)
             .await

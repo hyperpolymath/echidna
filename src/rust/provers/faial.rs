@@ -234,10 +234,7 @@ impl ProverBackend for FaialBackend {
         let source = verdict::required_source("Faial", state, "faial_source")?;
 
         // Write source to a temporary .cu file.
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-faial-")
-            .tempdir()
-            .context("Faial: tempdir")?;
+        let tmp_dir = super::sandbox::Scratch::new().context("Faial: tempdir")?;
         let input_path = tmp_dir.path().join("kernel.cu");
         tokio::fs::write(&input_path, source.as_bytes())
             .await

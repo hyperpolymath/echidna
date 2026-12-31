@@ -25,13 +25,13 @@ fn config(sandbox: SandboxMode) -> ProverConfig {
 }
 
 /// Whether to go on: this machine can make a sandbox, or has to.
-fn sandbox_here() -> bool {
-    let made = ProverFactory::create(ProverKind::Z3, config(SandboxMode::Bwrap));
-    match made {
+async fn sandbox_here() -> bool {
+    let mut command = config(SandboxMode::Bwrap).command("/bin/true");
+    match output_within(&mut command, LIMIT).await {
         Ok(_) => true,
-        Err(why) if std::env::var_os("ECHIDNA_REQUIRE_SANDBOX").is_some() => panic!("{why:#}"),
+        Err(why) if std::env::var_os("ECHIDNA_REQUIRE_SANDBOX").is_some() => panic!("{why}"),
         Err(why) => {
-            eprintln!("SKIPPED: {why:#}");
+            eprintln!("SKIPPED: {why}");
             false
         },
     }
@@ -72,9 +72,29 @@ async fn is_held(what: &str, attack: &str, argument: &Path) {
     assert_eq!(confined, "held", "{what}");
 }
 
+/// `attack` changes the directory of `proof` without a sandbox. From one it can
+/// only change a copy.
+async fn leaves_no_mark(what: &str, attack: &str, proof: &Path) {
+    let look = || {
+        let dir = std::fs::read_dir(proof.parent().unwrap()).unwrap();
+        let mut all: Vec<_> = dir
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (std::fs::read(&path).unwrap(), path))
+            .collect();
+        all.sort();
+        all
+    };
+    let before = look();
+    let said = run(SandboxMode::Bwrap, &format!("{attack} && echo done"), proof).await;
+    assert_eq!(look(), before, "{what}");
+    assert_eq!(said, "done", "{what}: a prover may write there");
+    run(SandboxMode::None, attack, proof).await;
+    assert_ne!(look(), before, "{what}: the attack itself does not work");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_prover_is_held() {
-    if !sandbox_here() {
+    if !sandbox_here().await {
         return;
     }
     // Two directories outside the temporary one: the user's proof, and a
@@ -103,8 +123,15 @@ async fn a_hostile_prover_is_held() {
         &proof,
     )
     .await;
-    is_held("changes the proof", "echo x >> \"$1\"", &proof).await;
-    is_held("writes beside the proof", "touch \"${1%/*}/made\"", &proof).await;
+    // A user may keep a proof below the temporary directory as well.
+    let in_temp_dir = tempfile::tempdir().unwrap();
+    let other_proof = in_temp_dir.path().join("proof.smt2");
+    std::fs::write(&other_proof, "(check-sat)\n").unwrap();
+    for proof in [&proof, &other_proof] {
+        leaves_no_mark("changes the proof", "echo x >> \"$1\"", proof).await;
+        leaves_no_mark("writes beside the proof", "touch \"${1%/*}/made\"", proof).await;
+        leaves_no_mark("removes what is beside it", "rm \"${1%/*}/made\"", proof).await;
+    }
     is_held("changes itself", "chmod 700 \"$0\"", &proof).await;
     let at_home = std::env::var_os("HOME").map(tempfile::NamedTempFile::new_in);
     if let Some(Ok(private)) = &at_home {
@@ -151,7 +178,7 @@ fn running(mark: &str) -> bool {
 /// sandbox takes it along.
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_outlives_an_abandoned_run() {
-    if !sandbox_here() {
+    if !sandbox_here().await {
         return;
     }
     for (sandbox, seconds, survives) in [
@@ -176,7 +203,7 @@ async fn nothing_outlives_an_abandoned_run() {
 /// Real provers say in the sandbox what they say outside.
 #[tokio::test(flavor = "multi_thread")]
 async fn real_provers_answer_the_same() {
-    if !sandbox_here() {
+    if !sandbox_here().await {
         return;
     }
     let cases = [
@@ -251,6 +278,13 @@ async fn real_provers_answer_the_same() {
             "(defthm t1 (equal (car (cons x y)) x))\n",
             "(defthm t1 (equal (car (cons x y)) y))\n",
         ),
+        (
+            ProverKind::Mizar,
+            "mizf",
+            "miz",
+            &article("X c= X"),
+            &article("X <> X"),
+        ),
     ];
     for (kind, program, extension, right, wrong) in cases {
         if which::which(program).is_err() {
@@ -258,11 +292,12 @@ async fn real_provers_answer_the_same() {
             continue;
         }
         for (source, proved) in [(right, true), (wrong, false)] {
-            // From text, and from a file in the user's own directory.
-            let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-            let file = dir.path().join(format!("proof.{extension}"));
-            std::fs::write(&file, source).unwrap();
             for sandbox in [SandboxMode::None, SandboxMode::Bwrap] {
+                // From text, and from a file in the user's own directory. A new
+                // one each time: Agda leaves a file there that the next run finds.
+                let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+                let file = dir.path().join(format!("proof.{extension}"));
+                std::fs::write(&file, source).unwrap();
                 let backend = ProverFactory::create(
                     kind,
                     ProverConfig {
@@ -282,7 +317,60 @@ async fn real_provers_answer_the_same() {
                         "{kind:?} on a {form}, {sandbox:?}: {answer:?}"
                     );
                 }
+                let left = std::fs::read_dir(dir.path()).unwrap().count();
+                assert!(
+                    left == 1 || sandbox == SandboxMode::None,
+                    "{kind:?} left something beside the proof"
+                );
             }
+        }
+    }
+}
+
+fn article(claim: &str) -> String {
+    let used = "TARSKI, XBOOLE_0";
+    format!(
+        "environ\n vocabularies {used};\n notations {used};\n constructors {used};\n \
+         registrations XBOOLE_0;\n theorems TARSKI;\nbegin\n\
+         theorem for X being set holds {claim}\nproof\n  let X be set;\n  thus thesis;\nend;\n"
+    )
+}
+
+/// Mizar's second program reads what the first wrote beside the article, and echidna
+/// reads what the second wrote. Stand-ins do so where Mizar is not installed.
+#[tokio::test(flavor = "multi_thread")]
+async fn both_steps_of_mizar_work_in_one_place() {
+    if !sandbox_here().await {
+        return;
+    }
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (name, body) in [
+        ("mizf", "grep -c '<>' \"$1\" > \"${1%.miz}.evl\"; exit 0"),
+        (
+            "verifier",
+            "read wrong < \"${1%.miz}.evl\" || exit 1\n[ $wrong = 0 ] || error='9 3 4'\n\
+             echo $error > \"${1%.miz}.err\"\necho 'Time of mizaring: 0:00'",
+        ),
+    ] {
+        std::fs::rename(prover(&bin, body), bin.join(name)).unwrap();
+    }
+    for (claim, proved) in [("X c= X", true), ("X <> X", false)] {
+        for sandbox in [SandboxMode::None, SandboxMode::Bwrap] {
+            let own = tempfile::tempdir_in(dir.path()).unwrap();
+            let file = own.path().join("proof.miz");
+            std::fs::write(&file, article(claim)).unwrap();
+            let configured = ProverConfig {
+                executable: bin.join("mizf"),
+                ..config(sandbox)
+            };
+            let backend = ProverFactory::create(ProverKind::Mizar, configured).unwrap();
+            let state = backend.parse_file(file).await.unwrap();
+            let answer = backend.verify_proof(&state).await.unwrap();
+            assert_eq!(answer, proved, "{claim}, {sandbox:?}");
+            let left = std::fs::read_dir(own.path()).unwrap().count();
+            assert_eq!(left, 1, "it left something beside the article");
         }
     }
 }

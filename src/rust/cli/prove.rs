@@ -21,7 +21,7 @@ pub(crate) async fn prove_command(
     library: Vec<PathBuf>,
     diagnose: bool,
     project_root: Option<PathBuf>,
-    sandbox: String,
+    sandbox: Option<String>,
     formatter: &OutputFormatter,
 ) -> Result<()> {
     info!("Starting proof for: {}", file.display());
@@ -34,7 +34,7 @@ pub(crate) async fn prove_command(
         executable,
         library,
         project_root,
-        &sandbox,
+        sandbox.as_deref(),
     )?;
     let labels = RunLabels {
         progress: "Proving...",
@@ -63,7 +63,7 @@ pub(crate) async fn prove_json_command(
     library: Vec<PathBuf>,
     diagnose: bool,
     project_root: Option<PathBuf>,
-    sandbox: String,
+    sandbox: Option<String>,
 ) {
     use echidna::prove_contract::{self, ProveStatus};
 
@@ -86,7 +86,7 @@ pub(crate) async fn prove_json_command(
         executable,
         library,
         project_root,
-        &sandbox,
+        sandbox.as_deref(),
     ) {
         Ok(config) => config,
         Err(e) => {

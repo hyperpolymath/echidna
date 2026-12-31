@@ -59,6 +59,7 @@ pub fn result_from_outcome(
             confidence: None,
             axioms,
             level: None,
+            sandbox: None,
         },
         ECHIDNA_VERSION,
     )
@@ -86,6 +87,7 @@ pub fn result_from_dispatch(
         result.message = dispatch.message.clone();
     }
     result.trust.level = Some(dispatch.trust_level.value());
+    result.trust.sandbox = dispatch.sandbox.map(|mode| mode.as_str().to_string());
     result
 }
 
@@ -159,10 +161,16 @@ mod tests {
         golden_at(status, prover, message, axioms, "null")
     }
 
-    /// [`golden`] with a given `trust.level`.
+    /// [`golden`] with a given `trust.level`. A run that has one was made in the
+    /// sandbox here.
     fn golden_at(status: &str, prover: &str, message: &str, axioms: &str, level: &str) -> String {
+        let sandbox = if level == "null" {
+            "null"
+        } else {
+            r#""bwrap""#
+        };
         format!(
-            r#"{{"duration_ms":7,"echidna_version":"{ECHIDNA_VERSION}","goal":"g.lean","message":"{message}","prover":"{prover}","schema":"echidna.prove.result/1","status":"{status}","trust":{{"axioms":[{axioms}],"confidence":null,"level":{level}}}}}"#
+            r#"{{"duration_ms":7,"echidna_version":"{ECHIDNA_VERSION}","goal":"g.lean","message":"{message}","prover":"{prover}","schema":"echidna.prove.result/1","status":"{status}","trust":{{"axioms":[{axioms}],"confidence":null,"level":{level},"sandbox":{sandbox}}}}}"#
         )
     }
 
@@ -184,6 +192,7 @@ mod tests {
             diagnostics: None,
             needs_review: false,
             arbitration: None,
+            sandbox: Some(crate::provers::SandboxMode::Bwrap),
         }
     }
 
@@ -254,6 +263,11 @@ mod tests {
             vec![],
         );
         assert_eq!(inconsistent.status, ProveStatus::Timeout);
+        // A run without the sandbox says so.
+        let mut free = dispatched(true, TrustLevel::Level2, proved());
+        free.sandbox = Some(crate::provers::SandboxMode::None);
+        let free = result_from_dispatch(ProverKind::Lean, "g.lean", &free, 7, vec![]);
+        assert_eq!(free.trust.sandbox.as_deref(), Some("none"));
     }
 
     /// Golden JCS bytes for every contract status, via the outcome path.

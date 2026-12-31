@@ -2992,10 +2992,7 @@ impl ProverBackend for PVSBackend {
         // PVS keeps proofs in a `.prf` file beside the theory, so a state
         // without the original file has no proof to check.
         let path = verdict::required_source("PVS", state, "source_path")?;
-        let summaries = tempfile::Builder::new()
-            .prefix("echidna-pvs-")
-            .tempdir()
-            .context("Failed to create PVS temp dir")?;
+        let summaries = super::sandbox::Scratch::new().context("Failed to create PVS temp dir")?;
         // `pvs -batch` typechecks and proves nothing. `proveit`, which PVS
         // installs beside `pvs`, reruns the proofs of the file and of the
         // theories it imports, and reports each formula.

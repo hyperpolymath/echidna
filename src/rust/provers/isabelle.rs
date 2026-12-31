@@ -217,21 +217,6 @@ fn extract_lemma_names(content: &str) -> Vec<String> {
     out
 }
 
-/// Return a unique temp directory path for a single Isabelle invocation.
-/// Uses pid + nanosecond timestamp so concurrent calls do not collide.
-fn build_isabelle_temp_dir(tag: &str) -> Result<std::path::PathBuf> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_else(|_| 0);
-    Ok(std::env::temp_dir().join(format!(
-        "echidna_isabelle_{}_{}_{}",
-        tag,
-        std::process::id(),
-        nanos
-    )))
-}
-
 /// EI-1 helper: find a parent session for a probe theory by reading the
 /// project's ROOT file.
 ///
@@ -646,10 +631,8 @@ impl ProverBackend for IsabelleBackend {
             .unwrap_or("UserThy")
             .to_string();
 
-        let temp_dir = build_isabelle_temp_dir("usr")?;
-        tokio::fs::create_dir_all(&temp_dir)
-            .await
-            .context("Failed to create Isabelle temp dir")?;
+        let scratch = super::sandbox::Scratch::new().context("Isabelle: temporary directory")?;
+        let temp_dir = scratch.path();
 
         tokio::fs::write(temp_dir.join(format!("{}.thy", theory_name)), raw)
             .await
@@ -704,7 +687,7 @@ impl ProverBackend for IsabelleBackend {
             );
         }
         cmd.arg("-D")
-            .arg(&temp_dir)
+            .arg(temp_dir)
             .arg("-o")
             .arg("document=false")
             .arg("-o")
@@ -728,9 +711,6 @@ impl ProverBackend for IsabelleBackend {
                 "Isabelle build reported non-success"
             );
         }
-
-        // Best-effort cleanup; leaving stale temp dirs is not a safety issue.
-        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
 
         Ok(success)
     }

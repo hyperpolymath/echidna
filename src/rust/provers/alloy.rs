@@ -134,7 +134,7 @@ impl AlloyBackend {
     async fn run_model(&self, model: &Path) -> Result<bool> {
         // `alloy exec` writes its solutions to a directory; `-f` lets it use
         // one that exists.
-        let solutions = tempfile::tempdir().context("Alloy: output directory")?;
+        let solutions = super::sandbox::Scratch::new().context("Alloy: output directory")?;
         let output = run_without_input(
             "Alloy",
             self.config
@@ -345,8 +345,8 @@ impl ProverBackend for AlloyBackend {
             // Every goal gets its own `check` command.
             self.to_alloy(state)?
         };
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for Alloy")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for Alloy")?;
         let tmp_file = tmp_dir.path().join("model.als");
         tokio::fs::write(&tmp_file, &alloy_code)
             .await

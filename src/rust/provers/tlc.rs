@@ -349,8 +349,8 @@ impl ProverBackend for TLCBackend {
         let cfg_code = self.to_cfg(state);
 
         // Write TLA+ and CFG to temporary files
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for TLC")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for TLC")?;
         let tla_file = tmp_dir.path().join("EchidnaModel.tla");
         let cfg_file = tmp_dir.path().join("EchidnaModel.cfg");
         tokio::fs::write(&tla_file, &tla_code)

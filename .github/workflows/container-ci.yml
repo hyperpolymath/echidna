@@ -168,7 +168,7 @@ jobs:
       - name: Prove end to end against the pinned image
         run: |
           set -euo pipefail
-          if out=$(podman run --rm \
+          if out=$(podman run --rm --security-opt 'unmask=/proc/*' \
             -v "$PWD/tests/fixtures/pinned-image-valid.smt2:/work/goal.smt2:ro,Z" \
             echidna:ci-test prove /work/goal.smt2 --prover z3 --output json); then
             rc=0
@@ -177,7 +177,7 @@ jobs:
           fi
           echo "$out"
           echo "exit code: $rc"
-          echo "$out" | jq -e '.status == "verified" and .trust.level >= 2'
+          echo "$out" | jq -e '.status == "verified" and .trust.level >= 2 and .trust.sandbox == "bwrap"'
           test "$rc" -eq 0
 
       # The same proof with a different executable at the pinned z3 path. It
@@ -190,7 +190,7 @@ jobs:
           fake="$RUNNER_TEMP/fake-z3"
           printf '%s\n' '#!/bin/sh' 'cat > /dev/null' 'echo unsat' > "$fake"
           chmod 755 "$fake"
-          if out=$(podman run --rm \
+          if out=$(podman run --rm --security-opt 'unmask=/proc/*' \
             -v "$PWD/tests/fixtures/pinned-image-valid.smt2:/work/goal.smt2:ro,Z" \
             -v "$fake:/app/bin/z3:ro,Z" \
             echidna:ci-test prove /work/goal.smt2 --prover z3 --output json); then
@@ -452,6 +452,13 @@ jobs:
             exit 1
           fi
           echo "OK: no stub sentinel for ${{ matrix.prover }}"
+
+      # Starting is not proving: Tamarin did start, and never gave a verdict.
+      - name: Prove a right goal and refuse a wrong one
+        env:
+          PROVER: ${{ matrix.prover }}
+          IMAGE: ${{ matrix.image }}
+        run: bash scripts/ci/check-wave3-image.sh "$PROVER" "$IMAGE"
 
       - name: Verify image metadata
         run: |

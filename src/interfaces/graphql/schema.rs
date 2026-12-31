@@ -2,13 +2,16 @@
 // GraphQL schema definitions - wired to ECHIDNA core
 
 use async_graphql::{Context, Enum, Object, Result, SimpleObject};
-use echidna::core::{Tactic as CoreTactic, TacticResult as CoreTacticResult, Term};
+use echidna::core::{Tactic as CoreTactic, Term};
+use echidna::dispatch::{parsed_nothing, EMPTY_PARSE_REASON};
 use echidna::prove_contract::ECHIDNA_VERSION;
+use echidna::provers::outcome::ProverOutcome;
 use echidna::provers::{ProverConfig, ProverFactory, ProverKind as CoreProverKind};
+use echidna::session::{judge, Standing};
 use std::str::FromStr;
 use std::time::Instant;
 
-use crate::resolvers::{EchidnaContext, ProverKindExt};
+use crate::resolvers::{EchidnaContext, ProofSession, ProverKindExt};
 
 /// Supported theorem provers in ECHIDNA.
 //
@@ -185,6 +188,32 @@ pub struct ProofState {
     pub error_message: Option<String>,
 }
 
+impl ProofState {
+    fn of(session: &ProofSession) -> Self {
+        let state = &session.proof.state;
+        Self {
+            id: session.id.clone(),
+            prover: ProverKind::from_core(session.prover_kind),
+            goal: session.goal.clone(),
+            status: match session.proof.standing() {
+                Standing::Proved => ProofStatus::Success,
+                Standing::Open => ProofStatus::InProgress,
+                Standing::Refused => ProofStatus::Failed,
+                Standing::TimedOut => ProofStatus::Timeout,
+                Standing::Failed => ProofStatus::Error,
+            },
+            proof_script: state
+                .proof_script
+                .iter()
+                .map(|t| format!("{t:?}"))
+                .collect(),
+            goals_remaining: state.goals.len() as i32,
+            time_elapsed: Some(session.start_time.elapsed().as_secs_f64()),
+            error_message: session.proof.reason().map(str::to_string),
+        }
+    }
+}
+
 /// Tactic representation
 #[derive(Debug, Clone, SimpleObject)]
 pub struct Tactic {
@@ -236,6 +265,21 @@ pub enum VerifyOutcome {
     ProverError,
     /// Echidna-side error (FFI / I/O / sandbox).
     SystemError,
+}
+
+impl From<&ProverOutcome> for VerifyOutcome {
+    fn from(outcome: &ProverOutcome) -> Self {
+        match outcome {
+            ProverOutcome::Proved { .. } => Self::Proved,
+            ProverOutcome::NoProofFound { .. } => Self::NoProofFound,
+            ProverOutcome::InvalidInput { .. } => Self::InvalidInput,
+            ProverOutcome::UnsupportedFeature { .. } => Self::UnsupportedFeature,
+            ProverOutcome::Timeout { .. } => Self::Timeout,
+            ProverOutcome::InconsistentPremises { .. } => Self::InconsistentPremises,
+            ProverOutcome::ProverError { .. } => Self::ProverError,
+            ProverOutcome::SystemError { .. } => Self::SystemError,
+        }
+    }
 }
 
 impl VerifyOutcome {
@@ -360,37 +404,7 @@ impl QueryRoot {
         drop(sessions);
 
         let session = session_arc.lock().await;
-        let elapsed = session.start_time.elapsed().as_secs_f64();
-
-        let script: Vec<String> = session
-            .state
-            .as_ref()
-            .map(|s| s.proof_script.iter().map(|t| format!("{:?}", t)).collect())
-            .unwrap_or_default();
-
-        let goals_remaining = session
-            .state
-            .as_ref()
-            .map(|s| s.goals.len() as i32)
-            .unwrap_or_else(|| 0);
-
-        let status = match session.status {
-            crate::resolvers::SessionStatus::Pending => ProofStatus::Pending,
-            crate::resolvers::SessionStatus::InProgress => ProofStatus::InProgress,
-            crate::resolvers::SessionStatus::Success => ProofStatus::Success,
-            crate::resolvers::SessionStatus::Failed => ProofStatus::Failed,
-        };
-
-        Ok(Some(ProofState {
-            id: session.id.clone(),
-            prover: ProverKind::from_core(session.prover_kind),
-            goal: session.goal.clone(),
-            status,
-            proof_script: script,
-            goals_remaining,
-            time_elapsed: Some(elapsed),
-            error_message: None,
-        }))
+        Ok(Some(ProofState::of(&session)))
     }
 
     /// List all proof attempts
@@ -406,38 +420,7 @@ impl QueryRoot {
 
         let mut proofs = Vec::new();
         for (_, session_arc) in sessions.iter().take(max) {
-            let session = session_arc.lock().await;
-            let elapsed = session.start_time.elapsed().as_secs_f64();
-
-            let script: Vec<String> = session
-                .state
-                .as_ref()
-                .map(|s| s.proof_script.iter().map(|t| format!("{:?}", t)).collect())
-                .unwrap_or_default();
-
-            let goals_remaining = session
-                .state
-                .as_ref()
-                .map(|s| s.goals.len() as i32)
-                .unwrap_or_else(|| 0);
-
-            let status = match session.status {
-                crate::resolvers::SessionStatus::Pending => ProofStatus::Pending,
-                crate::resolvers::SessionStatus::InProgress => ProofStatus::InProgress,
-                crate::resolvers::SessionStatus::Success => ProofStatus::Success,
-                crate::resolvers::SessionStatus::Failed => ProofStatus::Failed,
-            };
-
-            proofs.push(ProofState {
-                id: session.id.clone(),
-                prover: ProverKind::from_core(session.prover_kind),
-                goal: session.goal.clone(),
-                status,
-                proof_script: script,
-                goals_remaining,
-                time_elapsed: Some(elapsed),
-                error_message: None,
-            });
+            proofs.push(ProofState::of(&*session_arc.lock().await));
         }
 
         Ok(proofs)
@@ -551,28 +534,7 @@ impl MutationRoot {
         drop(sessions);
         let session = session_arc.lock().await;
 
-        let script: Vec<String> = session
-            .state
-            .as_ref()
-            .map(|s| s.proof_script.iter().map(|t| format!("{:?}", t)).collect())
-            .unwrap_or_default();
-
-        let goals_remaining = session
-            .state
-            .as_ref()
-            .map(|s| s.goals.len() as i32)
-            .unwrap_or_else(|| 0);
-
-        Ok(ProofState {
-            id: proof_id,
-            prover,
-            goal,
-            status: ProofStatus::InProgress,
-            proof_script: script,
-            goals_remaining,
-            time_elapsed: Some(0.0),
-            error_message: None,
-        })
+        Ok(ProofState::of(&session))
     }
 
     /// Apply a tactic to a proof state
@@ -587,7 +549,7 @@ impl MutationRoot {
 
         let core_tactic = parse_tactic(&tactic, &args);
 
-        let result = echidna_ctx
+        let applied = echidna_ctx
             .apply_tactic(&proof_id, core_tactic)
             .await
             .map_err(|e| async_graphql::Error::new(e.to_string()))?;
@@ -601,38 +563,11 @@ impl MutationRoot {
         drop(sessions);
         let session = session_arc.lock().await;
 
-        let elapsed = session.start_time.elapsed().as_secs_f64();
-        let script: Vec<String> = session
-            .state
-            .as_ref()
-            .map(|s| s.proof_script.iter().map(|t| format!("{:?}", t)).collect())
-            .unwrap_or_default();
-        let goals_remaining = session
-            .state
-            .as_ref()
-            .map(|s| s.goals.len() as i32)
-            .unwrap_or_else(|| 0);
-
-        let status = match session.status {
-            crate::resolvers::SessionStatus::Pending => ProofStatus::Pending,
-            crate::resolvers::SessionStatus::InProgress => ProofStatus::InProgress,
-            crate::resolvers::SessionStatus::Success => ProofStatus::Success,
-            crate::resolvers::SessionStatus::Failed => ProofStatus::Failed,
-        };
-
-        Ok(ProofState {
-            id: session.id.clone(),
-            prover: ProverKind::from_core(session.prover_kind),
-            goal: session.goal.clone(),
-            status,
-            proof_script: script,
-            goals_remaining,
-            time_elapsed: Some(elapsed),
-            error_message: match &result {
-                CoreTacticResult::Error(msg) => Some(msg.clone()),
-                _ => None,
-            },
-        })
+        let mut state = ProofState::of(&session);
+        if let Err(reason) = applied {
+            state.error_message = Some(reason);
+        }
+        Ok(state)
     }
 
     /// Cancel a proof attempt
@@ -662,97 +597,51 @@ impl MutationRoot {
         content: String,
     ) -> Result<VerifyProofResult> {
         let started = Instant::now();
-
-        let core_kind = match CoreProverKind::from_str(&prover) {
-            Ok(k) => k,
-            Err(e) => {
-                let duration_ms = started.elapsed().as_millis() as u64;
-                return Ok(VerifyProofResult {
-                    status: VerifyOutcome::SystemError.loose_status().to_string(),
-                    message: format!("Unknown prover '{}': {}", prover, e),
-                    prover_output: String::new(),
-                    duration_ms,
-                    artifacts: Vec::new(),
-                    outcome: VerifyOutcome::SystemError,
-                    mode: None,
-                    smt_status: None,
-                });
-            },
+        let answer = |outcome: VerifyOutcome, message: String| {
+            Ok(VerifyProofResult {
+                status: outcome.loose_status().to_string(),
+                message,
+                prover_output: String::new(),
+                duration_ms: started.elapsed().as_millis() as u64,
+                artifacts: Vec::new(),
+                outcome,
+                mode: None,
+                smt_status: None,
+            })
         };
 
-        let config = ProverConfig::default();
-        let backend = match ProverFactory::create(core_kind, config) {
-            Ok(b) => b,
+        let core_kind = match CoreProverKind::from_str(&prover) {
+            Ok(kind) => kind,
             Err(e) => {
-                let duration_ms = started.elapsed().as_millis() as u64;
-                return Ok(VerifyProofResult {
-                    status: VerifyOutcome::SystemError.loose_status().to_string(),
-                    message: format!("Failed to construct backend: {}", e),
-                    prover_output: String::new(),
-                    duration_ms,
-                    artifacts: Vec::new(),
-                    outcome: VerifyOutcome::SystemError,
-                    mode: None,
-                    smt_status: None,
-                });
+                let message = format!("Unknown prover '{prover}': {e}");
+                return answer(VerifyOutcome::SystemError, message);
+            },
+        };
+        let backend = match ProverFactory::create(core_kind, ProverConfig::default()) {
+            Ok(backend) => backend,
+            Err(e) => {
+                let message = format!("Failed to construct backend: {e}");
+                return answer(VerifyOutcome::SystemError, message);
             },
         };
 
         // Parse — failures map onto INVALID_INPUT, matching REST semantics.
-        let state = match backend.parse_string(&content).await {
-            Ok(s) => s,
-            Err(_) => {
-                let duration_ms = started.elapsed().as_millis() as u64;
-                return Ok(VerifyProofResult {
-                    status: VerifyOutcome::InvalidInput.loose_status().to_string(),
-                    message: "Parse failed".to_string(),
-                    prover_output: String::new(),
-                    duration_ms,
-                    artifacts: Vec::new(),
-                    outcome: VerifyOutcome::InvalidInput,
-                    mode: None,
-                    smt_status: None,
-                });
-            },
+        let Ok(state) = backend.parse_string(&content).await else {
+            return answer(VerifyOutcome::InvalidInput, "Parse failed".to_string());
         };
-
-        match backend.verify_proof(&state).await {
-            Ok(valid) => {
-                let duration_ms = started.elapsed().as_millis() as u64;
-                let outcome = if valid {
-                    VerifyOutcome::Proved
-                } else {
-                    VerifyOutcome::NoProofFound
-                };
-                Ok(VerifyProofResult {
-                    status: outcome.loose_status().to_string(),
-                    message: if valid {
-                        "Proof verified successfully".to_string()
-                    } else {
-                        "Proof verification failed".to_string()
-                    },
-                    prover_output: String::new(),
-                    duration_ms,
-                    artifacts: Vec::new(),
-                    outcome,
-                    mode: None,
-                    smt_status: None,
-                })
-            },
-            Err(e) => {
-                let duration_ms = started.elapsed().as_millis() as u64;
-                Ok(VerifyProofResult {
-                    status: VerifyOutcome::ProverError.loose_status().to_string(),
-                    message: format!("Verification error: {}", e),
-                    prover_output: String::new(),
-                    duration_ms,
-                    artifacts: Vec::new(),
-                    outcome: VerifyOutcome::ProverError,
-                    mode: None,
-                    smt_status: None,
-                })
-            },
+        if parsed_nothing(&state) {
+            return answer(VerifyOutcome::InvalidInput, EMPTY_PARSE_REASON.to_string());
         }
+
+        let outcome = judge(&*backend, &state).await;
+        let message = match &outcome {
+            ProverOutcome::Proved { .. } => "Proof verified successfully".to_string(),
+            ProverOutcome::NoProofFound { reason: None, .. } => {
+                "Proof verification failed".to_string()
+            },
+            other => other.to_string(),
+        };
+        answer(VerifyOutcome::from(&outcome), message)
     }
 
     /// Request tactic suggestions for an ad-hoc goal, without a proof

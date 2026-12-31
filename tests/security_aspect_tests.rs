@@ -292,6 +292,7 @@ fn security_cross_checked_requires_two_provers() {
         diagnostics: None,
         needs_review: false,
         arbitration: None,
+        sandbox: None,
     };
     assert!(
         good.provers_used.len() >= 2,
@@ -327,6 +328,7 @@ fn security_single_prover_not_cross_checked() {
         diagnostics: None,
         needs_review: false,
         arbitration: None,
+        sandbox: None,
     };
     assert!(
         !result.cross_checked,

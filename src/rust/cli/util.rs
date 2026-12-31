@@ -6,6 +6,7 @@
 use anyhow::Result;
 use echidna::{ProverConfig, ProverKind};
 use indicatif::{ProgressBar, ProgressStyle};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 /// Initialize tracing/logging; logs go to stderr when `to_stderr` is set.
@@ -20,12 +21,15 @@ pub(crate) fn init_tracing(verbose: bool, to_stderr: bool) {
     };
 
     let registry = tracing_subscriber::registry().with(filter);
+    // Colours are for a terminal; a file or a screen reader gets the text alone.
+    let plain = std::env::var_os("NO_COLOR").is_some_and(|set| !set.is_empty());
     if to_stderr {
-        registry
-            .with(fmt::layer().with_writer(std::io::stderr))
-            .init();
+        let ansi = !plain && std::io::stderr().is_terminal();
+        let layer = fmt::layer().with_ansi(ansi).with_writer(std::io::stderr);
+        registry.with(layer).init();
     } else {
-        registry.with(fmt::layer()).init();
+        let ansi = !plain && std::io::stdout().is_terminal();
+        registry.with(fmt::layer().with_ansi(ansi)).init();
     }
 }
 
@@ -71,6 +75,9 @@ pub(crate) fn report_dispatch(
         formatter.error(&format!("✗ {failed}: {}", result.message))?;
     }
     formatter.info(&format!("Trust: {}", result.trust_level))?;
+    if result.sandbox == Some(echidna::provers::SandboxMode::None) {
+        formatter.info("Sandbox: none, the prover ran with your rights")?;
+    }
     formatter.info(&result.message)?;
     Ok(result.verified)
 }
@@ -86,7 +93,7 @@ pub(crate) fn dispatch_config(
     executable: Option<PathBuf>,
     library: Vec<PathBuf>,
     project_root: Option<PathBuf>,
-    sandbox: &str,
+    sandbox: Option<&str>,
 ) -> Result<ProverConfig> {
     let mut config = create_config(
         kind,
@@ -161,10 +168,12 @@ pub(crate) fn create_config(
     executable: Option<PathBuf>,
     library: Vec<PathBuf>,
     project_root: Option<PathBuf>,
-    sandbox: &str,
+    sandbox: Option<&str>,
 ) -> Result<ProverConfig> {
-    let sandbox_mode: echidna::provers::SandboxMode =
-        sandbox.parse().map_err(|e: String| anyhow::anyhow!(e))?;
+    let sandbox_mode = match sandbox {
+        Some(mode) => mode.parse().map_err(|e: String| anyhow::anyhow!(e))?,
+        None => echidna::provers::SandboxMode::default(),
+    };
 
     let config = ProverConfig {
         timeout,

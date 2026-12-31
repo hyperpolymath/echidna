@@ -1,0 +1,59 @@
+{
+  "goals": [
+    {
+      "id": "goal_0",
+      "target": {
+        "App": {
+          "func": {
+            "Const": ">"
+          },
+          "args": [
+            {
+              "Var": "x"
+            },
+            {
+              "Const": "0"
+            }
+          ]
+        }
+      },
+      "hypotheses": []
+    },
+    {
+      "id": "goal_1",
+      "target": {
+        "App": {
+          "func": {
+            "Const": "<"
+          },
+          "args": [
+            {
+              "Var": "x"
+            },
+            {
+              "Const": "0"
+            }
+          ]
+        }
+      },
+      "hypotheses": []
+    }
+  ],
+  "context": {
+    "theorems": [],
+    "axioms": [],
+    "definitions": [],
+    "variables": [
+      {
+        "name": "x",
+        "ty": {
+          "Var": "Int"
+        }
+      }
+    ]
+  },
+  "proof_script": [],
+  "metadata": {
+    "z3_source": "(declare-const x Int)\n(assert (> x 0))\n(assert (< x 0))\n(check-sat)\n"
+  }
+}

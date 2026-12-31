@@ -298,6 +298,7 @@ fn aspect_error_handling_dispatch_result_edge_cases() {
             diagnostics: None,
             needs_review: false,
             arbitration: None,
+            sandbox: None,
         },
         // Maximum fields populated
         DispatchResult {
@@ -316,6 +317,7 @@ fn aspect_error_handling_dispatch_result_edge_cases() {
             diagnostics: None,
             needs_review: false,
             arbitration: None,
+            sandbox: None,
         },
         // Unicode in message
         DispatchResult {
@@ -332,6 +334,7 @@ fn aspect_error_handling_dispatch_result_edge_cases() {
             diagnostics: None,
             needs_review: false,
             arbitration: None,
+            sandbox: None,
         },
     ];
 

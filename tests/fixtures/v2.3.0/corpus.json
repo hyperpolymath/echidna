@@ -1,0 +1,75 @@
+{
+  "root": "/project",
+  "adapter": "agda",
+  "modules": [
+    {
+      "name": "Small",
+      "path": "Small.agda",
+      "options": [],
+      "imports": [],
+      "entries": [
+        0,
+        1
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "name": "Nat",
+      "qualified": "Small.Nat",
+      "module_idx": 0,
+      "kind": "Data",
+      "statement": "data Nat : Set where zero : Nat suc : Nat → Nat",
+      "proof": null,
+      "line": 3,
+      "dependencies": [],
+      "axiom_usage": {
+        "postulate": false,
+        "believe_me": false,
+        "assert_total": false,
+        "admitted": false,
+        "sorry": false,
+        "trustme": false,
+        "other": []
+      }
+    },
+    {
+      "name": "_+_",
+      "qualified": "Small._+_",
+      "module_idx": 0,
+      "kind": "Function",
+      "statement": "Nat → Nat → Nat",
+      "proof": null,
+      "line": 9,
+      "dependencies": [
+        "Nat"
+      ],
+      "axiom_usage": {
+        "postulate": false,
+        "believe_me": false,
+        "assert_total": false,
+        "admitted": false,
+        "sorry": false,
+        "trustme": false,
+        "other": []
+      }
+    }
+  ],
+  "by_name": {
+    "Nat": [
+      0
+    ],
+    "_+_": [
+      1
+    ]
+  },
+  "by_qualified": {
+    "Small.Nat": 0,
+    "Small._+_": 1
+  },
+  "dependents": {
+    "Nat": [
+      1
+    ]
+  }
+}

@@ -281,6 +281,38 @@ pub(crate) async fn decide_property(
 mod tests {
     use super::*;
 
+    /// A comment, a name and a string neither hide a role nor imitate one.
+    #[test]
+    fn the_code_of_a_problem_is_without_comments_and_names() {
+        for (problem, code) in [
+            ("fof(a,axiom,p).", "fof(a,axiom,p)."),
+            ("% it's, conjecture\nfof(a", " fof(a"),
+            ("a % no newline", "a  "),
+            ("a /* , conjecture, 'it */ b", "a   b"),
+            ("a /*/ x */ b", "a   b"),
+            ("a /** x **/ b", "a   b"),
+            ("a /* never closed", "a  "),
+            ("a / b * c", "a / b * c"),
+            ("('%', '/*', b) % x", "(q, q, b)  "),
+            ("('it\\'s, conjecture', b)", "(q, b)"),
+            ("('\\\\', b)", "(q, b)"),
+            ("(\"it's\", 'a \"b\"', c)", "(q, q, c)"),
+        ] {
+            assert_eq!(tptp_code(problem), code, "{problem}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_one_goal_with_its_source() {
+        let state = file_state("tool", "the text");
+        assert_eq!(state.metadata["tool_source"], "the text");
+        let [goal] = &state.goals[..] else {
+            panic!("{:?}", state.goals);
+        };
+        assert_eq!(goal.id, "tool-file");
+        assert_eq!(goal.target, Term::Const("the text".to_string()));
+    }
+
     #[test]
     fn test_parse_szs_theorem() {
         let output = "% SZS status Theorem\n";

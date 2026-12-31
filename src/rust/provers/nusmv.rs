@@ -319,8 +319,8 @@ impl ProverBackend for NuSMVBackend {
         };
 
         // Write SMV to a temporary file (nuXmv requires a file)
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for NuSMV")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for NuSMV")?;
         let tmp_file = tmp_dir.path().join("model.smv");
         tokio::fs::write(&tmp_file, &smv_code)
             .await

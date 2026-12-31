@@ -249,10 +249,7 @@ impl ProverBackend for GpuVerifyBackend {
         let ext = if dialect == "opencl" { "cl" } else { "cu" };
 
         // Otherwise write source to a temporary file.
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-gpuverify-")
-            .tempdir()
-            .context("GPUVerify: tempdir")?;
+        let tmp_dir = super::sandbox::Scratch::new().context("GPUVerify: tempdir")?;
         let input_path = tmp_dir.path().join(format!("kernel.{}", ext));
         tokio::fs::write(&input_path, source.as_bytes())
             .await

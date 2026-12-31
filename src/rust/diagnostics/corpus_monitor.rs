@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Monitor corpus health: proofs, premises, size metrics
+
+//! Monitor corpus health: proofs, premises, size metrics
 
 use serde::{Deserialize, Serialize};
 use std::fs;

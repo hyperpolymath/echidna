@@ -291,6 +291,28 @@ pub enum Tactic {
     },
 }
 
+/// As a person writes it, and as the server's `apply` route reads it.
+impl fmt::Display for Tactic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Tactic::Apply(name) => write!(f, "apply {name}"),
+            Tactic::Intro(None) => write!(f, "intro"),
+            Tactic::Intro(Some(name)) => write!(f, "intro {name}"),
+            Tactic::Cases(term) => write!(f, "cases {term}"),
+            Tactic::Induction(term) => write!(f, "induction {term}"),
+            Tactic::Rewrite(name) => write!(f, "rewrite {name}"),
+            Tactic::Simplify => write!(f, "simplify"),
+            Tactic::Reflexivity => write!(f, "reflexivity"),
+            Tactic::Assumption => write!(f, "assumption"),
+            Tactic::Exact(term) => write!(f, "exact {term}"),
+            Tactic::Custom { command, args, .. } => {
+                write!(f, "{command}")?;
+                args.iter().try_for_each(|arg| write!(f, " {arg}"))
+            },
+        }
+    }
+}
+
 /// Result of applying a tactic
 #[derive(Debug, Clone)]
 pub enum TacticResult {

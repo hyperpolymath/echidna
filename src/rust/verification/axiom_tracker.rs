@@ -669,6 +669,21 @@ mod tests {
         assert!(tracker.scan(ProverKind::Coq, content).is_empty());
         let content = "/- old:\n  sorry\n-/\ntheorem t : True := trivial\n";
         assert!(tracker.scan(ProverKind::Lean, content).is_empty());
+        // The languages whose text differs in nothing but the comment marks.
+        for (prover, word) in [
+            (ProverKind::Isabelle, "sorry"),
+            (ProverKind::HOL4, "mk_thm"),
+            (ProverKind::FStar, "admit"),
+            (ProverKind::Idris2, "believe_me"),
+        ] {
+            let (open, close) = match prover {
+                ProverKind::Idris2 => ("{-", "-}"),
+                _ => ("(*", "*)"),
+            };
+            assert!(!tracker.scan(prover, word).is_empty(), "{prover:?}");
+            let content = format!("{open} old:\n{word}\n{close}\n");
+            assert!(tracker.scan(prover, &content).is_empty(), "{prover:?}");
+        }
     }
 
     /// A comment opener inside a string starts no comment, so it cannot be
@@ -682,6 +697,36 @@ mod tests {
             usages.iter().any(|u| u.construct == "Admitted"),
             "{usages:?}"
         );
+    }
+
+    /// The policy names the usages that decided it, and what is worse, but not what is
+    /// allowed anyway.
+    #[test]
+    fn test_policy_lists_what_decided_it() {
+        use DangerLevel::{Noted, Reject, Safe, Warning};
+        let tracker = AxiomTracker::new();
+        for (found, worst, listed) in [
+            (&[][..], Safe, &[][..]),
+            (&[Safe], Safe, &[]),
+            (&[Safe, Noted, Noted], Noted, &[Noted, Noted]),
+            (&[Safe, Warning, Noted], Warning, &[Warning]),
+            (&[Noted, Reject, Warning, Safe], Reject, &[Reject]),
+        ] {
+            let usages: Vec<AxiomUsage> = found
+                .iter()
+                .map(|&danger_level| AxiomUsage {
+                    prover: ProverKind::Lean,
+                    construct: String::new(),
+                    danger_level,
+                    explanation: String::new(),
+                    line: None,
+                })
+                .collect();
+            let policy = tracker.enforce_policy(&usages);
+            assert_eq!(policy.worst_danger(), worst, "{found:?}");
+            let levels: Vec<_> = policy.all_usages().iter().map(|u| u.danger_level).collect();
+            assert_eq!(levels, listed, "{found:?}");
+        }
     }
 
     /// Agda pragmas are code: `--type-in-type` in one is still rejected.

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # The provers of a container image work in the sandbox, and are not started
-# without one when it was asked for.
+# without one unless someone opts out.
 #
 # Usage: check-image-sandbox.sh IMAGE
 #   The image's entry point is `echidna`; it holds Z3, Lean and bubblewrap.
@@ -24,7 +24,7 @@ prove() {
     local file=$1 prover=$2
     shift 2
     rc=0
-    out=$(podman run --rm -e ECHIDNA_SANDBOX=bwrap "$@" -v "$work:/work:ro,Z" \
+    out=$(podman run --rm "$@" -v "$work:/work:ro,Z" \
         "$image" prove "/work/$file" --prover "$prover" 2>&1) || rc=$?
 }
 failed=0
@@ -45,5 +45,7 @@ for case in smt2:z3 lean:lean; do
     done
     prove "right.$end" "$prover"
     expect 1 'unmask=/proc/*' "$prover is not started where no sandbox can be made"
+    prove "right.$end" "$prover" -e ECHIDNA_SANDBOX=none
+    expect 0 'Sandbox: none' "$prover runs without one when told to, and says so"
 done
 exit "$failed"

@@ -10,7 +10,7 @@
 //! {"duration_ms":12,"echidna_version":"2.3.0","goal":"probe.thy",
 //!  "message":"PROVED in 12ms","prover":"Isabelle",
 //!  "schema":"echidna.prove.result/1","status":"verified",
-//!  "trust":{"axioms":[],"confidence":null,"level":2}}
+//!  "trust":{"axioms":[],"confidence":null,"level":2,"sandbox":null}}
 //! ```
 //!
 //! This module holds the type both sides use: ECHIDNA serialises it with
@@ -102,6 +102,11 @@ pub struct ProveTrust {
     /// parse as `None`.
     #[serde(default)]
     pub level: Option<u8>,
+    /// How the prover's program was confined: `bwrap`, or `none` when it ran
+    /// with the rights of echidna. `None` (`null`) when no program ran, or in
+    /// payloads from producers that predate the field.
+    #[serde(default)]
+    pub sandbox: Option<String>,
 }
 
 /// One `echidna.prove.result/1` object.
@@ -288,6 +293,7 @@ mod tests {
                 confidence: None,
                 axioms: vec!["sorry".into()],
                 level: Some(2),
+                sandbox: Some("bwrap".into()),
             },
             "2.3.0",
         )
@@ -298,7 +304,7 @@ mod tests {
     fn golden_jcs_bytes_for_every_status() {
         for status in ProveStatus::ALL {
             let expected = format!(
-                r#"{{"duration_ms":12,"echidna_version":"2.3.0","goal":"probe.thy","message":"","prover":"Isabelle","schema":"echidna.prove.result/1","status":"{}","trust":{{"axioms":["sorry"],"confidence":null,"level":2}}}}"#,
+                r#"{{"duration_ms":12,"echidna_version":"2.3.0","goal":"probe.thy","message":"","prover":"Isabelle","schema":"echidna.prove.result/1","status":"{}","trust":{{"axioms":["sorry"],"confidence":null,"level":2,"sandbox":"bwrap"}}}}"#,
                 status.as_str()
             );
             let got = sample(status).to_jcs().unwrap();
@@ -402,6 +408,15 @@ mod tests {
         assert_eq!(parsed.to_jcs().unwrap(), null);
     }
 
+    /// `trust.sandbox` is an added field as well.
+    #[test]
+    fn a_payload_without_a_sandbox_still_parses() {
+        let current = sample(ProveStatus::Verified).to_jcs().unwrap();
+        let older = current.replace(r#","sandbox":"bwrap""#, "");
+        assert_ne!(older, current);
+        assert_eq!(ProveResult::parse(&older).unwrap().trust.sandbox, None);
+    }
+
     /// `new` saturates the duration and sorts and de-duplicates axioms.
     #[test]
     fn constructor_saturates_and_normalises() {
@@ -415,6 +430,7 @@ mod tests {
                 confidence: None,
                 axioms: vec!["sorry".into(), "Classical.choice".into(), "sorry".into()],
                 level: None,
+                sandbox: None,
             },
             "x",
         );

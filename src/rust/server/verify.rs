@@ -27,6 +27,7 @@ pub(super) async fn verify_handler(
     // SMT query mode: when users send raw SMT-LIB with (check-sat) to Z3/CVC5,
     // run passthrough evaluation instead of proof-obligation negation semantics.
     if should_passthrough_smt_eval(&req) {
+        let sandbox = app_state.dispatcher.prover_config().sandbox.in_effect();
         let Json(raw) = verify_raw_handler(State(app_state), Json(req.clone())).await?;
         let smt_status = extract_smt_status(&raw.stdout);
 
@@ -35,12 +36,11 @@ pub(super) async fn verify_handler(
         let verified =
             raw.valid && script_verdict(&req.content, &raw.stdout) == ScriptVerdict::Discharged;
         let goals_remaining = if verified { 0 } else { 1 };
-        let outcome_str = if verified {
-            "PROVED"
-        } else if raw.timed_out {
-            "TIMEOUT"
-        } else {
-            "NO_PROOF_FOUND"
+        let outcome_str = match raw.run {
+            RawRun::Ended if verified => "PROVED",
+            RawRun::Ended => "NO_PROOF_FOUND",
+            RawRun::Stopped => "TIMEOUT",
+            RawRun::NotRun => "SYSTEM_ERROR",
         };
         return Ok(Json(VerifyResponse {
             valid: verified,
@@ -50,6 +50,7 @@ pub(super) async fn verify_handler(
             mode: Some("smt-query".to_string()),
             smt_status,
             trust_level: None,
+            sandbox: (raw.run != RawRun::NotRun).then_some(sandbox),
         }));
     }
 
@@ -69,6 +70,7 @@ pub(super) async fn verify_handler(
         mode: None,
         smt_status: None,
         trust_level: Some(result.trust_level as u8),
+        sandbox: result.sandbox,
     }))
 }
 
@@ -101,6 +103,7 @@ pub(super) async fn verify_parallel_handler(
         "outcome": result.outcome.status_str(),
         "provers_used": result.provers_used,
         "trust_level": result.trust_level as u8,
+        "sandbox": result.sandbox,
         "proof_time_ms": result.proof_time_ms,
         "goals_remaining": result.goals_remaining,
         "cross_checked": result.cross_checked,
@@ -206,10 +209,7 @@ pub(super) async fn verify_raw_handler(
     // Write content to a temp file with the right extension.
     // The directory is this request's own: the file name is fixed, so a
     // shared one would hand one client's proof to another client's solver.
-    let tmp = match tempfile::Builder::new()
-        .prefix("echidna_verify_raw_")
-        .tempdir()
-    {
+    let tmp = match echidna::provers::sandbox::Scratch::new() {
         Ok(dir) => dir,
         Err(e) => {
             return Ok(Json(VerifyRawResponse::no_answer(format!(
@@ -244,7 +244,7 @@ pub(super) async fn verify_raw_handler(
 
     match output_result {
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Ok(Json(VerifyRawResponse {
-            timed_out: true,
+            run: RawRun::Stopped,
             ..VerifyRawResponse::no_answer(format!(
                 "stopped at the time limit of {} s",
                 limit.as_secs()
@@ -261,7 +261,7 @@ pub(super) async fn verify_raw_handler(
                 stdout: stdout.chars().take(1024).collect(),
                 stderr: stderr.chars().take(1024).collect(),
                 message,
-                timed_out: false,
+                run: RawRun::Ended,
             }))
         },
         Err(e) => Ok(Json(VerifyRawResponse::no_answer(format!(
@@ -320,6 +320,10 @@ pub(super) struct VerifyResponse {
     /// The dispatcher's trust level (1-5); absent in SMT query mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     trust_level: Option<u8>,
+    /// How the prover's program was confined, `none` or `bwrap`; absent when no
+    /// program ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sandbox: Option<echidna::provers::SandboxMode>,
 }
 
 /// Raw-content verification response. Skips `parse_string`/`export` round
@@ -331,10 +335,20 @@ pub(super) struct VerifyRawResponse {
     stdout: String,
     stderr: String,
     message: String,
-    /// The solver was stopped at the time limit. For `/api/verify`; the raw
-    /// route says so in `message`.
+    /// For `/api/verify`; the raw route says it in `message`.
     #[serde(skip)]
-    timed_out: bool,
+    run: RawRun,
+}
+
+/// What became of the solver.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RawRun {
+    /// It came to its end, so what it printed is its answer.
+    Ended,
+    /// It was stopped at the time limit.
+    Stopped,
+    /// It was not run, and has said nothing about the proof.
+    NotRun,
 }
 
 impl VerifyRawResponse {
@@ -346,7 +360,7 @@ impl VerifyRawResponse {
             stdout: String::new(),
             stderr: String::new(),
             message,
-            timed_out: false,
+            run: RawRun::NotRun,
         }
     }
 }
@@ -363,9 +377,14 @@ mod raw_time_limit_tests {
 
     /// Server state whose pinned `z3` is the shell script `body`.
     fn state(dir: &Path, body: &str) -> AppState {
+        state_of(dir, &format!("#!/bin/sh\n{body}"))
+    }
+
+    /// Server state whose pinned `z3` is the file `script`.
+    fn state_of(dir: &Path, script: &str) -> AppState {
         let z3 = dir.join("z3");
         let source = dir.join("z3.source");
-        std::fs::write(&source, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::write(&source, script).unwrap();
         // Copied by a child process: this one never holds the script open for
         // writing, so a solver another test starts cannot make it "busy".
         let copy = std::process::Command::new("/bin/sh")
@@ -455,6 +474,20 @@ mod raw_time_limit_tests {
         };
         assert!(!r.valid);
         assert_eq!(r.outcome, "TIMEOUT");
+    }
+
+    /// "Not proved" would be a verdict, and there was no solver to give it.
+    #[tokio::test]
+    async fn a_solver_that_did_not_run_gives_no_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        // The kernel cannot start a script whose interpreter is missing.
+        let app = state_of(dir.path(), "#!/nonexistent/sh\n");
+        let Ok(Json(r)) = verify_handler(State(app), Json(request())).await else {
+            panic!("the route must answer, not fail");
+        };
+        assert!(!r.valid);
+        assert_eq!(r.outcome, "SYSTEM_ERROR");
+        assert!(r.sandbox.is_none());
     }
 
     #[tokio::test]

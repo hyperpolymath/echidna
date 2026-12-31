@@ -27,6 +27,7 @@ pub mod fault_tolerance; // Circuit breakers, retries, bulkheads
 pub mod ffi;
 pub mod gnn; // Graph Neural Network integration for proof search guidance
 pub mod groove; // Gossamer Groove discovery endpoint (port 9000)
+pub mod http; // Web clients; what goes to this machine bypasses the proxy
 pub mod ids; // The single ID-minting module: UUIDv7 record ids, UUIDv8 content ids
 pub mod integrity;
 pub mod ipc; // L1: Cap'n Proto IPC transport (UDS primary, TCP fallback)
@@ -41,6 +42,7 @@ pub mod proof_encoding; // CBOR encoding + proof identity hashing
 pub mod proof_search; // Chapel parallel proof search (optional feature)
 pub mod prove_contract; // `echidna prove --output json`: the echidna.prove.result/1 producer
 pub mod provers;
+pub mod session; // A proof a server works on step by step; only its prover can call it proved
 pub mod suggest; // Mechanical tactic-variant finder (echidna suggest verb)
 pub mod vcl_ut;
 pub mod verification;

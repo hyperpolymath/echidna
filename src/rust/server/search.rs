@@ -71,7 +71,7 @@ pub(super) async fn suggest_handler(
         .await
         .map_err(|e| AppError::InternalError(e.to_string()))?;
 
-    let suggestions = tactics.iter().map(|t| format!("{:?}", t)).collect();
+    let suggestions = tactics.iter().map(ToString::to_string).collect();
 
     Ok(Json(SuggestResponse { suggestions }))
 }

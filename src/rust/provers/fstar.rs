@@ -205,7 +205,7 @@ impl ProverBackend for FStarBackend {
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
             })
             .context("F*: the source has no `module` line")?;
-        let dir = tempfile::tempdir().context("F*: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("F*: tempdir")?;
         let path = dir.path().join(format!("{module}.fst"));
         tokio::fs::write(&path, input.as_bytes()).await?;
         self.run_file(&path).await

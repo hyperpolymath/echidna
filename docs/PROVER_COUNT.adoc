@@ -91,9 +91,9 @@ variants but with mock-only invocation. |Promote when upstream
 maintainer ships a Containerfile. See
 link:handover/TODO.adoc[`+handover/TODO.adoc+`] P4.
 
-|*5 — Wave-3 secured* |Every PR |Tamarin, ProVerif, Metamath
-(rust-native), Twelf, OR-Tools |All ✅ real, runtime-smoke verified,
-Containerfile.wave3
+|*5 — Wave-3 secured* |Weekly |Tamarin, ProVerif, Metamath, SCIP, Twelf, ACL2,
+HOL4 |Each proves a right goal and refuses a wrong one in its image,
+Containerfile.wave3. The OR-Tools image holds its libraries only
 
 |*6 — pure-Rust* |Every PR |Metamath (own crate) |No external binary;
 in-process.

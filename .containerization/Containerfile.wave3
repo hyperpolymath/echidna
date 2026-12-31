@@ -30,111 +30,73 @@
 # #############################################################################
 # SHARED Stage: Rust Builder — built ONCE, consumed by every target below
 # #############################################################################
-FROM docker.io/library/rust:1.85-slim-bookworm AS rust-builder
+# The same as in the main Containerfile. This one binary serves every target.
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS rust-builder
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    pkg-config \
-    libssl-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-# Some deps require nightly Rust
-RUN rustup toolchain install nightly && rustup default nightly
+RUN apk add --no-cache \
+    build-base \
+    openssl-dev \
+    pkgconf \
+    rust
 
 WORKDIR /build
 
-COPY Cargo.toml Cargo.lock ./
-# Workspace members: crates/* (echidna-core, -core-spark, -mcp, -wire,
-# typed_wasm) + src/interfaces/* + root pkg at src/rust. The original nine
-# Containerfiles omitted `crates/` — their rust-builder stage could never
-# have built green (workspace manifest references crates/echidna-core).
-COPY crates ./crates
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY build_support ./build_support
 COPY src/rust ./src/rust
 COPY src/interfaces ./src/interfaces
+# The root `echidna` package is a Cargo workspace whose members include
+# crates/* (echidna-core, -core-spark, -mcp, -wire, typed_wasm). Cargo
+# loads every member manifest when building the bin, so the crates/ tree
+# must be in the build context too — omitting it fails the build with
+# `failed to read /build/crates/echidna-core/Cargo.toml`.
+COPY crates ./crates
+# Root Cargo.toml declares explicit [[bench]] targets (proof_benchmarks,
+# routing_benchmarks at benches/*.rs). Cargo validates every declared
+# target when it parses the manifest — even for `--bin echidna` — so the
+# benches/ sources must exist in the build context or parse fails with
+# `can't find 'proof_benchmarks' bench`. (tests/ and examples/ are
+# auto-discovered and tolerate absence, so they are intentionally not copied.)
 COPY benches ./benches
 
-# Build release binary (Metamath verifier is compiled in unconditionally;
-# no feature gate — so this single binary serves every Wave-3 target).
-RUN cargo build --release --bin echidna
+# Keep the output binary, then remove compilation intermediates in this same
+# layer. Committing the full target tree exhausts small hosted build runners.
+RUN cargo build --locked --release --bin echidna && \
+    install -D -m 0755 target/release/echidna /out/echidna && \
+    cargo clean
 
 # #############################################################################
 # TARGET: tamarin — symbolic security-protocol analysis
 # #############################################################################
-FROM docker.io/library/debian:bookworm-slim AS tamarin-installer
-
-# maude is REQUIRED here, not just in the runtime stage: tamarin-prover
-# shells out to `maude --version` *before* printing its own version, so the
-# in-builder smoke-test below cannot pass without it. (This — NOT a dead URL —
-# was why tamarin always shipped a stub: the GitHub download succeeded but the
-# `--version` smoke-test exited 1 on missing maude. Brittle-pin tracking: #75.)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
-    unzip \
-    && rm -rf /var/lib/apt/lists/*
-
-# Maude: bookworm's apt `maude` is upstream version 3.2, which tamarin-prover
-# 1.12.0 REJECTS (allow-list 2.7.1/3.0/3.1/3.2.1/3.2.2/3.3/3.3.1/3.4/3.5/3.5.1
-# — bare 3.2 is "unsupported"). Fetch the official SRI-CSL prebuilt binary at
-# a supported point release. The zip holds the `maude` binary + the runtime
-# *.maude prelude at its root (Maude needs the prelude on MAUDE_LIB). Hard-fail
-# (not graceful-stub) is deliberate: a stubbed maude silently recreates the
-# original unsupported-version failure. Re-validate / bump:
-# https://github.com/SRI-CSL/Maude/releases  (brittle-pin tracking: #75).
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS tamarin-installer
+RUN apk add --no-cache ca-certificates curl gmp unzip zlib
+# Maude, on which Tamarin works. Tamarin asks it for its version and refuses one
+# that it does not know, 3.2 for example. The zip holds the program and its
+# prelude, which it finds with MAUDE_LIB.
+# https://github.com/SRI-CSL/Maude/releases
 ARG MAUDE_VERSION="3.5.1"
-ARG MAUDE_ZIP="Maude-${MAUDE_VERSION}-linux-x86_64.zip"
-ARG MAUDE_URL="https://github.com/SRI-CSL/Maude/releases/download/Maude${MAUDE_VERSION}/${MAUDE_ZIP}"
 RUN set -eux; \
-    mkdir -p /opt/maude; \
-    curl -fsSL --retry 3 "${MAUDE_URL}" -o /tmp/maude.zip; \
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+        "https://github.com/SRI-CSL/Maude/releases/download/Maude${MAUDE_VERSION}/Maude-${MAUDE_VERSION}-linux-x86_64.zip" -o /tmp/maude.zip; \
+    echo '72ed1ca87e3b3d0dfc6ee1436baf154bf04c45ff97d521bec040c5e8dfc8f92c  /tmp/maude.zip' | sha256sum -c -; \
+    mkdir -p /opt/maude /usr/local/bin; \
     unzip -o -q /tmp/maude.zip -d /opt/maude; \
     chmod +x /opt/maude/maude; \
     ln -sf /opt/maude/maude /usr/local/bin/maude; \
-    rm -f /tmp/maude.zip; \
-    MAUDE_LIB=/opt/maude /usr/local/bin/maude --version
-
-# Official prebuilt binary from the tamarin-prover/tamarin-prover GitHub
-# releases (GPL-3.0; anonymous; reliable). The linux64-ubuntu tarball contains
-# a single dynamically-linked x86_64 `tamarin-prover` at the archive root;
-# its only shared-lib deps are libm/libz/libgmp10/libc. It is a Maude
-# front-end and needs `maude` (hard) + graphviz `dot` (visualisation) at
-# runtime. Re-validate at https://github.com/tamarin-prover/tamarin-prover/releases.
+    MAUDE_LIB=/opt/maude maude --version
+# The official program (GPL-3.0). It needs libm, libz, libgmp and libc.
+# https://github.com/tamarin-prover/tamarin-prover/releases
 ARG TAMARIN_VERSION="1.12.0"
-ARG TAMARIN_TARBALL="tamarin-prover-${TAMARIN_VERSION}-linux64-ubuntu.tar.gz"
-ARG TAMARIN_URL="https://github.com/tamarin-prover/tamarin-prover/releases/download/${TAMARIN_VERSION}/${TAMARIN_TARBALL}"
-
-# Deterministic export tree so the runtime COPY never hard-fails: the real
-# binary if download + smoke-test succeed, a stub otherwise.
 RUN set -eux; \
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+        "https://github.com/tamarin-prover/tamarin-prover/releases/download/${TAMARIN_VERSION}/tamarin-prover-${TAMARIN_VERSION}-linux64-ubuntu.tar.gz" -o /tmp/tamarin.tar.gz; \
+    echo '201be06f469e47cff554df6ca93db8366fc2c69d70c61fcbd1370a1074b469c6  /tmp/tamarin.tar.gz' | sha256sum -c -; \
     mkdir -p /opt/tamarin-export; \
-    if curl -fsSL --retry 3 "${TAMARIN_URL}" -o /tmp/tamarin.tar.gz \
-       && tar -xzf /tmp/tamarin.tar.gz -C /opt/tamarin-export \
-       && chmod +x /opt/tamarin-export/tamarin-prover \
-       && /opt/tamarin-export/tamarin-prover --version; then \
-         echo "tamarin-prover ${TAMARIN_VERSION} installed."; \
-    else \
-         echo "WARNING: tamarin-prover download/smoke-test failed."; \
-         echo "Re-check https://github.com/tamarin-prover/tamarin-prover/releases."; \
-         echo "Creating stub binary as fallback."; \
-         mkdir -p /opt/tamarin-export; \
-         printf '#!/bin/sh\necho "tamarin-prover not available (bundle install failed at image build time)"\nexit 1\n' \
-             > /opt/tamarin-export/tamarin-prover; \
-         chmod +x /opt/tamarin-export/tamarin-prover; \
-    fi; \
-    rm -f /tmp/tamarin.tar.gz; \
-    touch /opt/tamarin-export/.keep
+    tar -xzf /tmp/tamarin.tar.gz -C /opt/tamarin-export; \
+    chmod +x /opt/tamarin-export/tamarin-prover; \
+    MAUDE_LIB=/opt/maude /opt/tamarin-export/tamarin-prover --version
 
-# --- Fallback: Haskell Stack build (uncomment if prebuilt binary is unavailable) ---
-# RUN apt-get update && apt-get install -y --no-install-recommends \
-#     curl ca-certificates build-essential zlib1g-dev libtinfo-dev \
-#     && rm -rf /var/lib/apt/lists/*
-# RUN curl -sSL https://get.haskellstack.org/ | sh
-# RUN git clone --depth 1 https://github.com/tamarin-prover/tamarin-prover.git /src/tamarin \
-#     && cd /src/tamarin \
-#     && stack install --local-bin-path /opt/tamarin \
-#     && /opt/tamarin/tamarin-prover --version
-
-FROM docker.io/library/debian:bookworm-slim AS tamarin
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS tamarin
 
 LABEL maintainer="Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"
 LABEL org.opencontainers.image.source="https://github.com/hyperpolymath/echidna"
@@ -147,16 +109,17 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # libz, libgmp10, libc) and is a Maude front-end: `maude` is a hard runtime
 # requirement (NOT bundled in the binary), graphviz `dot` is needed for
 # visualisation output.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
-    libgmp10 \
-    zlib1g \
+    gmp \
     graphviz \
-    && rm -rf /var/lib/apt/lists/*
+    zlib \
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /app
 
-COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Solver integrity manifest: `echidna server` refuses to start without it.
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
@@ -165,13 +128,8 @@ ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 # the type checkers routed to it) passes the integrity gate only when the
 # running echidna binary matches this pin.
 RUN /app/bin/echidna integrity pin --solver echidna
-# Deterministic export tree (real binary if the GitHub download + smoke-test
-# succeeded, a one-file stub otherwise). A directory COPY never hard-fails.
 COPY --from=tamarin-installer /opt/tamarin-export/ /opt/tamarin/
-RUN ln -sf /opt/tamarin/tamarin-prover /usr/local/bin/tamarin-prover
-# Maude (tamarin-supported point release) from the installer stage, NOT apt:
-# bookworm apt maude is 3.2 which tamarin-prover 1.12.0 rejects. Prebuilt
-# binary's only shared-lib deps (libm/libgcc_s/libc) are in the base image.
+RUN mkdir -p /usr/local/bin && ln -sf /opt/tamarin/tamarin-prover /usr/local/bin/tamarin-prover
 COPY --from=tamarin-installer /opt/maude/ /opt/maude/
 RUN ln -sf /opt/maude/maude /usr/local/bin/maude
 ENV MAUDE_LIB="/opt/maude"
@@ -179,7 +137,8 @@ ENV MAUDE_LIB="/opt/maude"
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -187,16 +146,11 @@ EXPOSE 50051
 
 # Pin the solver binary installed above. The image is built from pinned
 # sources, so build time is the trusted point to record its hash; `echidna
-# server` fails the integrity gate for any unpinned binary. A missing binary
-# fails the build. The build-time stub (a short script that prints "not
-# available") is never pinned: it stays a placeholder, so the server refuses
-# tamarin, and the stub-sentinel step in container-ci.yml reports it.
-RUN set -eu; bin="$(command -v tamarin-prover)"; \
-    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
-        echo "tamarin-prover is the build-time stub: left unpinned"; \
-    else \
-        /app/bin/echidna integrity pin --solver tamarin; \
-    fi
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver tamarin
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -207,68 +161,24 @@ CMD ["--help"]
 # #############################################################################
 # TARGET: proverif — cryptographic protocol verification (OCaml, source build)
 # #############################################################################
-# ProVerif (Bruno Blanchet, INRIA) is FREE GPL software — NOT licence-gated.
-# The previous opam path (`opam init --bare` + `opam switch create
-# ocaml-base-compiler.4.14.1` + `opam install proverif`) emitted
-# "No solution found, exiting" because opam cannot resolve a transitive
-# solution from a cold/empty repo inside hermetic bookworm-slim (echidna #74).
-# Mirror the tamarin/metamath/or-tools fix: drop the fragile package-manager
-# path and build the OFFICIAL INRIA source release deterministically.
-# ProVerif 2.05 needs only OCaml >= 4.03; bookworm apt ships ocaml 4.13.1 +
-# ocaml-findlib 1.9.6 + ocamlbuild 0.14.1, so NO opam is required.
-# liblablgtk2-ocaml-dev is required at BUILD time: ProVerif 2.05's `./build`
-# hard-fails (`ocamlfind: Package 'lablgtk2' not found`) rather than skipping
-# the GUI target. It lives only in this throwaway builder stage — the GUI
-# binary is discarded; only the CLI `proverif` is copied to the runtime image,
-# which links no GTK (verified). tar needs --no-same-owner: the upstream
-# tarball carries the packager's numeric uid/gid and chown fails under the
-# container userns.
-# Re-validate the version/URL at https://bblanche.gitlabpages.inria.fr/proverif/
-# (brittle-pin tracking: #75).
-FROM docker.io/library/debian:bookworm-slim AS proverif-builder
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
-    ocaml \
-    ocaml-findlib \
-    ocamlbuild \
-    liblablgtk2-ocaml-dev \
-    make \
-    && rm -rf /var/lib/apt/lists/*
-
+# ProVerif (Bruno Blanchet, INRIA) is free software, under the GPL. It builds from
+# the official source with OCaml alone: `-nointeract` leaves out its graphical
+# simulator, which needs GTK. https://bblanche.gitlabpages.inria.fr/proverif/
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS proverif-builder
+RUN apk add --no-cache build-base ca-certificates curl ocaml
+# The checksum is also the one in the OPAM repository.
 ARG PROVERIF_VERSION="2.05"
-ARG PROVERIF_TARBALL="proverif${PROVERIF_VERSION}.tar.gz"
-ARG PROVERIF_URL="https://bblanche.gitlabpages.inria.fr/proverif/${PROVERIF_TARBALL}"
-
-# Deterministic export tree so the runtime COPY never hard-fails: the real
-# binary if download + ./build + smoke-test succeed, the documented stub
-# otherwise (same graceful-degradation convention as tamarin/metamath).
-# `./build` runs `ocamlbuild -use-ocamlfind`, skips the lablgtk GUI target
-# when lablgtk is absent, and leaves the CLI binary at ./proverif.
 RUN set -eux; \
-    mkdir -p /opt/proverif-export/bin; \
-    if curl -fsSL --retry 3 "${PROVERIF_URL}" -o /tmp/proverif.tar.gz \
-       && tar --no-same-owner -xzf /tmp/proverif.tar.gz -C /tmp \
-       && ( cd "/tmp/proverif${PROVERIF_VERSION}" \
-            && ./build \
-            && test -x ./proverif \
-            && ./proverif -help >/dev/null 2>&1 ) ; then \
-         install -m 0755 "/tmp/proverif${PROVERIF_VERSION}/proverif" \
-             /opt/proverif-export/bin/proverif; \
-    else \
-         echo "WARNING: proverif source download/build/smoke-test failed."; \
-         echo "Re-check https://bblanche.gitlabpages.inria.fr/proverif/ (see #75)."; \
-         echo "Creating stub binary as fallback (image ships, backend degraded)."; \
-         printf '#!/bin/sh\necho "proverif not available (source build failed at image build — see Containerfile.wave3 / #74)"\nexit 1\n' \
-             > /opt/proverif-export/bin/proverif; \
-         chmod +x /opt/proverif-export/bin/proverif; \
-    fi; \
-    chmod +x /opt/proverif-export/bin/proverif; \
-    rm -rf /tmp/proverif.tar.gz "/tmp/proverif${PROVERIF_VERSION}"; \
-    touch /opt/proverif-export/.keep
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+        "https://bblanche.gitlabpages.inria.fr/proverif/proverif${PROVERIF_VERSION}.tar.gz" -o /tmp/proverif.tar.gz; \
+    echo '4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  /tmp/proverif.tar.gz' | sha256sum -c -; \
+    tar --no-same-owner -xzf /tmp/proverif.tar.gz -C /tmp; \
+    cd "/tmp/proverif${PROVERIF_VERSION}"; \
+    ./build -nointeract native; \
+    ./proverif -help > /dev/null; \
+    install -D -m 0755 proverif /opt/proverif-export/bin/proverif
 
-FROM docker.io/library/debian:bookworm-slim AS proverif
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS proverif
 
 LABEL maintainer="Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"
 LABEL org.opencontainers.image.source="https://github.com/hyperpolymath/echidna"
@@ -277,19 +187,15 @@ LABEL org.opencontainers.image.licenses="MPL-2.0"
 LABEL org.opencontainers.image.version="2.3.0"
 LABEL org.opencontainers.image.vendor="hyperpolymath"
 
-# ProVerif at runtime is an OCaml-native binary linking only glibc/libm/
-# libpthread (all in bookworm-slim); it needs no OCaml runtime and no libgmp
-# (ProVerif uses no GMP — the prior "big-integer" comment was inaccurate).
-# libssl3/libgmp10 retained only for parity with the rest of this file.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# A native program that needs only libc and libm.
+RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
-    libssl3 \
-    libgmp10 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /app
 
-COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Solver integrity manifest: `echidna server` refuses to start without it.
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
@@ -303,7 +209,8 @@ COPY --from=proverif-builder /opt/proverif-export/bin/proverif /usr/local/bin/pr
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -311,16 +218,11 @@ EXPOSE 50051
 
 # Pin the solver binary installed above. The image is built from pinned
 # sources, so build time is the trusted point to record its hash; `echidna
-# server` fails the integrity gate for any unpinned binary. A missing binary
-# fails the build. The build-time stub (a short script that prints "not
-# available") is never pinned: it stays a placeholder, so the server refuses
-# proverif, and the stub-sentinel step in container-ci.yml reports it.
-RUN set -eu; bin="$(command -v proverif)"; \
-    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
-        echo "proverif is the build-time stub: left unpinned"; \
-    else \
-        /app/bin/echidna integrity pin --solver proverif; \
-    fi
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver proverif
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -331,53 +233,22 @@ CMD ["--help"]
 # #############################################################################
 # TARGET: scip — constraint integer programming solver (prebuilt .deb)
 # #############################################################################
-FROM docker.io/library/debian:bookworm-slim AS scip-installer
-
-# curl/ca-certificates for the download; libpcre2-posix3 is the one shared lib
-# the bundle does NOT carry (everything else is in its own lib64/) — needed so
-# the in-stage `scip --version` smoke-test below can actually run.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
-    libpcre2-posix3 \
-    && rm -rf /var/lib/apt/lists/*
-
-# SCIP Optimization Suite — official prebuilt *portable* bundle from the
-# scipopt/scip GitHub releases (Apache-2.0 since SCIP 8.0; anonymous; fully
-# self-contained: bundles its own lib64/ with RPATH=$ORIGIN/../lib64, so only
-# libc/libm/libpcre2 come from the base image).
-#
-# This REPLACES the old scipopt.org `.deb`. As of 2026-05 scipopt.org returns
-# a hard HTTP 403 for anonymous fetches of /download/release/ (even with a
-# browser UA + referer), which silently degraded scip to a stub. The GitHub
-# release tarball is the reliable, license-clean source. The glibc2_34 variant
-# is correct here: Debian bookworm ships glibc 2.36 (>= 2.34). Re-validate the
-# version at https://github.com/scipopt/scip/releases — brittle-pin tracking: #75.
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS scip-installer
+RUN apk add --no-cache ca-certificates curl pcre2
+# The official bundle (Apache-2.0) with its own libraries in lib64; it takes only
+# libc, libm and libpcre2 from the system.
+# https://github.com/scipopt/scip/releases
 ARG SCIP_VERSION="10.0.2"
-ARG SCIP_TARBALL="scipoptsuite-${SCIP_VERSION}-glibc2_34-amd64.tgz"
-ARG SCIP_URL="https://github.com/scipopt/scip/releases/download/v${SCIP_VERSION}/${SCIP_TARBALL}"
-
-# Deterministic export tree so the runtime COPY never hard-fails: the real
-# self-contained bundle if download + smoke-test succeed, a stub otherwise.
 RUN set -eux; \
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+        "https://github.com/scipopt/scip/releases/download/v${SCIP_VERSION}/scipoptsuite-${SCIP_VERSION}-glibc2_34-amd64.tgz" -o /tmp/scip.tgz; \
+    echo 'a0d747f7ab95f9d5c538542992cd31a0604d29136bbd2b97b448f42707a6c47b  /tmp/scip.tgz' | sha256sum -c -; \
+    tar -xzf /tmp/scip.tgz -C /opt; \
+    "/opt/scipoptsuite-${SCIP_VERSION}/bin/scip" --version; \
     mkdir -p /opt/scip-export; \
-    if curl -fsSL --retry 3 "${SCIP_URL}" -o /tmp/scip.tgz \
-       && tar -xzf /tmp/scip.tgz -C /opt \
-       && "/opt/scipoptsuite-${SCIP_VERSION}/bin/scip" --version; then \
-         cp -a "/opt/scipoptsuite-${SCIP_VERSION}" /opt/scip-export/scipoptsuite; \
-    else \
-         echo "WARNING: SCIP portable bundle download/smoke-test failed."; \
-         echo "Re-check https://github.com/scipopt/scip/releases (see #75)."; \
-         echo "Creating stub binary as fallback."; \
-         mkdir -p /opt/scip-export/scipoptsuite/bin; \
-         printf '#!/bin/sh\necho "scip not available (bundle install failed at image build time)"\nexit 1\n' \
-             > /opt/scip-export/scipoptsuite/bin/scip; \
-         chmod +x /opt/scip-export/scipoptsuite/bin/scip; \
-    fi; \
-    rm -f /tmp/scip.tgz; \
-    touch /opt/scip-export/.keep
+    cp -a "/opt/scipoptsuite-${SCIP_VERSION}" /opt/scip-export/scipoptsuite
 
-FROM docker.io/library/debian:bookworm-slim AS scip
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS scip
 
 LABEL maintainer="Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"
 LABEL org.opencontainers.image.source="https://github.com/hyperpolymath/echidna"
@@ -389,14 +260,15 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # The portable SCIP bundle carries its own lib64/ (libgmp, libtbb, libopenblas,
 # libgfortran, libstdc++, libmetis, libgomp, …). Only libc/libm (base image) and
 # libpcre2 are resolved from the system.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
-    libpcre2-posix3 \
-    && rm -rf /var/lib/apt/lists/*
+    pcre2 \
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /app
 
-COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Solver integrity manifest: `echidna server` refuses to start without it.
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
@@ -406,20 +278,20 @@ ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 # running echidna binary matches this pin.
 RUN /app/bin/echidna integrity pin --solver echidna
 
-# Copy the deterministic export tree (always exists: the real self-contained
-# bundle if the GitHub download succeeded, a one-file stub otherwise). A
-# directory COPY never hard-fails. The binary's RPATH is $ORIGIN/../lib64 and
+# The binary's RPATH is $ORIGIN/../lib64 and
 # the loader resolves $ORIGIN via the realpath of the exe, so the
 # /usr/local/bin/scip symlink correctly finds /opt/scipoptsuite/lib64/*.
 COPY --from=scip-installer /opt/scip-export/scipoptsuite /opt/scipoptsuite
 RUN set -eux; \
+    mkdir -p /usr/local/bin; \
     ln -sf /opt/scipoptsuite/bin/scip /usr/local/bin/scip; \
     [ -x /opt/scipoptsuite/bin/soplex ] && ln -sf /opt/scipoptsuite/bin/soplex /usr/local/bin/soplex || true
 
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs && ldconfig
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs && ldconfig
 
 EXPOSE 8000
 EXPOSE 8081
@@ -427,16 +299,11 @@ EXPOSE 50051
 
 # Pin the solver binary installed above. The image is built from pinned
 # sources, so build time is the trusted point to record its hash; `echidna
-# server` fails the integrity gate for any unpinned binary. A missing binary
-# fails the build. The build-time stub (a short script that prints "not
-# available") is never pinned: it stays a placeholder, so the server refuses
-# scip, and the stub-sentinel step in container-ci.yml reports it.
-RUN set -eu; bin="$(command -v scip)"; \
-    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
-        echo "scip is the build-time stub: left unpinned"; \
-    else \
-        /app/bin/echidna integrity pin --solver scip; \
-    fi
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver scip
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -447,53 +314,23 @@ CMD ["--help"]
 # #############################################################################
 # TARGET: or-tools — combinatorial optimisation (prebuilt C++ tarball, via FFI)
 # #############################################################################
-FROM docker.io/library/debian:bookworm-slim AS ortools-installer
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
-    tar \
-    gzip \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /opt/or-tools
-
-# Download the prebuilt C++ release tarball for Debian 12 (bookworm) / amd64.
-# The tarball ships include headers, shared libraries, and CMake config files.
-# Check https://github.com/google/or-tools/releases for the latest version.
-# NOTE: upstream release assets ALWAYS carry the build number, e.g.
-#   or-tools_amd64_debian-12_cpp_v9.15.6755.tar.gz   (NOT ..._v9.15.tar.gz)
-# so ORTOOLS_BUILD must track the exact build for the tag (verified via the
-# GitHub releases API for tag v9.15). Bump both together on any version change.
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS ortools-installer
+RUN apk add --no-cache ca-certificates curl
+# The official build for Debian 12. It brings its own abseil, protobuf and re2 and
+# needs only libc, libm, libgcc and libstdc++. The name has the build number.
+# https://github.com/google/or-tools/releases
 ARG ORTOOLS_VERSION="9.15"
 ARG ORTOOLS_BUILD="6755"
-ARG ORTOOLS_ARCHIVE="or-tools_amd64_debian-12_cpp_v${ORTOOLS_VERSION}.${ORTOOLS_BUILD}.tar.gz"
-ARG ORTOOLS_URL="https://github.com/google/or-tools/releases/download/v${ORTOOLS_VERSION}/${ORTOOLS_ARCHIVE}"
-
 RUN set -eux; \
-    curl -fsSL --retry 3 "${ORTOOLS_URL}" -o /tmp/or-tools.tar.gz \
-    && tar -xzf /tmp/or-tools.tar.gz -C /opt/or-tools --strip-components=1 \
-    && rm /tmp/or-tools.tar.gz \
-    && ls /opt/or-tools/lib/ \
-    || { \
-        echo "WARNING: OR-Tools prebuilt tarball download failed."; \
-        echo "Verify the version and URL at https://github.com/google/or-tools/releases"; \
-        mkdir -p /opt/or-tools/lib; \
-    }
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+        "https://github.com/google/or-tools/releases/download/v${ORTOOLS_VERSION}/or-tools_amd64_debian-12_cpp_v${ORTOOLS_VERSION}.${ORTOOLS_BUILD}.tar.gz" -o /tmp/or-tools.tar.gz; \
+    echo 'b2c9870c8778eeb26c98742402da17da039c058fca7eca87be5c90832b04153c  /tmp/or-tools.tar.gz' | sha256sum -c -; \
+    mkdir -p /opt/or-tools /opt/or-tools-export; \
+    tar -xzf /tmp/or-tools.tar.gz -C /opt/or-tools --strip-components=1; \
+    test -e /opt/or-tools/lib/libortools.so; \
+    cp -a /opt/or-tools/lib /opt/or-tools/include /opt/or-tools-export/
 
-# Assemble a deterministic export tree (real libs/headers if the tarball
-# downloaded, empty-but-present otherwise). The old step left
-# /usr/local/include/ortools absent on a failed download, hard-failing the
-# runtime COPY and breaking the whole image. Same tamarin/scip pattern.
-RUN set -eux; \
-    mkdir -p /opt/or-tools-export/lib /opt/or-tools-export/include/ortools; \
-    cp -a /opt/or-tools/lib/.     /opt/or-tools-export/lib/             2>/dev/null || true; \
-    cp -a /opt/or-tools/include/. /opt/or-tools-export/include/         2>/dev/null || true; \
-    touch /opt/or-tools-export/lib/.keep /opt/or-tools-export/include/ortools/.keep; \
-    cp -a /opt/or-tools-export/lib/. /usr/local/lib/ 2>/dev/null || true; \
-    ldconfig || true
-
-FROM docker.io/library/debian:bookworm-slim AS or-tools
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS or-tools
 
 LABEL maintainer="Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"
 LABEL org.opencontainers.image.source="https://github.com/hyperpolymath/echidna"
@@ -502,22 +339,15 @@ LABEL org.opencontainers.image.licenses="MPL-2.0"
 LABEL org.opencontainers.image.version="2.3.0"
 LABEL org.opencontainers.image.vendor="hyperpolymath"
 
-# OR-Tools runtime deps. The OR-Tools prebuilt tarball bundles its own
-# abseil/protobuf/re2 shared libs (the installer copies them to /usr/local/lib
-# + ldconfig), so we do NOT install system libabsl/libprotobuf/libre2 — and
-# the old `libabsl20230125t64`/`libprotobuf32t64`/`libre2-10t64` names are
-# Ubuntu-24.04 / time_t-64 packages that DO NOT EXIST on debian bookworm
-# (that apt line could only ever fail). Keep only the genuinely-needed bits.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
-    libssl3 \
-    libgmp10 \
-    zlib1g \
-    && rm -rf /var/lib/apt/lists/*
+    libstdc++ \
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /app
 
-COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Solver integrity manifest: `echidna server` refuses to start without it.
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
@@ -527,17 +357,15 @@ ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 # running echidna binary matches this pin.
 RUN /app/bin/echidna integrity pin --solver echidna
 
-# Copy OR-Tools libs/headers from the deterministic export tree (always
-# present — real content if the tarball downloaded, just .keep otherwise;
-# directory COPY never hard-fails on an empty glob).
 COPY --from=ortools-installer /opt/or-tools-export/lib/ /usr/local/lib/
 COPY --from=ortools-installer /opt/or-tools-export/include/ortools/ /usr/local/include/ortools/
 
 ENV PATH="/app/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/lib"
-ENV LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH}"
+ENV LD_LIBRARY_PATH="/usr/local/lib"
 
-RUN mkdir -p /app/proofs /app/config /app/logs && ldconfig
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs && ldconfig
 
 EXPOSE 8000
 EXPOSE 8081
@@ -546,6 +374,8 @@ EXPOSE 50051
 # No solver pin: this image ships the OR-Tools libraries but no
 # `ortools_solve` binary, so it is not pinned and the server refuses
 # this prover. Only echidna itself is pinned, above.
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -556,50 +386,41 @@ CMD ["--help"]
 # #############################################################################
 # TARGET: hol4 — higher-order logic theorem prover (Poly/ML built from source)
 # #############################################################################
-FROM docker.io/library/debian:bookworm-slim AS polyml-builder
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS polyml-builder
 
-# BuildKit cache hint: Poly/ML sources change rarely — cache this layer hard.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    curl \
+RUN apk add --no-cache \
+    build-base \
     ca-certificates \
-    git \
-    libgmp-dev \
+    curl \
+    gmp-dev \
     libffi-dev \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /build/polyml
 
-# Download and build Poly/ML from source.
-# Poly/ML 5.9.1 works with HOL4. Poly/ML does NOT publish a release *asset*
-# named polyml-<v>.tar.gz (the old releases/download URL 404'd) — use GitHub's
-# auto-generated source tarball for the tag (always present), with the
-# releases/download form as a fallback for any version that does ship one.
-# The archive tarball extracts to polyml-<version>/ → --strip-components=1.
+# Poly/ML publishes tags, not release files. https://github.com/polyml/polyml/tags
 ARG POLYML_VERSION="5.9.2"
 RUN set -eux; \
-    curl -fsSL --retry 3 \
-      "https://github.com/polyml/polyml/archive/refs/tags/v${POLYML_VERSION}.tar.gz" \
-      -o /tmp/polyml.tar.gz \
-    || curl -fsSL --retry 3 \
-      "https://github.com/polyml/polyml/releases/download/v${POLYML_VERSION}/polyml-${POLYML_VERSION}.tar.gz" \
-      -o /tmp/polyml.tar.gz; \
-    tar -xzf /tmp/polyml.tar.gz -C /build/polyml --strip-components=1; \
-    rm /tmp/polyml.tar.gz
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+        "https://github.com/polyml/polyml/archive/refs/tags/v${POLYML_VERSION}.tar.gz" -o /tmp/polyml.tar.gz; \
+    echo '5cf5f77767568c25cf880acc2d0a32ee3d399e935475ab1626e8192fc3b07390  /tmp/polyml.tar.gz' | sha256sum -c -; \
+    tar -xzf /tmp/polyml.tar.gz -C /build/polyml --strip-components=1
 
 RUN ./configure --prefix=/opt/polyml \
     && make -j"$(nproc)" \
     && make install \
     && /opt/polyml/bin/poly --version
 
-FROM docker.io/library/debian:bookworm-slim AS hol4-builder
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS hol4-builder
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    git \
+RUN apk add --no-cache \
+    build-base \
     ca-certificates \
-    libgmp10 \
-    && rm -rf /var/lib/apt/lists/*
+    git \
+    gmp \
+    libffi \
+    libstdc++ \
+    && rm -f /var/cache/ldconfig/aux-cache
 
 COPY --from=polyml-builder /opt/polyml /opt/polyml
 
@@ -612,14 +433,12 @@ ENV PATH="/opt/polyml/bin:${PATH}"
 # — "not found" at runtime. Build in-place at /opt/HOL4 so the baked paths
 # are correct in the runtime image (which also uses HOLDIR=/opt/HOL4).
 #
-# Use a pinned release tag for reproducibility. NOTE: the "kananaskis" series
-# ended at kananaskis-14; HOL4's release line was renamed to "trindemossen"
-# (trindemossen-1, trindemossen-2 = latest stable). "kananaskis-15" never
-# existed and made this clone fail rc=128.
-# Check https://github.com/HOL-Theorem-Prover/HOL/releases for latest (#75).
+# A moved tag stops the build. https://github.com/HOL-Theorem-Prover/HOL/releases
 ARG HOL4_VERSION="trindemossen-2"
+ARG HOL4_COMMIT="bdc6917eeafd45f1067c08b6061c2243c1b1edb0"
 RUN git clone --depth 1 --branch "${HOL4_VERSION}" \
-      https://github.com/HOL-Theorem-Prover/HOL.git /opt/HOL4
+      https://github.com/HOL-Theorem-Prover/HOL.git /opt/HOL4 \
+    && test "$(git -C /opt/HOL4 rev-parse HEAD)" = "${HOL4_COMMIT}"
 
 WORKDIR /opt/HOL4
 
@@ -629,7 +448,7 @@ RUN poly < tools/smart-configure.sml \
 
 RUN test -f /opt/HOL4/bin/hol && echo "HOL4 build succeeded"
 
-FROM docker.io/library/debian:bookworm-slim AS hol4
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS hol4
 
 LABEL maintainer="Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"
 LABEL org.opencontainers.image.source="https://github.com/hyperpolymath/echidna"
@@ -638,16 +457,17 @@ LABEL org.opencontainers.image.licenses="MPL-2.0"
 LABEL org.opencontainers.image.version="2.3.0"
 LABEL org.opencontainers.image.vendor="hyperpolymath"
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
-    libssl3 \
-    libgmp10 \
-    libffi8 \
-    && rm -rf /var/lib/apt/lists/*
+    gmp \
+    libffi \
+    libstdc++ \
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /app
 
-COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Solver integrity manifest: `echidna server` refuses to start without it.
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
@@ -668,7 +488,8 @@ ENV PATH="/app/bin:/opt/polyml/bin:/opt/HOL4/bin:${PATH}"
 ENV HOLDIR="/opt/HOL4"
 ENV ECHIDNA_PROVER_PATH="/opt/HOL4/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -681,6 +502,8 @@ EXPOSE 50051
 # that is not found fails the build.
 RUN /app/bin/echidna integrity pin --solver hol4
 
+USER nonroot
+
 HEALTHCHECK --interval=30s --timeout=15s --start-period=120s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
 
@@ -690,17 +513,21 @@ CMD ["--help"]
 # #############################################################################
 # TARGET: acl2 — applicative Common Lisp logic prover (SBCL from source)
 # #############################################################################
-FROM docker.io/library/debian:bookworm-slim AS acl2-builder
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS acl2-builder
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    sbcl \
-    curl \
-    ca-certificates \
-    git \
-    build-essential \
-    make \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache bash build-base ca-certificates curl git perl
+
+# Wolfi has no SBCL, so this is the build of the SBCL project.
+# https://www.sbcl.org/platform-table.html
+ARG SBCL_VERSION="2.5.10"
+RUN set -eux; \
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+        "https://downloads.sourceforge.net/project/sbcl/sbcl/${SBCL_VERSION}/sbcl-${SBCL_VERSION}-x86-64-linux-binary.tar.bz2" -o /tmp/sbcl.tar.bz2; \
+    echo '1f7b0b7226bfcebc4027333b0ad170f36486b589e2c492edaa78ab7f7a6cbd88  /tmp/sbcl.tar.bz2' | sha256sum -c -; \
+    tar -xjf /tmp/sbcl.tar.bz2 -C /tmp; \
+    cd "/tmp/sbcl-${SBCL_VERSION}-x86-64-linux"; \
+    INSTALL_ROOT=/usr sh install.sh; \
+    sbcl --version
 
 # Clone ACL2 directly at its FINAL runtime path. ACL2 is NOT relocatable:
 # `make LISP=sbcl` writes a saved_acl2 wrapper that bakes the absolute path
@@ -728,10 +555,10 @@ RUN make LISP=sbcl -j"$(nproc)" \
     && echo "ACL2 build succeeded"
 
 # Create the acl2 wrapper script (mirrors the standard install convention)
-RUN printf '#!/bin/sh\nexec /opt/acl2/saved_acl2 "$@"\n' > /usr/local/bin/acl2 \
+RUN mkdir -p /usr/local/bin && printf '#!/bin/sh\nexec /opt/acl2/saved_acl2 "$@"\n' > /usr/local/bin/acl2 \
     && chmod +x /usr/local/bin/acl2
 
-FROM docker.io/library/debian:bookworm-slim AS acl2
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS acl2
 
 LABEL maintainer="Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"
 LABEL org.opencontainers.image.source="https://github.com/hyperpolymath/echidna"
@@ -740,16 +567,15 @@ LABEL org.opencontainers.image.licenses="MPL-2.0"
 LABEL org.opencontainers.image.version="2.3.0"
 LABEL org.opencontainers.image.vendor="hyperpolymath"
 
-# ACL2 at runtime runs a saved SBCL core image; only SBCL's C runtime is needed.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
-    libssl3 \
-    sbcl \
-    && rm -rf /var/lib/apt/lists/*
+    zstd \
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /app
 
-COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Solver integrity manifest: `echidna server` refuses to start without it.
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
@@ -763,16 +589,19 @@ RUN /app/bin/echidna integrity pin --solver echidna
 # Built in-place at /opt/acl2 → the saved_acl2 wrapper's baked core path and
 # the core's baked source/books root stay valid at runtime.
 COPY --from=acl2-builder /opt/acl2 /opt/acl2
+COPY --from=acl2-builder /usr/bin/sbcl /usr/bin/sbcl
+COPY --from=acl2-builder /usr/lib/sbcl /usr/lib/sbcl
 
 # Install the acl2 wrapper script
-RUN printf '#!/bin/sh\nexec /opt/acl2/saved_acl2 "$@"\n' > /usr/local/bin/acl2 \
+RUN mkdir -p /usr/local/bin && printf '#!/bin/sh\nexec /opt/acl2/saved_acl2 "$@"\n' > /usr/local/bin/acl2 \
     && chmod +x /usr/local/bin/acl2
 
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ACL2_SYSTEM_BOOKS="/opt/acl2/books"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -787,6 +616,8 @@ EXPOSE 50051
 # the build.
 RUN /app/bin/echidna integrity pin --solver acl2
 
+USER nonroot
+
 HEALTHCHECK --interval=30s --timeout=15s --start-period=30s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
 
@@ -794,49 +625,32 @@ ENTRYPOINT ["/app/bin/echidna"]
 CMD ["--help"]
 
 # #############################################################################
-# TARGET: twelf — LF meta-logical framework (SML/NJ from source)
+# TARGET: twelf — LF meta-logical framework (built with MLton)
 # #############################################################################
-FROM docker.io/library/debian:bookworm-slim AS twelf-builder
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS twelf-builder
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
-    git \
-    build-essential \
-    make \
-    smlnj \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache build-base ca-certificates curl git gmp-dev
 
-# Clone+build Twelf directly at its FINAL runtime path. SML/NJ heap images
-# are NOT relocatable: `make smlnj` bakes the absolute build directory into
-# bin/twelf-server's `sml @SMLload=...` and into bin/.heap/twelf-server.
-# Building at /build/twelf then COPYing to /opt/twelf produced a twelf-server
-# whose heap path /build/twelf/bin/.heap/twelf-server dangled at runtime
-# ("unable to open heap image"). Build in-place at /opt/twelf so the baked
-# paths are correct in the runtime image (which also uses TWELFDIR=/opt/twelf).
-WORKDIR /opt
+# MLton makes one native program of Twelf, so the image needs no SML system.
+# https://github.com/MLton/mlton/releases
+ARG MLTON_VERSION="20241230"
+RUN set -eux; \
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+        "https://github.com/MLton/mlton/releases/download/on-${MLTON_VERSION}-release/mlton-${MLTON_VERSION}-1.amd64-linux.ubuntu-24.04_static.tgz" -o /tmp/mlton.tgz; \
+    echo '7617277f2d0caba880df572f6ab7f11df3110439c2a4dab9dd1ba2e1e7cd4ce6  /tmp/mlton.tgz' | sha256sum -c -; \
+    mkdir -p /opt/mlton; \
+    tar -xzf /tmp/mlton.tgz -C /opt/mlton --strip-components=1
 
-# Clone the Twelf source from the official repository.
-# The canonical upstream is hosted at https://github.com/standardml/twelf.
-# Twelf does not use versioned tags; we pin to the tip of the main branch and
-# note the commit in the label below.  For strict reproducibility, replace
-# `--depth 1` with `--branch <commit-sha>`.
-RUN git clone --depth 1 \
-      https://github.com/standardml/twelf.git /opt/twelf
+# Twelf has no release tags. https://github.com/standardml/twelf
+ARG TWELF_COMMIT="4224d07cf7a32f69321fd0878043e84539163ee0"
+RUN git init -q /opt/twelf \
+    && cd /opt/twelf \
+    && git fetch -q --depth 1 https://github.com/standardml/twelf.git "${TWELF_COMMIT}" \
+    && git checkout -q FETCH_HEAD \
+    && PATH="/opt/mlton/bin:${PATH}" make mlton \
+    && test -x bin/twelf-server
 
-WORKDIR /opt/twelf
-
-# Build Twelf using SML/NJ's ml-build.
-# The Makefile target `smlnj` compiles a heap image; `twelf-server` is a
-# shell wrapper that invokes `sml @SMLload=...`.
-RUN make smlnj \
-    && test -f bin/twelf-server \
-    && echo "Twelf build succeeded"
-
-# Verify twelf-server starts in batch mode
-RUN echo "val () = OS.Process.exit OS.Process.success;" | bin/twelf-server || true
-
-FROM docker.io/library/debian:bookworm-slim AS twelf
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS twelf
 
 LABEL maintainer="Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"
 LABEL org.opencontainers.image.source="https://github.com/hyperpolymath/echidna"
@@ -845,16 +659,15 @@ LABEL org.opencontainers.image.licenses="MPL-2.0"
 LABEL org.opencontainers.image.version="2.3.0"
 LABEL org.opencontainers.image.vendor="hyperpolymath"
 
-# SML/NJ runtime is needed to run the Twelf heap image.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
-    libssl3 \
-    smlnj \
-    && rm -rf /var/lib/apt/lists/*
+    gmp \
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /app
 
-COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Solver integrity manifest: `echidna server` refuses to start without it.
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
@@ -864,20 +677,13 @@ ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 # running echidna binary matches this pin.
 RUN /app/bin/echidna integrity pin --solver echidna
 
-# Copy the Twelf installation (src tree + compiled heap + wrapper scripts)
-# Built in-place at /opt/twelf → the baked absolute heap path in
-# bin/twelf-server / bin/.heap/twelf-server stays valid at runtime.
-COPY --from=twelf-builder /opt/twelf /opt/twelf
-
-# The twelf-server wrapper script references $TWELFDIR; make it a proper
-# system binary by symlinking.
-RUN ln -s /opt/twelf/bin/twelf-server /usr/local/bin/twelf-server
+COPY --from=twelf-builder /opt/twelf/bin/twelf-server /usr/local/bin/twelf-server
 
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
-ENV TWELFDIR="/opt/twelf"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -888,6 +694,8 @@ EXPOSE 50051
 # server` fails the integrity gate for any unpinned binary. A named solver
 # that is not found fails the build.
 RUN /app/bin/echidna integrity pin --solver twelf
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -902,80 +710,43 @@ CMD ["--help"]
 # metamath-exe — the upstream Metamath CLI verifier. The ECHIDNA Metamath
 # backend (src/rust/provers/metamath.rs) shells out to `metamath` and drives
 # `read "<file>" / verify proof * / exit` over stdin, so a REAL binary must be
-# on PATH at runtime. The previous stage installed NO metamath binary (the
-# "pure-Rust" comment was wrong) → "metamath: not found" at runtime.
-# metamath-exe is a tiny pure-C program (libc only); the GitHub source tarball
-# is the reliable anonymous source. NOTE: metamath-exe publishes NO GitHub
-# Releases — only git tags; do not query releases/latest.
-# Re-validate the tag at https://github.com/metamath/metamath-exe/tags (#75).
-FROM docker.io/library/debian:bookworm-slim AS metamath-builder
-
-# libc6-dev is REQUIRED: the standalone `gcc` package on bookworm-slim does
-# NOT pull in the libc development headers, so `gcc m*.c` failed with
-# `fatal error: string.h: No such file or directory` and fell to the stub.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
-    gcc \
-    libc6-dev \
-    make \
-    && rm -rf /var/lib/apt/lists/*
-
+# on PATH at runtime. It is a small C program that needs only libc. It publishes
+# tags, not releases. https://github.com/metamath/metamath-exe/tags
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS metamath-builder
+RUN apk add --no-cache build-base ca-certificates curl
 ARG MM_VERSION="0.198"
-ARG MM_TARBALL="v${MM_VERSION}.tar.gz"
-ARG MM_URL="https://github.com/metamath/metamath-exe/archive/refs/tags/${MM_TARBALL}"
-
-# Deterministic export tree so the runtime COPY never hard-fails: the real
-# binary if download + build + smoke-test succeed, a stub otherwise. The
-# GitHub tarball ships no generated ./configure; the README-documented
-# `gcc m*.c -o metamath` path is dependency-free and authoritative.
 RUN set -eux; \
-    mkdir -p /opt/mm-export/bin; \
-    if curl -fsSL --retry 3 "${MM_URL}" -o /tmp/mm.tgz \
-       && tar -xzf /tmp/mm.tgz -C /tmp \
-       && ( cd "/tmp/metamath-exe-${MM_VERSION}" \
-            && gcc m*.c -o metamath -O2 \
-            && printf 'exit\n' | ./metamath ) ; then \
-         cp "/tmp/metamath-exe-${MM_VERSION}/metamath" /opt/mm-export/bin/metamath; \
-    else \
-         echo "WARNING: metamath-exe download/build/smoke-test failed."; \
-         echo "Re-check https://github.com/metamath/metamath-exe/tags."; \
-         echo "Creating stub binary as fallback."; \
-         printf '#!/bin/sh\necho "metamath not available (build failed at image build time)"\nexit 1\n' \
-             > /opt/mm-export/bin/metamath; \
-         chmod +x /opt/mm-export/bin/metamath; \
-    fi; \
-    chmod +x /opt/mm-export/bin/metamath; \
-    rm -rf /tmp/mm.tgz "/tmp/metamath-exe-${MM_VERSION}"; \
-    touch /opt/mm-export/.keep
+    curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+        "https://github.com/metamath/metamath-exe/archive/refs/tags/v${MM_VERSION}.tar.gz" -o /tmp/mm.tgz; \
+    echo '7029880b754ee7e7e97b4c1b5e79910222c4f258d353e9b739dc413a4f35551f  /tmp/mm.tgz' | sha256sum -c -; \
+    tar -xzf /tmp/mm.tgz -C /tmp; \
+    cd "/tmp/metamath-exe-${MM_VERSION}"; \
+    gcc m*.c -o metamath -O2; \
+    printf 'exit\n' | ./metamath; \
+    install -D -m 0755 metamath /opt/mm-export/bin/metamath
 
-FROM docker.io/library/debian:bookworm-slim AS mm-db-fetcher
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS mm-db-fetcher
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
+RUN apk add --no-cache \
     ca-certificates \
+    curl \
     git \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /opt/metamath-db
 
-# Clone the metamath-set-mm repository (set.mm + iset.mm + others).
-RUN git clone --depth 1 \
-      https://github.com/metamath/set.mm.git /opt/metamath-db/set.mm-repo \
-    && cp /opt/metamath-db/set.mm-repo/set.mm /opt/metamath-db/set.mm \
-    && cp /opt/metamath-db/set.mm-repo/iset.mm /opt/metamath-db/iset.mm \
-    || { \
-        echo "WARNING: set.mm clone failed; databases will not be bundled."; \
-        echo "ECHIDNA can still verify .mm files supplied at runtime."; \
-        mkdir -p /opt/metamath-db; \
-    }
+# set.mm and iset.mm. https://github.com/metamath/set.mm
+ARG SETMM_COMMIT="6241819f34d2089c104734185c45139c45956fa9"
+RUN set -eux; for db in set.mm iset.mm; do \
+        curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 20 --max-time 300 --retry 3 \
+            "https://raw.githubusercontent.com/metamath/set.mm/${SETMM_COMMIT}/${db}" -o "${db}"; \
+    done; \
+    printf '%s\n' \
+        '64629d385b79eec75efba7e7b7461e2c35b9dfdbd545cc3d0d85affc78961bbc  set.mm' \
+        '6379b09d4af9284e523f1f0f5f09ad94f5d2078a8d4a7633d2f057e31079ce5e  iset.mm' \
+        | sha256sum -c -
 
-RUN curl -fsSL --retry 3 \
-      "https://raw.githubusercontent.com/metamath/ql.mm/master/ql.mm" \
-      -o /opt/metamath-db/ql.mm \
-    || echo "ql.mm fetch skipped"
-
-FROM docker.io/library/debian:bookworm-slim AS metamath
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS metamath
 
 LABEL maintainer="Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"
 LABEL org.opencontainers.image.source="https://github.com/hyperpolymath/echidna"
@@ -987,15 +758,14 @@ LABEL org.opencontainers.image.vendor="hyperpolymath"
 # The Metamath backend shells out to the metamath-exe CLI (installed to
 # /usr/local/bin below). metamath-exe is pure C / libc-only, so runtime
 # deps here are only those needed by the ECHIDNA Rust binary itself.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
-    libssl3 \
-    libgmp10 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /app
 
-COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Solver integrity manifest: `echidna server` refuses to start without it.
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
@@ -1006,20 +776,19 @@ ENV ECHIDNA_SOLVER_MANIFEST=/app/config/solver-manifest.toml
 RUN /app/bin/echidna integrity pin --solver echidna
 
 # The metamath-exe CLI verifier. The Rust backend execs bare `metamath`
-# (provers/mod.rs default_executable), resolved via PATH; /usr/local/bin is
-# on the default Debian PATH. The export tree always contains a file (real
-# binary or stub) so this single-file COPY never hard-fails.
+# (provers/mod.rs default_executable), resolved via PATH.
 COPY --from=metamath-builder /opt/mm-export/bin/metamath /usr/local/bin/metamath
 
 # Bundle the canonical Metamath databases at a well-known path.
 # ECHIDNA reads ECHIDNA_METAMATH_DB_DIR at startup to pre-index databases.
 COPY --from=mm-db-fetcher /opt/metamath-db /app/metamath-db
 
-ENV PATH="/app/bin:${PATH}"
+ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_METAMATH_DB_DIR="/app/metamath-db"
 ENV ECHIDNA_PROVER_PATH="/app/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -1027,16 +796,11 @@ EXPOSE 50051
 
 # Pin the solver binary installed above. The image is built from pinned
 # sources, so build time is the trusted point to record its hash; `echidna
-# server` fails the integrity gate for any unpinned binary. A missing binary
-# fails the build. The build-time stub (a short script that prints "not
-# available") is never pinned: it stays a placeholder, so the server refuses
-# metamath, and the stub-sentinel step in container-ci.yml reports it.
-RUN set -eu; bin="$(command -v metamath)"; \
-    if [ "$(wc -c < "$bin")" -lt 512 ] && grep -q 'not available' "$bin"; then \
-        echo "metamath is the build-time stub: left unpinned"; \
-    else \
-        /app/bin/echidna integrity pin --solver metamath; \
-    fi
+# server` fails the integrity gate for any unpinned binary. A named solver
+# that is not found fails the build.
+RUN /app/bin/echidna integrity pin --solver metamath
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]
@@ -1063,13 +827,13 @@ CMD ["--help"]
 #          -f .containerization/Containerfile.wave3 --target imandra -t echidna:imandra .
 #   5. Remove the stub block, un-comment the REAL INSTALL block below.
 # #############################################################################
-FROM docker.io/library/debian:bookworm-slim AS imandra-installer
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS imandra-installer
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    ca-certificates \
+RUN apk add --no-cache \
     bash \
-    && rm -rf /var/lib/apt/lists/*
+    ca-certificates \
+    curl \
+    && rm -f /var/cache/ldconfig/aux-cache
 
 # ── GATE: emit stub and document the real install path ────────────────────────
 RUN mkdir -p /usr/local/bin && \
@@ -1086,7 +850,7 @@ RUN mkdir -p /usr/local/bin && \
 #       "https://storage.googleapis.com/imandra-do/install.sh" | bash && \
 #     imandra --version
 
-FROM docker.io/library/debian:bookworm-slim AS imandra
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:9c2092b053779e14c82fb50f77b37bcc38b7d2c83972352d5813280f9d035b03 AS imandra
 
 LABEL maintainer="Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>"
 LABEL org.opencontainers.image.source="https://github.com/hyperpolymath/echidna"
@@ -1095,14 +859,14 @@ LABEL org.opencontainers.image.licenses="MPL-2.0"
 LABEL org.opencontainers.image.version="2.3.0"
 LABEL org.opencontainers.image.vendor="hyperpolymath"
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apk add --no-cache \
+    bubblewrap \
     ca-certificates \
-    libssl3 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -f /var/cache/ldconfig/aux-cache
 
 WORKDIR /app
 
-COPY --from=rust-builder /build/target/release/echidna /app/bin/echidna
+COPY --from=rust-builder /out/echidna /app/bin/echidna
 # Solver integrity manifest: `echidna server` refuses to start without it.
 # Pin installed binaries with `echidna integrity pin` (docs/ENV-VARS.adoc).
 COPY config/solver-manifest.toml /app/config/solver-manifest.toml
@@ -1116,7 +880,8 @@ COPY --from=imandra-installer /usr/local/bin/imandra /usr/local/bin/imandra
 ENV PATH="/app/bin:/usr/local/bin:${PATH}"
 ENV ECHIDNA_PROVER_PATH="/usr/local/bin"
 
-RUN mkdir -p /app/proofs /app/config /app/logs
+RUN mkdir -p /app/proofs /app/config /app/logs \
+    && chown nonroot:nonroot /app/proofs /app/logs
 
 EXPOSE 8000
 EXPOSE 8081
@@ -1125,6 +890,8 @@ EXPOSE 50051
 # No solver pin: this image ships only the Imandra licence stub, so it
 # is not pinned and the server refuses this prover. Only echidna itself
 # is pinned, above.
+
+USER nonroot
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
     CMD ["/app/bin/echidna", "--version"]

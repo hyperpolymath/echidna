@@ -696,8 +696,8 @@ impl ProverBackend for FramaCBackend {
         };
 
         // Write ACSL-annotated C source to a temporary file
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for Frama-C")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for Frama-C")?;
         let tmp_file = tmp_dir.path().join("program.c");
         tokio::fs::write(&tmp_file, &acsl_source)
             .await

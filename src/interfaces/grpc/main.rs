@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // ECHIDNA gRPC Server - wired to core
 
-use echidna::core::{Tactic as CoreTactic, TacticResult, Term};
+use echidna::core::Tactic as CoreTactic;
 use echidna::prove_contract::ECHIDNA_VERSION;
-use echidna::provers::{ProverBackend, ProverConfig, ProverFactory, ProverKind as CoreProverKind};
+use echidna::provers::{ProverConfig, ProverFactory, ProverKind as CoreProverKind};
+use echidna::session::{Session, Standing};
 use echidna_proto::v1::proof_service_server::{ProofService, ProofServiceServer};
 use echidna_proto::v1::*;
 use std::collections::HashMap;
@@ -11,128 +12,16 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 use tonic::{transport::Server, Request, Response, Status};
 
-// FFI wrapper module — file lives next to main.rs.
-mod ffi_wrapper;
-
 pub mod echidna_proto {
     pub mod v1 {
         tonic::include_proto!("echidna.v1");
     }
 }
 
-/// Wrapper for FFI-based prover backend
-struct FfiProverBackend {
-    handle: i32,
-    config: ProverConfig,
-}
-
-impl FfiProverBackend {
-    pub fn new(handle: i32) -> Self {
-        FfiProverBackend {
-            handle,
-            config: ProverConfig::default(),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl ProverBackend for FfiProverBackend {
-    async fn parse_file(
-        &self,
-        path: std::path::PathBuf,
-    ) -> anyhow::Result<echidna::core::ProofState> {
-        let content = std::fs::read_to_string(&path)?;
-        ffi_wrapper::parse_string(self.handle, &content)?;
-        let mut state = echidna::core::ProofState::new(Term::Hole(content.clone()));
-        state.metadata.insert(
-            "source_path".to_string(),
-            serde_json::Value::String(path.to_string_lossy().into_owned()),
-        );
-        state
-            .metadata
-            .insert("ffi_source".to_string(), serde_json::Value::String(content));
-        Ok(state)
-    }
-
-    async fn parse_string(&self, content: &str) -> anyhow::Result<echidna::core::ProofState> {
-        ffi_wrapper::parse_string(self.handle, content)?;
-        let mut state = echidna::core::ProofState::new(Term::Hole(content.to_string()));
-        state.metadata.insert(
-            "ffi_source".to_string(),
-            serde_json::Value::String(content.to_string()),
-        );
-        Ok(state)
-    }
-
-    async fn verify_proof(&self, _state: &echidna::core::ProofState) -> anyhow::Result<bool> {
-        ffi_wrapper::verify_proof(self.handle)
-    }
-
-    async fn apply_tactic(
-        &self,
-        state: &echidna::core::ProofState,
-        tactic: &CoreTactic,
-    ) -> anyhow::Result<TacticResult> {
-        let tactic_str = format!("{:?}", tactic);
-        if ffi_wrapper::apply_tactic(self.handle, &tactic_str)? {
-            Ok(TacticResult::Success(state.clone()))
-        } else {
-            Ok(TacticResult::Error("Tactic failed".to_string()))
-        }
-    }
-
-    async fn suggest_tactics(
-        &self,
-        _state: &echidna::core::ProofState,
-        limit: usize,
-    ) -> anyhow::Result<Vec<CoreTactic>> {
-        let tactic_names = ffi_wrapper::suggest_tactics(self.handle, limit)?;
-        let tactics = tactic_names
-            .into_iter()
-            .map(|name| CoreTactic::Custom {
-                prover: "ffi".to_string(),
-                command: name,
-                args: vec![],
-            })
-            .collect();
-        Ok(tactics)
-    }
-
-    async fn search_theorems(&self, _pattern: &str) -> anyhow::Result<Vec<String>> {
-        // FFI layer doesn't expose theorem search yet; return empty so the
-        // gRPC service can still satisfy the trait contract.
-        Ok(Vec::new())
-    }
-
-    async fn export(&self, _state: &echidna::core::ProofState) -> anyhow::Result<String> {
-        ffi_wrapper::export_proof(self.handle)
-    }
-
-    async fn version(&self) -> anyhow::Result<String> {
-        ffi_wrapper::get_version()
-    }
-
-    fn kind(&self) -> CoreProverKind {
-        // This is a bit simplified - in a real implementation we'd track the kind
-        CoreProverKind::Lean // Default, would need to be set during creation
-    }
-
-    fn config(&self) -> &ProverConfig {
-        &self.config
-    }
-
-    fn set_config(&mut self, config: ProverConfig) {
-        self.config = config;
-    }
-}
-
 struct ProofSession {
     prover_kind: CoreProverKind,
-    prover: Box<dyn ProverBackend>,
-    state: Option<echidna::core::ProofState>,
+    proof: Session,
     goal: String,
-    status: i32,
-    history: Vec<String>,
     start_time: std::time::Instant,
 }
 
@@ -141,32 +30,14 @@ impl std::fmt::Debug for ProofSession {
         f.debug_struct("ProofSession")
             .field("prover_kind", &self.prover_kind)
             .field("goal", &self.goal)
-            .field("status", &self.status)
+            .field("standing", &self.proof.standing())
             .finish()
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ProofServiceImpl {
     sessions: Arc<RwLock<HashMap<String, Arc<Mutex<ProofSession>>>>>,
-    ffi_initialized: bool,
-}
-
-impl Default for ProofServiceImpl {
-    fn default() -> Self {
-        // Initialize FFI layer
-        let ffi_initialized = ffi_wrapper::init_ffi().is_ok();
-        if ffi_initialized {
-            tracing::info!("FFI layer initialized successfully");
-        } else {
-            tracing::warn!("FFI layer initialization failed, falling back to direct Rust calls");
-        }
-
-        ProofServiceImpl {
-            sessions: Arc::new(RwLock::new(HashMap::new())),
-            ffi_initialized,
-        }
-    }
 }
 
 #[tonic::async_trait]
@@ -182,54 +53,6 @@ impl ProofService for ProofServiceImpl {
 
         let proof_id = echidna::ids::new_record_id().to_string();
 
-        // Try FFI path first if available
-        if self.ffi_initialized {
-            match ffi_wrapper::create_prover(echidna::ffi::kind_to_u8(core_kind)) {
-                Ok(handle) => {
-                    if ffi_wrapper::parse_string(handle, &req.goal).is_ok() {
-                        let valid = ffi_wrapper::verify_proof(handle).unwrap_or(false);
-
-                        let status = if valid {
-                            ProofStatus::Success as i32
-                        } else {
-                            ProofStatus::InProgress as i32
-                        };
-
-                        let session = ProofSession {
-                            prover_kind: core_kind,
-                            prover: Box::new(FfiProverBackend::new(handle)),
-                            state: Some(echidna::core::ProofState::new(Term::Hole(
-                                req.goal.clone(),
-                            ))),
-                            goal: req.goal.clone(),
-                            status,
-                            history: vec![],
-                            start_time: std::time::Instant::now(),
-                        };
-
-                        self.sessions
-                            .write()
-                            .await
-                            .insert(proof_id.clone(), Arc::new(Mutex::new(session)));
-
-                        return Ok(Response::new(ProofResponse {
-                            proof_id,
-                            prover: req.prover,
-                            goal: req.goal,
-                            status,
-                            proof_script: vec![],
-                            time_elapsed: None,
-                            error_message: None,
-                        }));
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!("FFI prover creation failed: {}", e);
-                },
-            }
-        }
-
-        // Fallback to direct Rust path
         let mut config = ProverConfig::default();
         if let Some(timeout) = req.timeout_seconds {
             config.timeout = timeout as u64;
@@ -238,49 +61,25 @@ impl ProofService for ProofServiceImpl {
         let prover = ProverFactory::create(core_kind, config)
             .map_err(|e| Status::internal(e.to_string()))?;
 
-        let proof_state = prover
-            .parse_string(&req.goal)
+        let start_time = std::time::Instant::now();
+        let proof = Session::open(prover, &req.goal)
             .await
-            .map_err(|e| Status::invalid_argument(format!("Parse error: {}", e)))?;
-
-        let valid = prover.verify_proof(&proof_state).await.unwrap_or(false);
-
-        let status = if valid || proof_state.goals.is_empty() {
-            ProofStatus::Success as i32
-        } else {
-            ProofStatus::InProgress as i32
-        };
-
-        let script: Vec<String> = proof_state
-            .proof_script
-            .iter()
-            .map(|t| format!("{:?}", t))
-            .collect();
+            .map_err(|e| Status::invalid_argument(format!("Parse error: {e}")))?;
 
         let session = ProofSession {
             prover_kind: core_kind,
-            prover,
-            state: Some(proof_state),
-            goal: req.goal.clone(),
-            status,
-            history: vec![],
-            start_time: std::time::Instant::now(),
+            proof,
+            goal: req.goal,
+            start_time,
         };
+        let response = describe(proof_id.clone(), &session);
 
         self.sessions
             .write()
             .await
-            .insert(proof_id.clone(), Arc::new(Mutex::new(session)));
+            .insert(proof_id, Arc::new(Mutex::new(session)));
 
-        Ok(Response::new(ProofResponse {
-            proof_id,
-            prover: req.prover,
-            goal: req.goal,
-            status,
-            proof_script: script,
-            time_elapsed: None,
-            error_message: None,
-        }))
+        Ok(Response::new(response))
     }
 
     async fn get_proof_status(
@@ -296,23 +95,7 @@ impl ProofService for ProofServiceImpl {
         drop(sessions);
 
         let session = session_arc.lock().await;
-        let elapsed = session.start_time.elapsed().as_secs_f64();
-
-        let script: Vec<String> = session
-            .state
-            .as_ref()
-            .map(|s| s.proof_script.iter().map(|t| format!("{:?}", t)).collect())
-            .unwrap_or_default();
-
-        Ok(Response::new(ProofResponse {
-            proof_id: req.proof_id,
-            prover: core_kind_to_proto(session.prover_kind).unwrap_or_default(),
-            goal: session.goal.clone(),
-            status: session.status,
-            proof_script: script,
-            time_elapsed: Some(elapsed),
-            error_message: None,
-        }))
+        Ok(Response::new(describe(req.proof_id, &session)))
     }
 
     type StreamProofStream = tokio_stream::wrappers::ReceiverStream<Result<ProofUpdate, Status>>;
@@ -334,7 +117,7 @@ impl ProofService for ProofServiceImpl {
 
         tokio::spawn(async move {
             let session = session_arc.lock().await;
-            let status = session.status;
+            let status = status(&session.proof);
 
             // Send initial status
             let _ = tx
@@ -347,19 +130,17 @@ impl ProofService for ProofServiceImpl {
                 .await;
 
             // Send current state
-            if let Some(state) = &session.state {
-                let goals = state.goals.len();
-                let progress = if goals == 0 { 1.0 } else { 0.5 };
+            let goals = session.proof.state.goals.len();
+            let progress = if goals == 0 { 1.0 } else { 0.5 };
 
-                let _ = tx
-                    .send(Ok(ProofUpdate {
-                        proof_id: proof_id.clone(),
-                        status,
-                        message: format!("{} goals remaining", goals),
-                        progress: Some(progress),
-                    }))
-                    .await;
-            }
+            let _ = tx
+                .send(Ok(ProofUpdate {
+                    proof_id: proof_id.clone(),
+                    status,
+                    message: format!("{} goals remaining", goals),
+                    progress: Some(progress),
+                }))
+                .await;
 
             // Send completion
             let _ = tx
@@ -392,60 +173,22 @@ impl ProofService for ProofServiceImpl {
 
         let mut session = session_arc.lock().await;
 
-        let proof_state = session
-            .state
-            .as_ref()
-            .ok_or_else(|| Status::failed_precondition("No proof state"))?;
-
         let tactic = parse_tactic(&req.tactic_name, &req.tactic_args);
 
-        let result = session
-            .prover
-            .apply_tactic(proof_state, &tactic)
+        let applied = session
+            .proof
+            .apply(&tactic)
             .await
             .map_err(|e| Status::internal(e.to_string()))?;
 
-        let success = match &result {
-            TacticResult::Success(new_state) => {
-                let complete = new_state.is_complete();
-                session.state = Some(new_state.clone());
-                session.history.push(format!("{:?}", tactic));
-                if complete {
-                    session.status = ProofStatus::Success as i32;
-                }
-                true
-            },
-            TacticResult::QED => {
-                session.status = ProofStatus::Success as i32;
-                if let Some(s) = session.state.as_mut() {
-                    s.goals.clear();
-                }
-                true
-            },
-            TacticResult::Error(_) => false,
-        };
-
-        let elapsed = session.start_time.elapsed().as_secs_f64();
-        let script: Vec<String> = session
-            .state
-            .as_ref()
-            .map(|s| s.proof_script.iter().map(|t| format!("{:?}", t)).collect())
-            .unwrap_or_default();
-
+        let mut proof_state = describe(req.proof_id, &session);
+        let success = applied.is_ok();
+        if let Err(reason) = applied {
+            proof_state.error_message = Some(reason);
+        }
         Ok(Response::new(TacticResponse {
             success,
-            proof_state: Some(ProofResponse {
-                proof_id: req.proof_id,
-                prover: core_kind_to_proto(session.prover_kind).unwrap_or_default(),
-                goal: session.goal.clone(),
-                status: session.status,
-                proof_script: script,
-                time_elapsed: Some(elapsed),
-                error_message: match &result {
-                    TacticResult::Error(msg) => Some(msg.clone()),
-                    _ => None,
-                },
-            }),
+            proof_state: Some(proof_state),
         }))
     }
 
@@ -496,14 +239,10 @@ impl ProofService for ProofServiceImpl {
         drop(sessions);
 
         let session = session_arc.lock().await;
-        let proof_state = session
-            .state
-            .as_ref()
-            .ok_or_else(|| Status::failed_precondition("No proof state"))?;
-
         let core_tactics = session
+            .proof
             .prover
-            .suggest_tactics(proof_state, limit)
+            .suggest_tactics(&session.proof.state, limit)
             .await
             .unwrap_or_default();
 
@@ -522,6 +261,30 @@ impl ProofService for ProofServiceImpl {
 }
 
 // ========== Helpers ==========
+
+fn status(proof: &Session) -> i32 {
+    let status = match proof.standing() {
+        Standing::Proved => ProofStatus::Success,
+        Standing::Open => ProofStatus::InProgress,
+        Standing::Refused => ProofStatus::Failed,
+        Standing::TimedOut => ProofStatus::Timeout,
+        Standing::Failed => ProofStatus::Error,
+    };
+    status as i32
+}
+
+fn describe(proof_id: String, session: &ProofSession) -> ProofResponse {
+    let script = &session.proof.state.proof_script;
+    ProofResponse {
+        proof_id,
+        prover: core_kind_to_proto(session.prover_kind).unwrap_or_default(),
+        goal: session.goal.clone(),
+        status: status(&session.proof),
+        proof_script: script.iter().map(|t| format!("{t:?}")).collect(),
+        time_elapsed: Some(session.start_time.elapsed().as_secs_f64()),
+        error_message: session.proof.reason().map(str::to_string),
+    }
+}
 
 fn parse_tactic(name: &str, args: &[String]) -> CoreTactic {
     match name.to_lowercase().as_str() {
@@ -634,5 +397,31 @@ mod tests {
             let core = proto_kind_to_core(info.kind).expect("a listed prover has a kind");
             assert!(info.version.starts_with(&format!("{core:?} ")), "{info:?}");
         }
+    }
+
+    /// Whether Coq is installed or not: the first proof used to end the process,
+    /// and a proof with no goal left counted as a success.
+    #[tokio::test]
+    async fn a_wrong_proof_is_no_success() {
+        let service = ProofServiceImpl::default();
+        let submitted = SubmitProofRequest {
+            goal: "Theorem t : 1 = 2. Proof. reflexivity. Qed.".to_string(),
+            prover: ProverKind::Coq as i32,
+            timeout_seconds: Some(30),
+        };
+        let answer = service.submit_proof(Request::new(submitted)).await.unwrap();
+        let answer = answer.into_inner();
+        assert!(
+            [ProofStatus::Failed as i32, ProofStatus::Error as i32].contains(&answer.status),
+            "{answer:?}"
+        );
+        assert!(answer.error_message.is_some());
+
+        let nothing = SubmitProofRequest {
+            goal: "nonsense".to_string(),
+            prover: ProverKind::Vampire as i32,
+            ..Default::default()
+        };
+        assert!(service.submit_proof(Request::new(nothing)).await.is_err());
     }
 }

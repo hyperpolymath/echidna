@@ -82,9 +82,9 @@ Every proof goes through:
 
 === Sandboxed execution
 
-With `+--sandbox bwrap+` or `+ECHIDNA_SANDBOX=bwrap+` a prover runs under
-bubblewrap, without a network and with its own files only. Without either it
-runs with the rights of echidna itself.
+A prover runs under bubblewrap, without a network and with its own files only.
+With `+--sandbox none+` or `+ECHIDNA_SANDBOX=none+`, for development, it runs with
+the rights of echidna itself.
 
 === API endpoints
 

@@ -87,10 +87,7 @@ impl ProverBackend for CubicalAgdaBackend {
         }
         // Agda wants the file name to match the top-level module name.
         let module = super::agda::module_name(source).unwrap_or("Check");
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-cubical-agda-")
-            .tempdir()
-            .context("Cubical Agda: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("Cubical Agda: tempdir")?;
         let file = format!("{}.agda", module.replace('.', "/"));
         let input = dir.path().join(&file);
         if let Some(parent) = input.parent() {

@@ -87,10 +87,7 @@ impl ProverBackend for TwelfBackend {
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         // `twelf-server` ignores its arguments and reads commands, not a
         // signature, from standard input: give it a file and `loadFile`.
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-twelf-")
-            .tempdir()
-            .context("Twelf: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("Twelf: tempdir")?;
         let path = match state.metadata.get("source_path").and_then(|v| v.as_str()) {
             Some(path) => std::path::absolute(path).context("Twelf: source path")?,
             None => {

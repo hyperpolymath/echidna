@@ -96,7 +96,8 @@ impl ProverBackend for UppaalStrategoBackend {
         // There is no export from the generic IR: only the original model,
         // with its queries, can be checked.
         let source = verdict::required_source("UPPAAL Stratego", state, "stratego_source")?;
-        let tmp_dir = tempfile::tempdir().context("UPPAAL Stratego: temporary directory")?;
+        let tmp_dir =
+            super::sandbox::Scratch::new().context("UPPAAL Stratego: temporary directory")?;
         let model = tmp_dir.path().join("model.xml");
         tokio::fs::write(&model, source)
             .await

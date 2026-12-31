@@ -91,10 +91,7 @@ impl ProverBackend for RocqBackend {
             tracing::warn!(%construct, "Rocq source closes a proof without proving it");
             return Ok(false);
         }
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-rocq-")
-            .tempdir()
-            .context("Rocq: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("Rocq: tempdir")?;
         let input = dir.path().join("Check.v");
         tokio::fs::write(&input, source)
             .await

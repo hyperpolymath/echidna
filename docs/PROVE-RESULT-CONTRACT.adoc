@@ -16,7 +16,7 @@ JCS-canonical (RFC 8785) I-JSON (RFC 7493) object:
 
 [source,json]
 ----
-{"duration_ms":1,"echidna_version":"<cargo version>","goal":"ok.twasm","message":"PROVED in 0ms","prover":"TypedWasm","schema":"echidna.prove.result/1","status":"verified","trust":{"axioms":[],"confidence":null,"level":2}}
+{"duration_ms":1,"echidna_version":"<cargo version>","goal":"ok.twasm","message":"PROVED in 0ms","prover":"TypedWasm","schema":"echidna.prove.result/1","status":"verified","trust":{"axioms":[],"confidence":null,"level":2,"sandbox":null}}
 ----
 
 [cols="1,1,4",options="header"]
@@ -32,6 +32,7 @@ JCS-canonical (RFC 8785) I-JSON (RFC 7493) object:
 | `trust.confidence` | number or null | A receipt-backed confidence in [0, 1], or `null`. See <<receipt>>.
 | `trust.axioms` | array of strings | Axioms and escape hatches (`sorry`, `Admitted`, `postulate`, ...) that ECHIDNA's axiom tracker found in the input, sorted and de-duplicated.
 | `trust.level` | integer or null | ECHIDNA's trust level for the run, from 1 (weakest) to 5, or `null` when the run stopped before the dispatcher judged it. See <<trust-level>>. Absent in output from binaries that predate it; a consumer reads absent as `null`.
+| `trust.sandbox` | string or null | How the prover's program was confined: `bwrap`, or `none` when it ran with the rights of echidna. `null` when no program ran, for example because the backend works inside echidna. Absent in output from binaries that predate it.
 | `echidna_version` | string | The version of the `echidna` binary that printed the object.
 |===
 

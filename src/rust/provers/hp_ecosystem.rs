@@ -161,10 +161,7 @@ impl HPEcosystemBackend {
                 self.discipline_tag()
             ));
         }
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-hp-")
-            .tempdir()
-            .context("HP ecosystem: tempdir")?;
+        let tmp_dir = super::sandbox::Scratch::new().context("HP ecosystem: tempdir")?;
         let input = tmp_dir
             .path()
             .join(format!("check.{}.src", self.discipline_tag()));

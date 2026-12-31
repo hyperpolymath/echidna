@@ -96,10 +96,7 @@ impl ProverBackend for IsabelleZfBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = verdict::required_source("Isabelle/ZF", state, "isabelle_zf_source")?;
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-isabelle-zf-")
-            .tempdir()
-            .context("Isabelle/ZF: tempdir")?;
+        let tmp_dir = super::sandbox::Scratch::new().context("Isabelle/ZF: tempdir")?;
         let input = tmp_dir.path().join("Check.thy");
         tokio::fs::write(&input, source.as_bytes())
             .await

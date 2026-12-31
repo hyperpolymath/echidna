@@ -128,7 +128,7 @@ impl CryptoVerifBackend {
     }
 
     async fn run_source(&self, ocv: &str) -> Result<bool> {
-        let dir = tempfile::tempdir().context("CryptoVerif: tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("CryptoVerif: tempdir")?;
         let path = dir.path().join("input.ocv");
         tokio::fs::write(&path, ocv.as_bytes())
             .await
