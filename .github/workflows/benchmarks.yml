@@ -1,0 +1,69 @@
+# This workflow is managed by gh actions-lock.
+# SPDX-License-Identifier: MPL-2.0
+# The benchmark rows of the testing taxonomy: start, latency, throughput, memory,
+# build time and the C interface, each against its own limit and against the mean of
+# the last ten runs on main (scripts/ci/run-benchmarks.sh).
+name: Benchmarks
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/rust/**'
+      - 'crates/**'
+      - 'benches/**'
+      - 'tests/common/server.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/ci/run-benchmarks.sh'
+      - '.proven/bench/**'
+      - '.github/workflows/benchmarks.yml'
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  limits:
+    name: Benchmarks against their limits
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+      - name: Checkout the estate's benchmark kit
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: hyperpolymath/proven-tests-and-benches
+          ref: 2eb0120e677d59ca6d8ee6fecee91d58c170c2bd
+          path: kit
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - name: Install native schema compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y capnproto protobuf-compiler pkg-config libssl-dev
+      - name: Fetch the figures of the last runs on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Exit 2 means that there are none yet; the committed ones are used then.
+          bash kit/benchmarks/sixsigma/fetch-baseline.sh --repo "$GITHUB_REPOSITORY" \
+            --workflow benchmarks.yml --artifact 'proven-bench-<name>' --name limits \
+            --file limits.tsv "$RUNNER_TEMP/baselines" || [ $? = 2 ]
+      - name: Measure and compare
+        run: scripts/ci/run-benchmarks.sh kit "$RUNNER_TEMP/limits.tsv" "$RUNNER_TEMP/baselines"
+      - name: Keep the figures
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: proven-bench-limits
+          path: ${{ runner.temp }}/limits.tsv
+          if-no-files-found: error

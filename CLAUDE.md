@@ -108,7 +108,7 @@ The trust-hardening pipeline applies the following checks before any proof resul
 2. SMT portfolio solving / cross-checking
 3. Proof certificate checking (Alethe, DRAT/LRAT, TSTP, Lean4 kernel, Coq kernel)
 4. Axiom usage tracking (4 danger levels: Safe, Noted, Warning, Reject)
-5. Solver sandboxing (bubblewrap, with `--sandbox bwrap` or `ECHIDNA_SANDBOX`)
+5. Solver sandboxing (bubblewrap; `--sandbox none` or `ECHIDNA_SANDBOX=none` turns it off for development)
 6. 5-level trust hierarchy for confidence scoring
 7. Mutation testing for specifications
 8. Prover dispatch pipeline
@@ -122,7 +122,7 @@ The trust-hardening pipeline applies the following checks before any proof resul
 - `src/rust/dispatch.rs`: Full trust-hardening dispatch pipeline
 - `src/rust/verification/`: Portfolio, certificates, axiom tracker, confidence, mutation, pareto, statistics
 - `src/rust/integrity/`: Solver binary integrity (SHAKE3-512, BLAKE3)
-- `src/rust/provers/sandbox.rs`: the one `Command` that provers are started with, confined by bubblewrap on request
+- `src/rust/provers/sandbox.rs`: the one `Command` that provers are started with, confined by bubblewrap unless someone opts out
 - `src/rust/exchange/`: OpenTheory, Dedukti proof exchange
 - `src/rust/core.rs`: Core types (Term, ProofState, Tactic, Goal, Context, Theorem)
 - `src/rust/gnn/`: GNN integration (graph construction, embeddings, inference client, guided search)
@@ -183,7 +183,7 @@ idris2 --build src/abi/echidnaabi.ipkg   # Type-check the ABI package
 
 # Container Management (Podman, not Docker — RSR-H15)
 podman build -f Containerfile .          # Minimal image
-podman run echidna                        # Run minimal image
+podman run --security-opt 'unmask=/proc/*' echidna  # Run minimal image; the option is for the sandbox
 # Per-prover images live under .containerization/Containerfile.wave3
 ```
 

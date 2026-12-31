@@ -309,8 +309,8 @@ impl ProverBackend for PrismBackend {
         if let Some(path) = state.metadata.get("source_path").and_then(|v| v.as_str()) {
             return self.run_prism(&[Path::new(path)]).await;
         }
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for PRISM")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for PRISM")?;
         let model_file = tmp_dir.path().join("model.pm");
         if state.metadata.contains_key("prism_source") {
             let source = verdict::required_source("PRISM", state, "prism_source")?;

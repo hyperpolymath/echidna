@@ -79,7 +79,7 @@ count as verified, so pin yours with `+echidna integrity pin+`.
 . *Proof Certificate Checking* — Alethe, DRAT/LRAT, TSTP
 . *Axiom Usage Tracking* — 4 danger levels (Safe, Noted, Warning,
 Reject)
-. *Solver Sandboxing* — bubblewrap, when asked for
+. *Solver Sandboxing* — bubblewrap, on by default
 . *Confidence Scoring* — 5-level trust hierarchy
 . *Mutation Testing* — specification robustness testing
 

@@ -40,7 +40,7 @@ variants), `+ProverFactory+`
 
 |`+integrity/+` |Solver binary integrity (SHAKE3-512, BLAKE3)
 
-|`+provers/sandbox.rs+` |Sandboxed execution (bubblewrap, when asked for)
+|`+provers/sandbox.rs+` |Sandboxed execution (bubblewrap, on by default)
 
 |`+exchange/+` |Cross-prover proof exchange (OpenTheory, Dedukti)
 
@@ -141,7 +141,7 @@ pub trait ProverBackend: Send + Sync {
 
 Full trust-hardening flow: 1. Select candidate provers (aspect tags +
 neural ranking) 2. Verify solver binary integrity (SHAKE3-512 + BLAKE3)
-3. Execute (in a bubblewrap sandbox, when asked for) 4. Portfolio cross-check
+3. Execute (in a bubblewrap sandbox) 4. Portfolio cross-check
 (multiple solvers on same goal) 5. Verify proof certificates 6. Track
 axiom usage 7. Score confidence (Bayesian, 5-level hierarchy) 8.
 Optional: mutation testing, Pareto frontier

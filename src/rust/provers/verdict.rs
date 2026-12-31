@@ -382,6 +382,13 @@ mod tests {
     }
 
     #[test]
+    fn an_excerpt_is_the_first_ten_lines_that_say_something() {
+        let output: String = (1..=12).map(|n| format!("line {n}\n \n\n")).collect();
+        let lines: Vec<String> = (1..=10).map(|n| format!("line {n}")).collect();
+        assert_eq!(excerpt(&output), lines.join("\n"));
+    }
+
+    #[test]
     fn every_goal_gets_its_own_state() {
         let mut state = ProofState::default();
         assert!(single_goal_states("P", &state).is_err());
@@ -431,6 +438,7 @@ mod tests {
             ("fstar_source", "// a\n(* b *)", "module M"),
             ("dedukti_source", "(; a ;)", "a : Type."),
             ("mercury_source", "% a\n/* b */", ":- module m."),
+            ("naproche_source", "% a\n# b", "Theorem. x = x."),
             ("dafny_source", "/* a */ // b", "lemma l() {}"),
             ("acl2_source", "; a\n#| b |#", "(defthm a t)"),
         ] {
@@ -455,5 +463,8 @@ mod tests {
         assert!(single_conjecture("P", "fof(a, conjecture, p).").is_ok());
         assert!(single_conjecture("P", "% x, conjecture, y\nfof(a,conjecture,p).").is_ok());
         assert!(single_conjecture("P", "fof(a,conjecture,p). fof(b,\nconjecture\n,q).").is_err());
+        // A `%` in quotes hides nothing.
+        let quoted = "fof('%',conjecture,p). fof(b,conjecture,q).";
+        assert!(single_conjecture("P", quoted).is_err());
     }
 }

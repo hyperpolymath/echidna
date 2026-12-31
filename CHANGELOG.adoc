@@ -8,6 +8,168 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Changed — the sandbox starts faster, 2026-12-30
+
+* A confined prover gets a copy of the settings in `+/etc+` instead of a mount for each
+file. With 16 clients at once the server answers four times as many requests, and one
+by itself takes a third less time.
+
+==== Added — the tests of the verdict are tested, 2026-12-30
+
+* `+scripts/ci/run-mutants.sh+` breaks the code that decides whether something is
+proved, one spot at a time, and fails if the unit tests notice fewer than 80 %. The
+workflow `+Mutation tests+` tries every spot once a week, and the changed lines in a
+pull request.
+* The code that reads SMT scripts and TPTP problems is tested with comments, strings
+and quoted names, which it had hardly been.
+
+==== Fixed — `+cargo run+` and Mizar in the sandbox, 2026-12-30
+
+* An echidna started with `+cargo run+`, a server too, ran its provers without the
+sandbox, as tests do. It confines them now, so it needs bubblewrap;
+`+ECHIDNA_SANDBOX=none+` turns that off.
+* A right Mizar article given as a file failed in the sandbox: the verifier did not see
+what the first step had written. Both work in one copy now, and leave nothing beside the
+article.
+
+==== Fixed — the name in a TPTP include, 2026-12-30
+
+* A name with a quote in it was written back as something else. `+include+` takes one
+name now, quoted or not, and anything more is refused.
+
+==== Fixed — an error message that stopped echidna, 2026-12-30
+
+* A prover's message that spoke of something unsupported, or named a line, after a
+letter that is longer in lower case, such as `+İ+`, made echidna panic while it
+reported the error.
+
+==== Added — accessibility, compatibility and maintainability are tested, 2026-12-30
+
+* `+scripts/ci/check-accessibility.sh+` runs axe-core on every web page, in light and
+in dark, wide and narrow. The fields of the page `+prove.html+` have names now, its
+examples can be reached with the keyboard, and results are announced.
+* The log has colours on a terminal only, and none with `+NO_COLOR+`.
+* What echidna 2.3.0 wrote is still read, and the requests that its server took still
+get their answers (`+tests/compatibility_test.rs+`).
+* Every setting that the code reads is in `+docs/ENV-VARS.adoc+`: nine were not, and one
+there was read by nothing. The map in `+docs/ARCHITECTURE.adoc+` names what exists.
+
+==== Added — performance is measured and limited, 2026-12-30
+
+* A test holds the server to its limits with 16 clients at once: ready within 2 s, an
+answer within 500 ms at p99, below 128 MB, and no memory that adds up.
+* `+cargo bench --bench limits+` measures start, latency, throughput, memory and the C
+interface on the release build. The workflow `+Benchmarks+` adds the build time and
+compares every figure with the mean of the last ten runs on `+main+`: more than 50 %
+worse fails, from 20 % there is a warning.
+
+==== Fixed — a proof's goal went to the web proxy, 2026-12-30
+
+* *What echidna asks a service on this machine no longer goes through a proxy.* With
+`+HTTP_PROXY+` set and no `+NO_PROXY+` for loopback, the requests to the ML service at
+`+127.0.0.1+` went to the proxy, and `+/api/suggest+` has the goal of the proof in
+them. The server also waited ten seconds at its start for such a proxy. All clients
+come from `+echidna::http::client_for+` now.
+* `+/api/tactics/suggest+` no longer writes the goal into the log.
+
+==== Added — tests for twelve more rows of the taxonomy, 2026-12-30
+
+* Functionality, interoperability, observability, privacy, reproducibility, usability
+and versability are tried on the real program (`+tests/quality_aspects_test.rs+`).
+Chaos, dependability, portability, safety and security refer to the tests that do it.
+* The page of the server's API is run as a test. Its examples for `+/api/verify+` and
+`+/api/prove+` promised a proof for what is none, and are corrected.
+* `+/api/suggest+` answers in words, `+intro+` and not `+Intro(None)+`, which
+`+/api/session/{id}/apply+` reads.
+* An error says why a file could not be read, which command names the provers, and to
+install bubblewrap where it is missing.
+
+==== Changed — the wave3 images build on the approved base, 2026-12-30
+
+* All stages of `+Containerfile.wave3+` build on the Chainguard image of the main
+container, so contract T023 holds and is no longer a known breach. Every download has
+a checksum or a commit.
+* A download that fails stops the build. It used to leave a placeholder in the image:
+ProVerif was one in the weekly build of 2026-12-27.
+* The images run as the user `+nonroot+` and no longer as root.
+* Twelf is one native program, built with MLton, and SML/NJ is gone from its image. SBCL
+for ACL2 comes from the SBCL project.
+* The weekly build has every image prove a right goal and refuse a wrong one, in the
+sandbox. The OR-Tools and Imandra images hold no prover that echidna can run.
+
+==== Fixed — Tamarin, Metamath and HOL4 refused right proofs, 2026-12-30
+
+* Tamarin stopped at the first `+∀+` where no UTF-8 locale is set, as in a container.
+Every prover runs in the locale `+C.UTF-8+` now, so a user's language cannot change the
+wording of a verdict either.
+* Tamarin 1.12 says that "All wellformedness checks were successful". That was read as
+a failure, so no proof of this version was accepted.
+* Most Metamath files were refused as invalid input: a comment ended the parse, a
+bracket began one, and the last word of a line was glued to the next line.
+* A HOL4 theorem was dropped when its statement was not understood, as `+!x y. …+` was not.
+A script with no other theorem was refused as invalid input.
+
+==== Fixed — a proof below the temporary directory, 2026-12-30
+
+* The sandbox showed every directory below the temporary directory writable, because
+echidna works there. So a hostile prover could change a proof that a user kept there.
+Only the directories that echidna made for the run are writable now.
+* Those directories are removed on Ctrl-C as well.
+
+==== Changed — provers are confined by default, 2026-12-30
+
+* *Every prover runs under bubblewrap now, and is not started where that is not
+possible.* Install bubblewrap, and start a container with `+--security-opt
+'unmask=/proc/*'+`. This holds for the command line, the server and the C interface.
+* `+--sandbox none+`, or `+ECHIDNA_SANDBOX=none+` for a whole process, turns it off for
+development. `+cargo test+` and `+cargo bench+` in this repository do so.
+* `+trust.sandbox+` in a result, and `+sandbox+` in an answer of the server, say how the
+prover was confined: `+bwrap+`, `+none+`, or null when no program ran.
+* All images hold bubblewrap, and the units in `+deploy/hetzner+` and
+`+container/compose.toml+` give the option.
+* Lean, and Z3 and cvc5 behind `+/api/verify+`, reported a prover that could not be
+started as a proof that failed. It is an error now, as it was for the other provers,
+and an error says what caused it.
+
+==== Fixed — a right proof that failed in the sandbox, 2026-12-30
+
+* Agda writes a file beside the proof. The sandbox did not allow that, so with
+`+--sandbox bwrap+` a right Agda proof was reported as wrong, unless Agda had checked
+it before. A confined prover now works on a copy of the proof's directory and of
+the project root, and may write there. The originals stay as they are. A directory
+of more than 5,000 entries or 64 MiB is still shown read-only.
+* A confined prover that crashes is reported like one that is not confined, and so
+is one that is not installed.
+* The question whether a sandbox can be made no longer needs a program `+true+`.
+
+==== Fixed — servers that called wrong proofs proved, 2026-12-30
+
+* *The REST server called a proof a success when no goal was left, whatever the
+prover said.* Most parsers leave no goal of a finished script, so a Coq "proof" of
+`+1 = 2+` was a `+success+`, and so was the word `+nonsense+` for 12 provers. gRPC did
+the same where it got that far. This concerns the servers in `+src/interfaces+`;
+`+echidna prove+` and `+echidna server+` ask the prover and are not affected.
+* *The first proof submitted to the GraphQL or the gRPC server ended the process.* It
+went through the library's C interface, which cannot start its runtime inside the
+server's.
+* All three keep one kind of session now, `+echidna::session+`. A proof is a success
+when its prover has checked it, also after a tactic has closed the last goal; until
+the prover confirms that, it stays `+in_progress+`. A refused proof is `+failed+`, one
+without a verdict `+error+` or `+timeout+`, and the message says why. A text that states
+nothing is refused.
+* *A Coq file that begins with a comment, a licence for instance, was refused for
+stating nothing*, by every way into echidna. So was one that says `+Corollary+` or
+`+Local Lemma+`, or anything that the parser could not read. Coq judges the file as it
+is; the parser only has to see that it states something. Of 650 files, the standard
+library among them, 508 reach Coq now and 397 did before; the others state nothing.
+* The C functions behind that interface (`+echidna_verify_proof+` and eight others in
+`+src/rust/ffi+`) are removed. They answered "valid" or "applied" without looking at a
+proof, and nothing else called them.
+* Z3, CVC5 and dReal no longer call a state without a script and without a goal
+proved.
+* `+/api/session/{id}/apply+` no longer says "Proof complete!" of a proof that no
+prover has checked as a whole.
+
 ==== Changed — SAT solvers prove by refutation, 2026-12-30
 
 * *The answers of MiniSat, CaDiCaL and Kissat turn round.* A DIMACS file is the

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// Health status monitoring for echidna services
+
+//! Health status monitoring for echidna services
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

@@ -342,7 +342,7 @@ updates by PR.
 podman network create echidna-net
 podman create --name echidna --network echidna-net \
   --memory=1500m --pids-limit=512 --tmpfs /tmp:rw,size=256m \
-  --security-opt no-new-privileges \
+  --security-opt no-new-privileges --security-opt 'unmask=/proc/*' \
   --health-cmd '/app/bin/echidna --version' --health-interval 30s \
   --health-on-failure kill \
   ghcr.io/hyperpolymath/echidna:latest server --port 8081 --host 0.0.0.0 --cors

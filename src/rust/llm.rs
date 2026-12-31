@@ -230,7 +230,8 @@ impl LlmAdvisor {
     /// Create with custom configuration
     /// Returns an error if the HTTP client cannot be initialized.
     pub fn with_config(config: LlmConfig) -> Result<Self> {
-        Self::with_config_and_builder(config, Client::builder())
+        let builder = crate::http::client_for(&config.boj_url);
+        Self::with_config_and_builder(config, builder)
     }
 
     fn with_config_and_builder(config: LlmConfig, builder: reqwest::ClientBuilder) -> Result<Self> {

@@ -208,8 +208,8 @@ impl AbcBackend {
 
     /// Run an ABC command script and read its verdict.
     async fn run_script(&self, script: &str, design: Option<&std::path::Path>) -> Result<bool> {
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for ABC")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for ABC")?;
         let tmp_file = tmp_dir.path().join("verify.abc");
         tokio::fs::write(&tmp_file, script)
             .await
@@ -624,8 +624,8 @@ impl ProverBackend for AbcBackend {
             None
         };
         if let Some((name, read_cmd)) = design {
-            let tmp_dir =
-                tempfile::tempdir().context("Failed to create temporary directory for ABC")?;
+            let tmp_dir = super::sandbox::Scratch::new()
+                .context("Failed to create temporary directory for ABC")?;
             let design_file = tmp_dir.path().join(name);
             tokio::fs::write(&design_file, source)
                 .await

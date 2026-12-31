@@ -263,7 +263,7 @@ impl ProverBackend for ViperBackend {
                 .map(|single| self.to_silver(single))
                 .collect::<Result<_>>()?
         };
-        let tmp_dir = tempfile::tempdir().context("Viper: temporary directory")?;
+        let tmp_dir = super::sandbox::Scratch::new().context("Viper: temporary directory")?;
         let input = tmp_dir.path().join("program.vpr");
         for program in programs {
             tokio::fs::write(&input, program)

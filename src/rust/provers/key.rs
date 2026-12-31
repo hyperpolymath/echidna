@@ -674,7 +674,7 @@ impl ProverBackend for KeyBackend {
                 .map(|single| self.to_key_format(single))
                 .collect::<Result<_>>()?
         };
-        let tmp_dir = tempfile::tempdir().context("KeY: temporary directory")?;
+        let tmp_dir = super::sandbox::Scratch::new().context("KeY: temporary directory")?;
         let input = tmp_dir.path().join("problem.key");
         for problem in problems {
             tokio::fs::write(&input, problem)

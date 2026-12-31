@@ -1,0 +1,4 @@
+¤egoals‚£bidfgoal_0ftarget¡cApp¢dfunc¡eConsta>dargs‚¡cVarax¡eConsta0jhypotheses€£bidfgoal_1ftarget¡cApp¢dfunc¡eConsta<dargs‚¡cVarax¡eConsta0jhypotheses€gcontext¤htheorems€faxioms€kdefinitions€ivariables¢dnameaxbty¡cVarcIntlproof_script€hmetadata¡iz3_sourcexD(declare-const x Int)
+(assert (> x 0))
+(assert (< x 0))
+(check-sat)

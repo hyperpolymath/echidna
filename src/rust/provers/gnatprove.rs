@@ -211,7 +211,7 @@ impl ProverBackend for GNATproveBackend {
             verdict::single_goal_states("GNATprove", state)?;
             self.to_input_format(state)?
         };
-        let dir = tempfile::tempdir().context("tempdir")?;
+        let dir = super::sandbox::Scratch::new().context("tempdir")?;
         let gpr_path = dir.path().join("echidna_goal.gpr");
         tokio::fs::write(dir.path().join("echidna_goal.ads"), spec.as_bytes()).await?;
         tokio::fs::write(dir.path().join("echidna_goal.adb"), body.as_bytes()).await?;

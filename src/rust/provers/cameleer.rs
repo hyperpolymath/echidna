@@ -87,10 +87,7 @@ impl ProverBackend for CameleerBackend {
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
         let source = verdict::required_source("Cameleer", state, "cameleer_source")?;
-        let tmp_dir = tempfile::Builder::new()
-            .prefix("echidna-cameleer-")
-            .tempdir()
-            .context("Cameleer: tempdir")?;
+        let tmp_dir = super::sandbox::Scratch::new().context("Cameleer: tempdir")?;
         let input = tmp_dir.path().join("check.ml");
         tokio::fs::write(&input, source.as_bytes())
             .await

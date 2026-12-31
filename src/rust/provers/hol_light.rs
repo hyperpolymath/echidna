@@ -150,10 +150,7 @@ impl HolLightBackend {
             return Err(anyhow!("HOL Light: {} not found", hol_ml.display()));
         }
 
-        let dir = tempfile::Builder::new()
-            .prefix("echidna-hol-light-")
-            .tempdir()
-            .context("Failed to create HOL Light temp dir")?;
+        let dir = super::sandbox::Scratch::new().context("Failed to create HOL Light temp dir")?;
         let input = dir.path().join("check.ml");
         let token = crate::ids::temp_token();
         fs::write(&input, checked_script(script, &token)).await?;

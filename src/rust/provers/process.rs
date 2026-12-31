@@ -19,7 +19,7 @@
 //! [`stop_provers_on_signal`].
 
 use super::sandbox::Command;
-use super::ProverConfig;
+use super::{ProverConfig, SandboxMode};
 use anyhow::{anyhow, Context, Result};
 use std::io::{Error, ErrorKind};
 use std::path::Path;
@@ -46,6 +46,8 @@ pub(crate) fn version_limit(timeout_secs: u64) -> u64 {
 pub(crate) struct KillGroup {
     #[cfg(unix)]
     leader: Option<nix::unistd::Pid>,
+    /// Dropped after the group has been killed.
+    _copies: Vec<super::sandbox::Scratch>,
 }
 
 /// The leaders of the groups that are guarded now.
@@ -77,6 +79,7 @@ pub async fn stop_provers_on_signal() -> std::io::Result<()> {
         number = received(SignalKind::hangup()) => number?,
     };
     live().iter().copied().for_each(kill_group);
+    super::sandbox::remove_scratch();
     std::process::exit(128 + number)
 }
 
@@ -111,7 +114,7 @@ impl KillGroup {
         command: &Command,
         [stdin, stdout, stderr]: [Stdio; 3],
     ) -> std::io::Result<(Child, Self)> {
-        let mut command = command.build()?;
+        let (mut command, copies) = command.build()?;
         command.stdin(stdin).stdout(stdout).stderr(stderr);
         command.kill_on_drop(true);
         #[cfg(unix)]
@@ -128,6 +131,7 @@ impl KillGroup {
         let guard = Self {
             #[cfg(unix)]
             leader,
+            _copies: copies,
         };
         Ok((child, guard))
     }
@@ -154,6 +158,21 @@ impl Drop for KillGroup {
     }
 }
 
+tokio::task_local! {
+    /// How the programs were confined that this task has started, see [`watched`].
+    static CONFINED: std::cell::Cell<Option<SandboxMode>>;
+}
+
+/// The result of `run`, and how the programs that it started were confined: the
+/// weakest mode, or nothing if it started none.
+pub(crate) async fn watched<F: std::future::Future>(run: F) -> (F::Output, Option<SandboxMode>) {
+    let watch = async {
+        let result = run.await;
+        (result, CONFINED.with(std::cell::Cell::get))
+    };
+    CONFINED.scope(std::cell::Cell::new(None), watch).await
+}
+
 /// Run to completion with `input`, or nothing, on standard input. Killed, with
 /// its group, after `limit` ([`ErrorKind::TimedOut`]), after `most` bytes on
 /// one output stream, and when this future is dropped.
@@ -168,7 +187,13 @@ async fn run_group(
     } else {
         Stdio::null()
     };
+    let start = std::time::Instant::now();
     let (mut child, group) = KillGroup::spawn(command, [stdin, Stdio::piped(), Stdio::piped()])?;
+    // Nobody may be watching.
+    let _ =
+        CONFINED.try_with(|seen| seen.set(SandboxMode::weakest(seen.get(), Some(command.mode()))));
+    // Copying files for it was part of the run.
+    let left = limit.saturating_sub(start.elapsed());
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let feed = async {
         if let (Some(mut stdin), Some(input)) = (stdin, input) {
@@ -189,13 +214,14 @@ async fn run_group(
             stderr,
         })
     };
-    let output = tokio::time::timeout(limit, run).await.unwrap_or_else(|_| {
+    let mut output = tokio::time::timeout(left, run).await.unwrap_or_else(|_| {
         Err(Error::new(
             ErrorKind::TimedOut,
             format!("timed out after {}s", limit.as_secs()),
         ))
     })?;
     group.disarm();
+    output.status = command.status(output.status);
     match command.sandbox_failure(&output) {
         Some(error) => Err(error),
         None => Ok(output),
@@ -429,9 +455,7 @@ pub(crate) async fn check_text(
     source: &str,
     config: &ProverConfig,
 ) -> Result<Output> {
-    let dir = tempfile::Builder::new()
-        .prefix("echidna-")
-        .tempdir()
+    let dir = super::sandbox::Scratch::new()
         .with_context(|| format!("{prover}: creating the input directory"))?;
     let input = dir.path().join(file_name);
     tokio::fs::write(&input, source)
@@ -450,6 +474,7 @@ pub(crate) async fn check_text(
 mod tests {
     use super::*;
     use crate::core::{Goal, ProofState, Term};
+    use crate::provers::outcome::ProverOutcome;
     use crate::provers::{ProverFactory, ProverKind};
     use std::time::Instant;
 
@@ -636,6 +661,53 @@ mod tests {
         println!("never started a process: {unreached:?}");
     }
 
+    /// A prover that cannot be started has said nothing about the proof. Every
+    /// backend has to report that as an error: "not proved" would be a verdict.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_prover_that_cannot_start_gives_no_verdict() {
+        let mut wrong = Vec::new();
+        for kind in ProverKind::all() {
+            if !ProverFactory::runs_external_binary(kind) {
+                continue;
+            }
+            let config = ProverConfig {
+                executable: "/nonexistent/prover".into(),
+                timeout: 5,
+                ..ProverConfig::default()
+            };
+            let backend = ProverFactory::create(kind, config).unwrap();
+            let built = ProofState {
+                goals: vec![Goal {
+                    id: "g".to_string(),
+                    target: Term::Const("p".to_string()),
+                    hypotheses: vec![],
+                }],
+                ..ProofState::default()
+            };
+            let parsed = backend.parse_string(sample(kind)).await.ok();
+            for (how, state) in [("built", Some(built)), ("parsed", parsed)] {
+                let Some(state) = state else { continue };
+                // Without a source these two look only for open goals.
+                if how == "built" && matches!(kind, ProverKind::Coq | ProverKind::Lean) {
+                    continue;
+                }
+                match backend.check(&state).await.unwrap() {
+                    ProverOutcome::Proved { .. } | ProverOutcome::NoProofFound { .. } => {
+                        wrong.push(format!("{kind:?} ({how}): a verdict"));
+                    },
+                    ProverOutcome::ProverError { detail, .. }
+                        if detail.to_lowercase().contains("failed to run")
+                            && !detail.contains("No such file") =>
+                    {
+                        wrong.push(format!("{kind:?} ({how}): no reason in `{detail}`"));
+                    },
+                    _ => {},
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// A source the backend for `kind` will hand to its prover.
     fn sample(kind: ProverKind) -> &'static str {
         match kind {
@@ -676,6 +748,13 @@ mod tests {
             for start in [".output()", ".spawn()", ".status()", "process::Command"] {
                 if squeezed.contains(start) {
                     faults.push(format!("{name}: {start}"));
+                }
+            }
+            // The sandbox would not know it for echidna's own, so what a prover
+            // writes there would be lost.
+            for made in ["tempdir()", "tempdir_in("] {
+                if squeezed.contains(made) {
+                    faults.push(format!("{name}: {made} instead of sandbox::Scratch"));
                 }
             }
         }

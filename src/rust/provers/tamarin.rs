@@ -162,8 +162,9 @@ impl TamarinBackend {
                 "Tamarin analysis incomplete: could not decide all lemmas"
             ));
         }
-        // Tamarin itself warns that "the analysis results might be wrong".
-        if output.contains("wellformedness check") {
+        // Tamarin itself warns that "the analysis results might be wrong". Before the
+        // summary it says when all these checks were successful.
+        if summary.contains("wellformedness check") {
             return Err(anyhow!(
                 "Tamarin wellformedness checks failed: {}",
                 verdict::excerpt(summary)
@@ -423,8 +424,8 @@ impl ProverBackend for TamarinBackend {
         };
 
         // Write .spthy to a temporary file (tamarin-prover requires a file)
-        let tmp_dir =
-            tempfile::tempdir().context("Failed to create temporary directory for Tamarin")?;
+        let tmp_dir = super::sandbox::Scratch::new()
+            .context("Failed to create temporary directory for Tamarin")?;
         let tmp_file = tmp_dir.path().join("theory.spthy");
         tokio::fs::write(&tmp_file, &spthy_code)
             .await
@@ -639,7 +640,8 @@ end
         let b = TamarinBackend::new(ProverConfig::default());
         let run = |lemmas: &str| {
             format!(
-                "theory T begin\n/* this theory is verified */\nlemma a: \"F\"\nend\n\
+                "theory T begin\n/* this theory is verified */\nlemma a: \"F\"\n\
+                 /* All wellformedness checks were successful. */\nend\n\
                  ==============\nsummary of summaries:\n\nanalyzed: t.spthy\n\n{lemmas}\n"
             )
         };

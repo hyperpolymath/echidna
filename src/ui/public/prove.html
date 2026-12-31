@@ -55,7 +55,8 @@
       border-radius: 6px;
       padding: 18px;
     }
-    label {
+    label, h3 {
+      font-weight: inherit;
       display: block;
       color: var(--muted);
       font-size: 0.8em;
@@ -112,7 +113,11 @@
       font-size: 0.9em;
     }
     .examples { margin-top: 8px; font-size: 0.8em; }
-    .examples a {
+    .examples button {
+      background: none;
+      font-weight: inherit;
+      margin-top: 0;
+      padding: 4px 0;
       color: var(--accent);
       cursor: pointer;
       margin-right: 12px;
@@ -128,28 +133,28 @@
       <code>cargo run -- server --cors</code> and aim this page at it.</div>
   </header>
 
-  <div class="layout">
+  <main class="layout">
     <section class="panel">
       <div class="row">
         <div>
-          <label>API base</label>
+          <label for="api">API base</label>
           <input id="api" value="http://127.0.0.1:8081">
         </div>
         <div style="flex:0 0 auto;align-self:end">
-          <span id="health" class="pill">unknown</span>
+          <output id="health" class="pill">unknown</output>
         </div>
       </div>
 
-      <label>Prover</label>
+      <label for="prover">Prover</label>
       <select id="prover"><option>loading…</option></select>
 
       <div class="row">
         <div>
-          <label>Timeout (s)</label>
+          <label for="timeout">Timeout (s)</label>
           <input id="timeout" type="number" value="30" min="1">
         </div>
         <div>
-          <label>Neural assist</label>
+          <label for="neural">Neural assist</label>
           <select id="neural">
             <option value="true">on</option>
             <option value="false">off</option>
@@ -157,12 +162,12 @@
         </div>
       </div>
 
-      <label>Content</label>
+      <label for="content">Content</label>
       <textarea id="content" spellcheck="false" placeholder="Paste theorem / SMT-LIB / proof script here"></textarea>
       <div class="examples">
         examples:
-        <a data-ex="z3-sat">Z3 SAT</a>
-        <a data-ex="z3-unsat">Z3 UNSAT</a>
+        <button type="button" data-ex="z3-sat">Z3 SAT</button>
+        <button type="button" data-ex="z3-unsat">Z3 UNSAT</button>
       </div>
 
       <button id="go">Prove</button>
@@ -171,17 +176,17 @@
 
     <section class="panel">
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <strong style="color:var(--muted);font-size:0.85em;letter-spacing:1px">RESULT</strong>
-        <span id="outcome" class="pill">idle</span>
+        <h2 style="color:var(--muted);font-size:0.85em;letter-spacing:1px;margin:0">RESULT</h2>
+        <output id="outcome" class="pill">idle</output>
       </div>
       <div class="meta">
         <span>goals: <span id="goals">—</span></span>
         <span>elapsed: <span id="elapsed">—</span> ms</span>
       </div>
-      <label>Response</label>
-      <pre id="out">// no request yet</pre>
+      <h3 id="response">Response</h3>
+      <pre id="out" tabindex="0" role="region" aria-labelledby="response">// no request yet</pre>
     </section>
-  </div>
+  </main>
 
 <script>
 const $ = (id) => document.getElementById(id);

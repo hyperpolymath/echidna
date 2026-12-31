@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// GNN model training integration with health monitoring
+
+//! GNN model training integration with health monitoring
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;

@@ -723,50 +723,25 @@ impl MetamathParser {
         Ok(parser.database)
     }
 
-    /// Tokenize Metamath source
+    /// The words of the source, which blanks separate, without the comments from
+    /// `$(` to `$)`. A bracket alone is a symbol, as in `( ph -> ps )`.
     fn tokenize(content: &str) -> VecDeque<String> {
-        let mut tokens = VecDeque::new();
-        let mut current_token = String::new();
         let mut in_comment = false;
-
-        for line in content.lines() {
-            for ch in line.chars() {
-                if in_comment {
-                    if ch == ')' {
-                        in_comment = false;
-                    }
-                    continue;
-                }
-
-                match ch {
-                    '$' => {
-                        if !current_token.is_empty() {
-                            tokens.push_back(current_token.clone());
-                            current_token.clear();
-                        }
-                        current_token.push('$');
-                    },
-                    '(' => {
-                        in_comment = true;
-                    },
-                    c if c.is_whitespace() => {
-                        if !current_token.is_empty() {
-                            tokens.push_back(current_token.clone());
-                            current_token.clear();
-                        }
-                    },
-                    c => {
-                        current_token.push(c);
-                    },
-                }
-            }
-        }
-
-        if !current_token.is_empty() {
-            tokens.push_back(current_token);
-        }
-
-        tokens
+        content
+            .split_ascii_whitespace()
+            .filter(|word| match *word {
+                "$(" => {
+                    in_comment = true;
+                    false
+                },
+                "$)" => {
+                    in_comment = false;
+                    false
+                },
+                _ => !in_comment,
+            })
+            .map(str::to_owned)
+            .collect()
     }
 
     /// Parse all statements
@@ -778,6 +753,8 @@ impl MetamathParser {
                 "${" => self.push_scope(),
                 "$}" => self.pop_scope()?,
                 "$d" => self.parse_disjoint()?,
+                // Another file, which metamath reads itself.
+                "$[" => while self.tokens.pop_front().is_some_and(|word| word != "$]") {},
                 "$f" => self.parse_floating(None)?,
                 "$e" => self.parse_essential(None)?,
                 "$a" => self.parse_axiomatic(None)?,
@@ -790,9 +767,10 @@ impl MetamathParser {
                             "$e" => self.parse_essential(Some(token))?,
                             "$a" => self.parse_axiomatic(Some(token))?,
                             "$p" => self.parse_provable(Some(token))?,
-                            _ => {
-                                // Not a statement type - might be end of file
-                                break;
+                            other => {
+                                return Err(anyhow!(
+                                    "Metamath parse error: `{other}` after `{token}`, which starts no statement"
+                                ));
                             },
                         }
                     } else {
@@ -1040,6 +1018,25 @@ mod tests {
     }
 
     /// Output of a real metamath 0.200 on small databases.
+    /// Regression: a comment ended the parse, a bracket began one, and the last
+    /// word of a line was glued to the first one of the next.
+    #[test]
+    fn a_file_is_read_to_its_end() {
+        let text = "$( A comment (with brackets) and a $p in it. $)\n$c ( ) -> wff |- $.\n\
+                    $v p q $.\nwp $f wff p $.\nwq $f wff q $.\n\
+                    wi $a wff ( p -> q ) $.\n$( More. $)\nax $a |- ( p -> p ) $.\n\
+                    th $p |- ( p -> p ) $= wp ax $.\n";
+        let database = MetamathParser::parse(text).unwrap();
+        assert_eq!(database.statements.len(), 5);
+        match &database.statements["th"] {
+            MetamathStatement::Provable { expression, .. } => {
+                assert_eq!(expression, &["(", "p", "->", "p", ")"]);
+            },
+            other => panic!("{other:?}"),
+        }
+        assert!(MetamathParser::parse("$c a $.\nstray words\n").is_err());
+    }
+
     #[test]
     fn verdict_needs_a_clean_run_over_a_theorem() {
         let backend = MetamathBackend::new(ProverConfig::default());

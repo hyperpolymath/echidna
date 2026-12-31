@@ -164,9 +164,9 @@ link:reports/2026-11-01-routing-and-rule-engine-recon.adoc[`+docs/reports/2026-1
 . *Dispatch* (`+dispatch.rs+`) — `+ProverDispatcher::select_prover+`
 picks the backend; under `+with_verisim+`, `+VeriSimAdvisor+` queries
 `+mv_prover_success_by_class+` for historical success-rate hints.
-. *Sandbox* (`+provers/sandbox.rs+`) — a prover runs under bubblewrap when
-`+--sandbox bwrap+` or `+ECHIDNA_SANDBOX=bwrap+` asks for it, and is not started
-where that is not possible.
+. *Sandbox* (`+provers/sandbox.rs+`) — a prover runs under bubblewrap, and is
+not started where that is not possible. `+--sandbox none+` or
+`+ECHIDNA_SANDBOX=none+` turns it off, and `+trust.sandbox+` in the result says so.
 . *Portfolio cross-check* (`+verification/portfolio.rs+`) — for SMT, run
 two independent solvers; ✓ if both agree.
 . *Certificate verification* (`+verification/certificates.rs+`) — replay
@@ -243,7 +243,7 @@ see link:../RSR_COMPLIANCE.adoc[`+RSR_COMPLIANCE.adoc+`]
 REPL, server
 
 |`+crates/+` |Rust |Extracted workspace members (`+echidna-core+`,
-`+-mcp+`, `+-wire+`, `+-core-spark+`, `+typed_wasm+`)
+`+-mcp+`, `+-wire+`, `+-core-creusot+`, `+typed_wasm+`)
 
 |`+src/julia/+` |Julia |ML sidecar (GNN, logistic regression, training,
 eval)

@@ -92,7 +92,7 @@ impl DafnyBackend {
 
     /// Run Dafny on `source`, in a file with the extension Dafny insists on.
     async fn run_source(&self, source: &str) -> Result<bool> {
-        let dir = tempfile::tempdir().context("Failed to create temp dir")?;
+        let dir = super::sandbox::Scratch::new().context("Failed to create temp dir")?;
         let path = dir.path().join("goal.dfy");
         tokio::fs::write(&path, source.as_bytes())
             .await

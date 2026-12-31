@@ -208,8 +208,15 @@ impl fmt::Display for ProverOutcome {
 /// `limit_secs` is used only when the error is classified as `Timeout`, so
 /// the outcome preserves the budget that was in effect.
 pub fn classify_anyhow_error(err: &anyhow::Error, limit_secs: u64) -> ProverOutcome {
-    let msg = format!("{}", err);
+    // With its causes: "Failed to run coqc" alone does not say why.
+    let msg = format!("{err:#}");
     let lower = msg.to_lowercase();
+
+    // 0. The prover was not started, whatever bubblewrap says about it.
+    if lower.contains(super::sandbox::NO_SANDBOX) {
+        return ProverOutcome::SystemError { detail: msg };
+    }
+
     // A context such as "Failed to run coqc" hides the message of its cause.
     let caused_by_timeout = err.chain().any(|cause| {
         cause
@@ -261,9 +268,10 @@ pub fn classify_anyhow_error(err: &anyhow::Error, limit_secs: u64) -> ProverOutc
 }
 
 /// Extract a concise feature name from an "unsupported X" message.
+/// (`to_ascii_lowercase` keeps the length, so a place in it is one in the message.)
 /// Heuristic — falls back to the full message when we can't find the tail.
 fn extract_feature(msg: &str) -> String {
-    let lower = msg.to_lowercase();
+    let lower = msg.to_ascii_lowercase();
     if let Some(idx) = lower.find("unsupported") {
         let tail = &msg[idx + "unsupported".len()..];
         let tail = tail.trim_start_matches([':', ' ', '\t', '"']);
@@ -278,7 +286,7 @@ fn extract_feature(msg: &str) -> String {
 /// Extract a line / character offset from a parser error message.
 /// Looks for patterns like "at line 5" or "line 12:".
 fn extract_location(msg: &str) -> Option<usize> {
-    let lower = msg.to_lowercase();
+    let lower = msg.to_ascii_lowercase();
     let needles = ["at line ", "line ", "at offset "];
     for needle in &needles {
         if let Some(idx) = lower.find(needle) {
@@ -328,6 +336,140 @@ mod tests {
         ];
         let unique: std::collections::HashSet<&&str> = all.iter().collect();
         assert_eq!(all.len(), unique.len());
+    }
+
+    /// What each outcome is, by the four questions that can be asked of it:
+    /// conclusive, worth a retry, the fault of the input, suspect premises.
+    #[test]
+    fn every_outcome_answers_the_questions_about_it() {
+        let text = String::new;
+        let (detail, reason) = (None, None);
+        for (outcome, answers) in [
+            (
+                ProverOutcome::Proved { elapsed_ms: 1 },
+                [true, false, false, false],
+            ),
+            (
+                ProverOutcome::NoProofFound {
+                    elapsed_ms: 1,
+                    reason,
+                },
+                [true, false, false, false],
+            ),
+            (
+                ProverOutcome::InvalidInput {
+                    reason: text(),
+                    location: None,
+                },
+                [false, false, true, false],
+            ),
+            (
+                ProverOutcome::UnsupportedFeature { feature: text() },
+                [false, false, true, false],
+            ),
+            (
+                ProverOutcome::Timeout { limit_secs: 1 },
+                [false, true, false, false],
+            ),
+            (
+                ProverOutcome::InconsistentPremises { detail },
+                [true, false, false, true],
+            ),
+            (
+                ProverOutcome::ProverError {
+                    detail: text(),
+                    exit_code: None,
+                },
+                [false; 4],
+            ),
+            (ProverOutcome::SystemError { detail: text() }, [false; 4]),
+        ] {
+            let said = [
+                outcome.is_conclusive(),
+                outcome.is_retryable(),
+                outcome.is_input_problem(),
+                outcome.has_suspect_premises(),
+            ];
+            assert_eq!(said, answers, "{outcome:?}");
+        }
+    }
+
+    /// Each phrase decides by itself, whatever stands around it.
+    #[test]
+    fn every_phrase_of_an_error_decides_by_itself() {
+        for (phrases, status) in [
+            (&["timeout", "timed out"][..], "TIMEOUT"),
+            (&["unsupported", "not supported"], "UNSUPPORTED_FEATURE"),
+            (
+                &[
+                    "parse error",
+                    "syntax error",
+                    "unexpected token",
+                    "not declared",
+                    "undeclared",
+                ],
+                "INVALID_INPUT",
+            ),
+            (
+                &[
+                    "failed to spawn",
+                    "failed to execute",
+                    "no such file",
+                    "permission denied",
+                    "os error",
+                    "io error",
+                ],
+                "SYSTEM_ERROR",
+            ),
+            (&["something else"], "PROVER_ERROR"),
+        ] {
+            for phrase in phrases {
+                for error in [
+                    anyhow::anyhow!("it said: {phrase}, x"),
+                    anyhow::anyhow!("{}", phrase.to_uppercase()),
+                    anyhow::anyhow!("{phrase}").context("Failed to run it"),
+                ] {
+                    let outcome = classify_anyhow_error(&error, 7);
+                    assert_eq!(outcome.status_str(), status, "{error:#}");
+                }
+            }
+        }
+        let late = std::io::Error::new(std::io::ErrorKind::TimedOut, "late");
+        let late = anyhow::Error::new(late).context("Failed to run it");
+        assert_eq!(
+            classify_anyhow_error(&late, 7),
+            ProverOutcome::Timeout { limit_secs: 7 }
+        );
+        let gone = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "gone");
+        let gone = classify_anyhow_error(&anyhow::Error::new(gone), 7);
+        assert_eq!(gone.status_str(), "PROVER_ERROR");
+    }
+
+    /// The feature and the line come out of the message. A letter that is longer in
+    /// lower case than in upper case, as `İ` is, used to make the cut miss, or panic.
+    #[test]
+    fn the_message_is_cut_where_it_should_be() {
+        for (message, feature) in [
+            ("Unsupported logic QF_X", "logic QF_X"),
+            ("İİİ é unsupported: \"é\")", "é"),
+            ("İİİİİİ unsupported", "İİİİİİ unsupported"),
+            (
+                "quantifiers are not supported",
+                "quantifiers are not supported",
+            ),
+        ] {
+            assert_eq!(extract_feature(message), feature);
+        }
+        for (message, line) in [
+            ("parse error at line 5", Some(5)),
+            ("Line 12: syntax error", Some(12)),
+            ("at offset 99", Some(99)),
+            ("İİİİ é line 7é", Some(7)),
+            ("İİİİİİ line ", None),
+            ("on the line", None),
+        ] {
+            assert_eq!(extract_location(message), line, "{message}");
+        }
     }
 
     #[test]

@@ -19,28 +19,31 @@ PRF	covered	agda	.github/workflows/agda-meta-checker.yml
 TSF	covered	idris2	scripts/abi-fixtures.sh
 CDF	covered	rust	tests/drift_test.rs
 PBT	covered	rust	tests/property_tests.rs
-MUT	planned	-	s3 echidna sweep 3 (B grade)
+MUT	covered	bash	scripts/ci/run-mutants.sh
 FUZ	covered	rust	fuzz/fuzz_targets/fuzz_parsers.rs
-CMP	planned	-	s3 echidna sweep 3 (B grade)
-CHS	planned	-	s3 echidna sweep 3 (B grade)
-DEP	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-SEC	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-USA	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-IOP	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-SAF	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-PER	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-FUN	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-VER	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-ACC	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-MNT	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-PRI	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-OBS	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-RPR	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-PRT	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-B-LAT	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-B-THR	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-B-MEM	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-B-STA	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-B-BLD	planned	-	s4 echidna sweep 4 (all 18 plus extras)
+CMP	covered	rust	tests/compatibility_test.rs
+CHS	covered	rust	tests/zigzag_test.rs
+DEP	covered	rust	tests/zigzag_test.rs
+SEC	covered	rust	tests/sandbox_test.rs
+SEC	covered	rust	tests/security_aspect_tests.rs
+USA	covered	rust	tests/quality_aspects_test.rs
+IOP	covered	rust	tests/quality_aspects_test.rs
+SAF	covered	rust	src/rust/provers/process.rs
+PER	covered	rust	tests/performance_check.rs
+FUN	covered	rust	tests/quality_aspects_test.rs
+VER	covered	rust	tests/quality_aspects_test.rs
+ACC	covered	rust	tests/quality_aspects_test.rs
+ACC	covered	shell	scripts/ci/check-accessibility.sh
+MNT	covered	rust	tests/maintainability_test.rs
+PRI	covered	rust	tests/quality_aspects_test.rs
+OBS	covered	rust	tests/quality_aspects_test.rs
+RPR	covered	rust	tests/quality_aspects_test.rs
+RPR	covered	bash	.github/workflows/container-ci.yml
+PRT	covered	bash	scripts/ci/check-image-sandbox.sh
+B-LAT	covered	rust	benches/limits.rs
+B-THR	covered	rust	benches/limits.rs
+B-MEM	covered	rust	benches/limits.rs
+B-STA	covered	rust	benches/limits.rs
+B-BLD	covered	shell	scripts/ci/run-benchmarks.sh
 B-ENG	planned	-	s4 echidna sweep 4 (all 18 plus extras)
-B-FFI	planned	-	s4 echidna sweep 4 (all 18 plus extras)
+B-FFI	covered	rust	benches/limits.rs

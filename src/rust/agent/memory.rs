@@ -277,7 +277,7 @@ impl VeriSimDBProofStore {
             "model": "default"
         });
 
-        let http = reqwest::Client::builder()
+        let http = crate::http::client_for(&julia_url)
             .timeout(std::time::Duration::from_secs(5))
             .build()?;
 

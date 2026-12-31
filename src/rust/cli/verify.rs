@@ -25,7 +25,7 @@ pub(crate) async fn verify_command(
     info!("Verifying proof: {}", file.display());
 
     let kind = detect_prover(prover_kind, &file)?;
-    let mut config = dispatch_config(kind, timeout, true, executable, library, None, "none")?;
+    let mut config = dispatch_config(kind, timeout, true, executable, library, None, None)?;
     config.args = prover_args;
     let labels = RunLabels {
         progress: "Verifying proof...",

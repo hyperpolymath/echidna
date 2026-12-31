@@ -239,7 +239,7 @@ impl ProverBackend for StormBackend {
     }
 
     async fn verify_proof(&self, state: &ProofState) -> Result<bool> {
-        let tmp_dir = tempfile::tempdir().context("STORM: temporary directory")?;
+        let tmp_dir = super::sandbox::Scratch::new().context("STORM: temporary directory")?;
         let model_file = tmp_dir.path().join("model");
         // Check the model that was given. The JANI export carries the goals
         // but not the model, so its verdict would be about an empty system.

@@ -58,13 +58,17 @@ pub struct JuliaCoprocessorBridge {
     client: reqwest::Client,
 }
 
+fn service_url() -> String {
+    std::env::var("ECHIDNA_JULIA_COPROC_URL").unwrap_or_else(|_| DEFAULT_URL.to_string())
+}
+
 impl JuliaCoprocessorBridge {
     /// Construct a bridge with reported `kind` and assumed capabilities.
     /// Call `probe()` afterwards to refresh `health` and `capabilities`
     /// from the live endpoint.
     /// Returns an error if the HTTP client cannot be initialized.
     pub fn new(kind: CoprocessorKind, capabilities: CoprocessorCapabilities) -> Result<Self> {
-        Self::with_builder(kind, capabilities, reqwest::Client::builder())
+        Self::with_builder(kind, capabilities, crate::http::client_for(&service_url()))
     }
 
     fn with_builder(
@@ -72,8 +76,6 @@ impl JuliaCoprocessorBridge {
         capabilities: CoprocessorCapabilities,
         builder: reqwest::ClientBuilder,
     ) -> Result<Self> {
-        let url =
-            std::env::var("ECHIDNA_JULIA_COPROC_URL").unwrap_or_else(|_| DEFAULT_URL.to_string());
         let client = builder
             .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
             .build()
@@ -82,7 +84,7 @@ impl JuliaCoprocessorBridge {
             kind,
             capabilities,
             health: CoprocessorHealth::Unhealthy, // until probed
-            url,
+            url: service_url(),
             client,
         })
     }
