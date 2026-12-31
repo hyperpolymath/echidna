@@ -1,24 +1,19 @@
-== Core Server API Reference
+= Core Server API Reference
 
-This is the API of the `+echidna server+` binary — the service hosted at
-`+https://api.nesy-prover.dev+` and the one you get from the published
-container image. Self-hosted instances serve the same routes over plain
-HTTP on the port given to `+--port+` (default 8081); the public instance
-is the same service behind a TLS-terminating proxy.
+This is the API of the `+echidna server+` binary. It serves plain HTTP on the
+port given to `+--port+` (default 8081). No public instance is running yet.
 
-Every route below is documented from `+src/rust/server.rs+`. There is no
-authentication; the public instance is rate-limited and caps request
-bodies, so treat it as an evaluation endpoint rather than a backend for
-production workloads.
+Every route below is documented from `+src/rust/server/+`. There is no
+authentication, so do not expose the server to untrusted callers.
 
 Prover names are the `+ProverKind+` variant names — `+Z3+`, `+CVC5+`,
 `+Coq+`, `+Lean+`, `+Isabelle+`, `+Agda+`, `+Metamath+`, `+HOLLight+`,
 and so on. Use `+/api/provers+` for the list your instance actually
 exposes.
 
-=== Service
+== Service
 
-==== Health
+=== Health
 
 ....
 GET /api/health
@@ -33,7 +28,7 @@ GET /api/health
 availability and pipeline state. `+GET /.well-known/groove+` returns the
 service’s Groove capability manifest.
 
-==== List provers
+=== List provers
 
 ....
 GET /api/provers
@@ -44,9 +39,9 @@ GET /api/provers
 { "provers": [ { "name": "Z3", "tier": 1, "complexity": 2 } ] }
 ----
 
-=== Proving and verification
+== Proving and verification
 
-==== Verify a proof or SMT script
+=== Verify a proof or SMT script
 
 ....
 POST /api/verify
@@ -110,7 +105,7 @@ example because the solver binary is not pinned. `+trust_level+` is 1 to 5.
 `+POST /api/verify_parallel+` takes the same request shape and
 dispatches across the portfolio.
 
-==== Verify with raw prover output
+=== Verify with raw prover output
 
 ....
 POST /api/verify_raw
@@ -127,7 +122,7 @@ directly, which is what you want when debugging a script:
 { "valid": true, "exit_code": 0, "stdout": "unsat\n", "stderr": "", "message": "" }
 ----
 
-==== Prove a goal
+=== Prove a goal
 
 ....
 POST /api/prove
@@ -150,7 +145,7 @@ for `+/api/verify+`. `+timeout+` and `+neural+` are accepted but have no effect:
 the server's dispatcher timeout applies, and this route does no neural
 premise selection.
 
-==== Suggest tactics
+=== Suggest tactics
 
 ....
 POST /api/suggest
@@ -174,7 +169,7 @@ Suggestions come from the Julia ML service when it is reachable and fall
 back to the prover’s built-in heuristics otherwise, so this route works
 on instances with no ML sidecar.
 
-==== Search
+=== Search
 
 ....
 GET /api/search?q=<pattern>
@@ -187,11 +182,11 @@ The `+q+` parameter is required; a request without it returns 400.
 { "results": ["Nat.add_0_r"], "count": 1 }
 ----
 
-=== Interactive sessions
+== Interactive sessions
 
 Sessions hold proof state in server memory across tactic applications.
 
-==== Create a session
+=== Create a session
 
 ....
 POST /api/session/create
@@ -207,7 +202,7 @@ POST /api/session/create
 { "session_id": "b3f1c2de-..." }
 ----
 
-==== Inspect and drive a session
+=== Inspect and drive a session
 
 ....
 GET  /api/session/{id}/state
@@ -221,7 +216,7 @@ takes `+{ "tactic": "induction n" }+` and reports
 `+{ "success": true, "complete": false, "goals_remaining": 2, ... }+`.
 `+tree+` returns the proof tree built so far.
 
-=== Other routes
+== Other routes
 
 `+POST /api/agent/plan+` performs Pareto-ranked prover selection from
 goal aspect tags. `+GET /api/aspect-tags+` lists the tag vocabulary.

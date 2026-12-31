@@ -59,7 +59,7 @@ fn every_route_is_documented_and_every_documented_route_is_there() {
 fn examples(title: &str) -> Vec<Value> {
     let page = read(API);
     let section = page
-        .split("\n==== ")
+        .split("\n=== ")
         .find(|section| section.starts_with(title))
         .unwrap_or_else(|| panic!("no section {title}"));
     let mut parts = section.split("\n[source,json]\n----\n");

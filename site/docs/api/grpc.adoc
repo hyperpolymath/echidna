@@ -1,11 +1,11 @@
-== gRPC Interface Reference
+= gRPC Interface Reference
 
 The `+echidna-grpc+` binary is an optional self-hosted service listening
 on `+localhost:50051+`. The authoritative schema is
 `+src/interfaces/grpc/proto/echidna.proto+`; everything below is taken
 from it.
 
-=== Service definition
+== Service definition
 
 [source,protobuf]
 ----
@@ -20,9 +20,9 @@ service ProofService {
 }
 ----
 
-=== Methods
+== Methods
 
-==== SubmitProof
+=== SubmitProof
 
 Submit a goal for verification. `+prover+` is the `+ProverKind+` enum
 and the timeout is expressed in seconds.
@@ -49,7 +49,7 @@ message ProofResponse {
 `+GetProofStatus+` takes `+{ proof_id }+` and returns the same
 `+ProofResponse+`.
 
-==== StreamProof
+=== StreamProof
 
 Streams progress for a proof that has already been submitted, so the
 request is just its identifier:
@@ -68,7 +68,7 @@ message ProofUpdate {
 }
 ----
 
-==== ApplyTactic
+=== ApplyTactic
 
 Note the field names: `+tactic_name+` and a repeated `+tactic_args+`.
 
@@ -86,16 +86,16 @@ message TacticResponse {
 }
 ----
 
-==== CancelProof
+=== CancelProof
 
 Takes `+{ proof_id }+`, returns `+{ success }+`.
 
-==== ListProvers
+=== ListProvers
 
 Takes an empty request and returns `+ProverInfo+` entries carrying kind,
 version, tier, complexity, and availability.
 
-==== SuggestTactics
+=== SuggestTactics
 
 Keyed by proof, not by goal text:
 
@@ -114,7 +114,7 @@ message Tactic {
 }
 ----
 
-=== Connecting
+== Connecting
 
 [source,bash]
 ----

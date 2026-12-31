@@ -1,4 +1,4 @@
-== GraphQL Interface Reference
+= GraphQL Interface Reference
 
 The `+echidna-graphql+` binary is an optional self-hosted service. It
 binds `+127.0.0.1:8082+` by default over plain HTTP and serves both the
@@ -22,9 +22,9 @@ routes only the latter through `+ProverDispatcher+`. The independent
 
 Documented from `+src/interfaces/graphql/{main,schema}.rs+`.
 
-=== Queries
+== Queries
 
-==== provers
+=== provers
 
 [source,graphql]
 ----
@@ -39,7 +39,7 @@ query {
 }
 ----
 
-==== proofState
+=== proofState
 
 Takes `+id+`, not a session identifier:
 
@@ -59,7 +59,7 @@ query {
 }
 ----
 
-==== listProofs
+=== listProofs
 
 [source,graphql]
 ----
@@ -73,7 +73,7 @@ query {
 }
 ----
 
-==== suggestTacticsByProofId
+=== suggestTacticsByProofId
 
 The query form of tactic suggestion, keyed by an existing proof:
 
@@ -89,7 +89,7 @@ query {
 }
 ----
 
-==== proverStatus
+=== proverStatus
 
 [source,graphql]
 ----
@@ -100,9 +100,9 @@ query {
 }
 ----
 
-=== Mutations
+== Mutations
 
-==== submitProof
+=== submitProof
 
 [source,graphql]
 ----
@@ -115,7 +115,7 @@ mutation {
 }
 ----
 
-==== applyTactic
+=== applyTactic
 
 `+proofId+`, `+tactic+`, and `+args+` are all required; pass an empty
 list when the tactic takes no arguments:
@@ -132,7 +132,7 @@ mutation {
 }
 ----
 
-==== verifyProof
+=== verifyProof
 
 Verifies prover source directly, without a proof session:
 
@@ -149,7 +149,7 @@ mutation {
 }
 ----
 
-==== suggestTactics
+=== suggestTactics
 
 Tactic suggestion is a *mutation*, not a query, and takes a goal state
 rather than a proof identifier:
@@ -165,7 +165,7 @@ mutation {
 }
 ----
 
-==== cancelProof
+=== cancelProof
 
 [source,graphql]
 ----
