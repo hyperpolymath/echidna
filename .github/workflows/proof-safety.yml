@@ -55,6 +55,8 @@ jobs:
           ECHIDNA_REQUIRE_SANDBOX: '1'
         run: |
           cargo test --locked --test sandbox_test --test cli_prove_dispatch_test -- --nocapture
+      - name: Break the coverage manifest on purpose and see it noticed
+        run: bash scripts/ci/test-check-proven-coverage.sh
       - name: Break every contract on purpose and see it noticed
         run: bash scripts/ci/test-check-contracts.sh
       - name: Hold the repository to its Must and Trust contracts
