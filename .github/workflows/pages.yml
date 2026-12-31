@@ -15,6 +15,7 @@ on:
       - 'echidna-playground/index.html'
       - 'echidna-playground/styles.css'
       - '.github/workflows/pages.yml'
+      - 'scripts/ci/check-accessibility.sh'
   workflow_dispatch:
 # The build job compiles and runs another repository's code, so it gets no
 # write token: only deploy may publish.
@@ -27,8 +28,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    container:
-      image: ghcr.io/stefan-hoeck/idris2-pack@sha256:f0758996a931fb35d9ecb1de273c4d59dabe2a09b433afc7e357f65a08b7e1ff
     steps:
       - name: Checkout Site
         uses: actions/checkout@v7.0.1
@@ -39,11 +38,15 @@ jobs:
           ref: ad7c3012f4de54b8360f006bfc92aa30b8e33798 # main 2026-12-30
           path: .ddraig-ssg
           persist-credentials: false
-      - name: Compile Ddraig
-        working-directory: .ddraig-ssg
-        run: idris2 Ddraig.idr -o ddraig
+      # Ddraig is compiled and run inside the Idris image. The rest of the job
+      # runs on the runner, whose Chrome the accessibility check needs.
       - name: Build site
-        run: ./.ddraig-ssg/build/exec/ddraig build site _site https://nesy-prover.dev
+        env:
+          IDRIS_IMAGE: ghcr.io/stefan-hoeck/idris2-pack@sha256:f0758996a931fb35d9ecb1de273c4d59dabe2a09b433afc7e357f65a08b7e1ff
+        run: |
+          podman run --rm -v "$PWD:/work" -w /work "$IDRIS_IMAGE" sh -ec '
+            (cd .ddraig-ssg && idris2 Ddraig.idr -o ddraig)
+            ./.ddraig-ssg/build/exec/ddraig build site _site https://nesy-prover.dev'
       - name: Add playground
         run: |
           mkdir -p _site/playground
@@ -83,6 +86,15 @@ jobs:
           done < <(find _site -name '*.html')
           [ "$broken" -eq 0 ]
           echo "Checked $pages pages and their links."
+      # The same check as the Accessibility workflow, on the pages built here.
+      # That workflow covers the playground.
+      - name: Check accessibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t built < <(find _site -name '*.html' -not -path '_site/playground/*' | sort)
+          [ "${#built[@]}" -gt 0 ]
+          SITE_ROOT=_site scripts/ci/check-accessibility.sh "${built[@]}"
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5.0.1
         with:

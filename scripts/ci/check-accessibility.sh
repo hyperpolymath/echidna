@@ -5,13 +5,17 @@
 #
 #   check-accessibility.sh [PAGE...]
 #
+# With no PAGE, the pages kept in the repository are checked. The website is built from
+# site/, so pages.yml passes its built pages, with SITE_ROOT naming the directory they
+# were built into: links that start with "/" are then read from there.
+#
 # Needs Chrome or Chromium (CHROME names it), curl and jq. Nothing is installed: the
 # page is copied, axe is put into the copy, and Chrome prints what axe found.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 pages=("$@")
-[[ $# -gt 0 ]] || pages=(site/index.html src/ui/public/index.html src/ui/public/prove.html
+[[ $# -gt 0 ]] || pages=(src/ui/public/index.html src/ui/public/prove.html
     echidna-playground/index.html)
 chrome=${CHROME:-$(command -v google-chrome chromium chromium-browser | head -1)}
 [[ -n "$chrome" ]] || { echo "no Chrome: set CHROME" >&2; exit 2; }
@@ -34,6 +38,8 @@ for page in "${pages[@]}"; do
     # The page's own policy would keep axe out.
     copy=$dir/axe-$(basename "$page")
     sed '/http-equiv="Content-Security-Policy"/d' "$page" > "$copy"
+    [[ -z "${SITE_ROOT:-}" ]] ||
+        sed -i "s#\(href\|src\)=\"/#\1=\"file://$(realpath "$SITE_ROOT")/#g" "$copy"
     cat >> "$copy" <<HTML
 <script src="file://$work/package/axe.min.js"></script>
 <script>

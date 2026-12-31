@@ -35,8 +35,10 @@ workflow pins, and copies the playground beside them.
 Ddraig reads a strict subset of AsciiDoc and stops on anything outside it.
 It also refuses to build a page that fails its accessibility checks: one
 `+<h1>+`, no skipped heading level, alternative text on images, and keyboard
-focus on code blocks. That is not a full accessibility audit. Its default
-template also sets a Content-Security-Policy and `+no-referrer+`.
+focus on code blocks. The workflow then runs
+`+scripts/ci/check-accessibility.sh+`, which scans the built pages with
+axe-core. Neither is a full accessibility audit. Ddraig's default template
+also sets a Content-Security-Policy and `+no-referrer+`.
 
 Before upload the workflow fails if a source page has no built page, or if
 a link inside the site points at a file that is not there. It runs the same
