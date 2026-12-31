@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # The benchmark rows of the testing taxonomy: start, latency, throughput, memory,
 # build time and the C interface, each against its own limit and against the mean of
-# the last ten runs on main (scripts/ci/run-benchmarks.sh).
+# the last ten runs on main on the same kind of processor (scripts/ci/run-benchmarks.sh).
 name: Benchmarks
 on:
   push:
@@ -17,7 +17,6 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/ci/run-benchmarks.sh'
-      - '.proven/bench/**'
       - '.github/workflows/benchmarks.yml'
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -54,9 +53,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Exit 2 means that there are none yet; the committed ones are used then.
+          # Only those of the same kind of processor. Exit 2 means that there are none yet.
+          cpu=$(scripts/ci/run-benchmarks.sh cpu)
+          echo "NAME=limits-$cpu" >> "$GITHUB_ENV"
           bash kit/benchmarks/sixsigma/fetch-baseline.sh --repo "$GITHUB_REPOSITORY" \
-            --workflow benchmarks.yml --artifact 'proven-bench-<name>' --name limits \
+            --workflow benchmarks.yml --artifact 'proven-bench-<name>' --name "limits-$cpu" \
             --file limits.tsv "$RUNNER_TEMP/baselines" || [ $? = 2 ]
       - name: Measure and compare
         run: scripts/ci/run-benchmarks.sh kit "$RUNNER_TEMP/limits.tsv" "$RUNNER_TEMP/baselines"
@@ -64,6 +65,6 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'push' }}
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: proven-bench-limits
+          name: proven-bench-${{ env.NAME }}
           path: ${{ runner.temp }}/limits.tsv
           if-no-files-found: error

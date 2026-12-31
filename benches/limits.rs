@@ -9,8 +9,9 @@
 //! `sixsigma.sh` classifies: which way is better, and the limit that a value may
 //! not pass whatever the last ones were.
 //!
-//! Times depend on the machine. They are given for one machine, by the time that
-//! this one takes for a fixed piece of work, so that runners can be compared.
+//! Times depend on the machine, so they are compared with those of the same kind of
+//! processor only. No calculation stands for how fast a machine runs echidna: one that
+//! took 2.6 times as long as on another ran echidna just as fast.
 
 #[cfg(target_os = "linux")]
 #[path = "../tests/common/server.rs"]
@@ -39,9 +40,6 @@ mod limits {
     use std::hint::black_box;
     use std::time::{Duration, Instant};
 
-    /// The fixed piece of work takes this long on the machine that times are given for.
-    const REFERENCE: Duration = Duration::from_millis(10);
-
     /// The slowest of the best quarter. What else a shared machine does comes in bursts
     /// and spoils some of the values.
     fn quarter<T: Ord + Copy>(mut values: Vec<T>) -> T {
@@ -55,18 +53,8 @@ mod limits {
         start.elapsed()
     }
 
-    /// How much slower than the reference this machine is: plain sums, one after the
-    /// other, so that no vector unit counts. The best of many, as anything else that
-    /// runs can only slow it down.
-    fn slowness() -> f64 {
-        let work = || {
-            let sum = (0..10_000_000u64).fold(7u64, |sum, i| {
-                black_box(sum.wrapping_mul(0x100_0000_01b3) ^ i)
-            });
-            black_box(sum);
-        };
-        let best = (0..50).map(|_| time(work)).min().unwrap();
-        best.as_secs_f64() / REFERENCE.as_secs_f64()
+    fn ms(time: Duration) -> f64 {
+        time.as_secs_f64() * 1e3
     }
 
     fn row(name: &str, value: f64, better: &str, limit: f64) {
@@ -74,9 +62,6 @@ mod limits {
     }
 
     pub async fn measure() {
-        let slowness = slowness();
-        let ms = |time: Duration| time.as_secs_f64() * 1e3 / slowness;
-        eprintln!("this machine takes {slowness:.2} times as long as the reference");
         let place = Place::new();
 
         let version = || {
