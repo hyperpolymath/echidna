@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MPL-2.0
+# Site settings for Ddraig, which .github/workflows/pages.yml runs.
+
+[site]
+title = "ECHIDNA"
+language = "en"
+description = "ECHIDNA: a trust-hardened neurosymbolic theorem-proving platform."
+
+[[menus.main]]
+name = "Home"
+url = "/"
+
+[[menus.main]]
+name = "Documentation"
+url = "/docs/index.html"
+
+[[menus.main]]
+name = "Playground"
+url = "/playground/index.html"
+
+[[menus.main]]
+name = "Source"
+url = "https://github.com/hyperpolymath/echidna"

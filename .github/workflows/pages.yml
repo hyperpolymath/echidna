@@ -3,17 +3,26 @@
 # This workflow is managed by gh actions-lock.
 # This workflow is managed by gh actions-lock.
 # This workflow is managed by gh actions-lock.
-name: GitHub Pages
+name: GitHub Pages (Ddraig SSG)
 on:
   push:
     branches: [main, master]
+  # Build and check the site on a pull request that changes it. Deploy is
+  # skipped there.
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'echidna-playground/index.html'
+      - 'echidna-playground/styles.css'
+      - '.github/workflows/pages.yml'
+      - 'scripts/ci/check-accessibility.sh'
   workflow_dispatch:
-# The site is one static page plus the playground, copied as they are. Only
-# deploy may publish.
+# The build job compiles and runs another repository's code, so it gets no
+# write token: only deploy may publish.
 permissions:
   contents: read
 concurrency:
-  group: "pages"
+  group: "pages-${{ github.ref }}"
   cancel-in-progress: false
 jobs:
   build:
@@ -22,31 +31,76 @@ jobs:
     steps:
       - name: Checkout Site
         uses: actions/checkout@v7.0.1
-      - name: Assemble site
+      - name: Checkout Ddraig SSG
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: hyperpolymath/ddraig-ssg
+          ref: ad7c3012f4de54b8360f006bfc92aa30b8e33798 # main 2026-12-30
+          path: .ddraig-ssg
+          persist-credentials: false
+      # Ddraig is compiled and run inside the Idris image. The rest of the job
+      # runs on the runner, whose Chrome the accessibility check needs.
+      - name: Build site
+        env:
+          IDRIS_IMAGE: ghcr.io/stefan-hoeck/idris2-pack@sha256:f0758996a931fb35d9ecb1de273c4d59dabe2a09b433afc7e357f65a08b7e1ff
         run: |
-          set -euo pipefail
+          podman run --rm -v "$PWD:/work" -w /work "$IDRIS_IMAGE" sh -ec '
+            (cd .ddraig-ssg && idris2 Ddraig.idr -o ddraig)
+            ./.ddraig-ssg/build/exec/ddraig build site _site https://nesy-prover.dev'
+      - name: Add playground
+        run: |
           mkdir -p _site/playground
-          cp site/index.html site/style.css _site/
           cp echidna-playground/index.html echidna-playground/styles.css _site/playground/
+      # Ddraig certifies each page it builds. This step checks that it built
+      # them all, since an empty build once passed, and that links resolve.
       - name: Check site
+        shell: bash
         run: |
           set -euo pipefail
-          for f in index.html style.css playground/index.html playground/styles.css; do
+          pages=0
+          while IFS= read -r src; do
+            out="_site/${src#site/}"
+            out="${out%.*}.html"
+            test -s "$out" || { echo "::error::$src did not produce $out"; exit 1; }
+            pages=$((pages + 1))
+          done < <(find site -name '*.adoc' -o -name '*.md')
+          [ "$pages" -gt 0 ] || { echo "::error::site/ holds no pages"; exit 1; }
+          for f in index.html assets/style.css playground/index.html playground/styles.css; do
             test -s "_site/$f" || { echo "::error::_site/$f is missing or empty"; exit 1; }
           done
-          page=_site/index.html
-          grep -q '<html lang="en">' "$page" || { echo "::error::$page has no language"; exit 1; }
-          grep -q '<title>.' "$page" || { echo "::error::$page has no title"; exit 1; }
-          [ "$(grep -o '<h1[ >]' "$page" | wc -l)" -eq 1 ] || { echo "::error::$page needs exactly one h1"; exit 1; }
-          links=$(grep -o 'href="[^"]*"' "$page" | cut -d'"' -f2 | grep -v '^https://')
-          for l in $links; do
-            test -f "_site/$l" || { echo "::error::$page links to $l, which is not in the site"; exit 1; }
-          done
+          broken=0
+          while IFS= read -r page; do
+            while IFS= read -r link; do
+              case "$link" in http://* | https://* | mailto:* | '#'*) continue ;; *) ;; esac
+              target="${link%%#*}"
+              case "$target" in
+                /*) target="_site$target" ;;
+                *) target="$(dirname "$page")/$target" ;;
+              esac
+              case "$target" in */) target="${target}index.html" ;; *) ;; esac
+              test -f "$target" || {
+                echo "::error::$page links to $link, which is not in the site"
+                broken=1
+              }
+            done < <(grep -o 'href="[^"]*"' "$page" | cut -d'"' -f2)
+          done < <(find _site -name '*.html')
+          [ "$broken" -eq 0 ]
+          echo "Checked $pages pages and their links."
+      # The same check as the Accessibility workflow, on the pages built here.
+      # That workflow covers the playground.
+      - name: Check accessibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t built < <(find _site -name '*.html' -not -path '_site/playground/*' | sort)
+          [ "${#built[@]}" -gt 0 ]
+          SITE_ROOT=_site scripts/ci/check-accessibility.sh "${built[@]}"
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: '_site'
   deploy:
+    if: github.event_name != 'pull_request'
     permissions:
       pages: write
       id-token: write
