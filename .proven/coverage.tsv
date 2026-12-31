@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 # Checked by scripts/ci/check-proven-coverage.sh. Every listed ID must be covered
-# by a file of this repository.
+# by a file of this repository, or be `na` with `-` and a written reason.
 # id	status	language	ref
 UT	covered	rust	src/rust/dispatch.rs
 UT	covered	rust	tests/sanity_suite.rs
@@ -45,5 +45,5 @@ B-THR	covered	rust	benches/limits.rs
 B-MEM	covered	rust	benches/limits.rs
 B-STA	covered	rust	benches/limits.rs
 B-BLD	covered	shell	scripts/ci/run-benchmarks.sh
-B-ENG	planned	-	s4 echidna sweep 4 (all 18 plus extras)
+B-ENG	na	-	the machines that CI runs on have no power meter, so energy cannot be measured
 B-FFI	covered	rust	benches/limits.rs
