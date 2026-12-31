@@ -8,6 +8,13 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — benchmarks that blamed echidna for the machine, 2026-12-31
+
+* The figures of a run on `+main+` were 50 to 86 % worse than the last ones, and nothing
+was slower. They were scaled by a calculation that one of GitHub's processors takes 2.6
+times as long for, while it runs echidna as fast as another. The figures are the measured
+ones now, and are compared with runs on the same kind of processor only.
+
 ==== Changed — the energy benchmark does not apply, 2026-12-31
 
 * The machines that CI runs on have no power meter. The coverage check takes a row that
