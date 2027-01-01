@@ -46,7 +46,7 @@ jobs:
         with:
           toolchain: stable
       - name: Install cargo-mutants
-        uses: taiki-e/install-action@v2.91.6
+        uses: taiki-e/install-action@v2.91.12
         with:
           tool: cargo-mutants@27.1.0
       - name: Install native schema compilers

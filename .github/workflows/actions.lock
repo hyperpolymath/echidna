@@ -69,12 +69,12 @@ workflows:
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
         - 'dtolnay/rust-toolchain@v1'
-        - 'taiki-e/install-action@v2.91.6'
+        - 'taiki-e/install-action@v2.91.12'
     '.github/workflows/mvp-smoke.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@v1'
-        - 'taiki-e/install-action@v2.91.6'
+        - 'taiki-e/install-action@v2.91.12'
     '.github/workflows/pages.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/deploy-pages@v5.0.1'
@@ -90,12 +90,12 @@ workflows:
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@v1'
-        - 'taiki-e/install-action@v2.91.6'
+        - 'taiki-e/install-action@v2.91.12'
     '.github/workflows/s4-loop.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@v1'
-        - 'taiki-e/install-action@v2.91.6'
+        - 'taiki-e/install-action@v2.91.12'
     '.github/workflows/scorecard.yml':
         - 'metadatastician/standards@d3e4b485a2af90c92a8e18af0888cd19cb132cd9'
     '.github/workflows/secret-scanner.yml':
@@ -359,9 +359,9 @@ dependencies:
         commit: 'sha1-ab49d3c64680143e184118bed66a46419fc15519'
         owner_id: 43724913
         repo_id: 442947557
-    'taiki-e/install-action@v2.91.6':
-        ref: 'v2.91.6'
-        commit: 'sha1-cb21635faa06ceaf680d847699fdb2eecaf38b39'
+    'taiki-e/install-action@v2.91.12':
+        ref: 'v2.91.12'
+        commit: 'sha1-72c3ce8c13229c05980c8b8d810f42bc12148908'
         owner_id: 43724913
         repo_id: 442947557
     'webfactory/ssh-agent@e83874834305fe9a4a2997156cb26c5de65a8555':
