@@ -8,6 +8,16 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 === [Unreleased]
 
+==== Fixed — the unsigned HEAD of main is a known breach, not a silent pass, 2027-01-02
+
+* `+T010-commits-are-gpg-signed+` is recorded in
+`+.machine_readable/contractiles/known-breaches.tsv+` until 2027-01-16: the
+HEAD of `+main+` (`+55a4d8c+`) is unsigned, and no agent may sign for the
+owner. The contract check prints it as an open breach, and fails again if
+the entry outlives the cure or its date. The recovery no longer says to
+amend `+main+`: the owner lands a signed commit, or merges through GitHub,
+and then the entry comes out.
+
 ==== Changed — the energy benchmark does not apply, 2026-12-31
 
 * The machines that CI runs on have no power meter. The coverage check takes a row that

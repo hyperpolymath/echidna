@@ -53,7 +53,7 @@ file PRs against non-main branches.
 - description: the HEAD commit of main is signed, and GitHub finds the signature valid
 - run: gh api 'repos/{owner}/{repo}/commits/main' --jq .commit.verification.verified | grep -qx true
 - severity: critical
-- recovery: `git commit --amend -S` ; configure git config commit.gpgsign true
+- recovery: owner lands a signed commit on main, or merges a pull request through GitHub so the new main HEAD is GitHub-signed, then removes any T010 entry from known-breaches.tsv; do not amend or force-push main, and no agent may sign for the owner; configure git config commit.gpgsign true for future direct commits
 
 ### T011-tagged-releases-only
 - description: a release tag exists for current Cargo.toml version
