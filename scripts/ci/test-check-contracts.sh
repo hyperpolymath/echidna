@@ -86,8 +86,16 @@ breaks no-makefiles touch Makefile
 breaks T001 content LICENSE 'All rights reserved'
 breaks T002 touch credentials.json
 breaks T003 content src/rust/new.rs 'fn f() {}'
-breaks T010 content "$t/verified" false
-breaks T010 content "$t/verified" ''
+# T010 may be a known breach while the HEAD of main is unsigned: without
+# its entry, and with GitHub saying unsigned or nothing, it must fail.
+ledger=.machine_readable/contractiles/known-breaches.tsv
+if grep -q '^T010' "$ledger"; then
+    known=T010 breaks T010 bash -c 'sed -i "/^T010/d" "$1"; printf false > "$2"' _ "$ledger" "$t/verified"
+    known=T010 breaks T010 bash -c 'sed -i "/^T010/d" "$1"; : > "$2"' _ "$ledger" "$t/verified"
+else
+    breaks T010 content "$t/verified" false
+    breaks T010 content "$t/verified" ''
+fi
 breaks T011 sed -i 's/^version = .*/version = "99.0.0"/' Cargo.toml
 breaks T012 content "$t/verified" false
 breaks T020 sed -i 's|uses: actions/checkout@[^ ]*|uses: actions/checkout@main|' .github/workflows/rust-ci.yml
