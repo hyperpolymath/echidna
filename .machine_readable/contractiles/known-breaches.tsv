@@ -2,3 +2,4 @@
 # Contracts that this repository breaks today. scripts/ci/check-contracts.sh reads
 # this file: an entry counts up to its date, and must go when the contract holds.
 # id	expires_at	reason
+T010-commits-are-gpg-signed	2027-01-16	main HEAD 55a4d8c is unsigned; owner to land a signed commit or merge through GitHub, then remove this entry; no agent may sign for the owner
